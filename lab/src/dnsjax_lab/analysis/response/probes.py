@@ -81,7 +81,10 @@ class ProbeData:
     the Cartesian and axial ones by `$2\pi/L$` for physical
     wavenumbers; the azimuthal one is already `$m = m_0 j$`).  ``meta`` is
     the full sidecar dict (``meta["params"]`` is the writing run's
-    resolved parameter dump).
+    resolved parameter dump; ``meta["state"]`` and ``meta["parent_it"]``
+    name the state probed and the step its cadence counts from, absent
+    from a stream written before they were recorded:
+    :mod:`dnsjax_lab.extensions.probes`, "File format").
     """
 
     t: np.ndarray

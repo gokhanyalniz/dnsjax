@@ -15,7 +15,8 @@ in ``test_twin_unit.py``, so both mode axes are sharded:
 3. ``ProbeStream`` writer semantics: record/auto-flush/final-flush
    byte layout (read back through the
    ``dnsjax_lab.analysis.response.probes`` reader), append-on-matching-
-   sidecar, hard rejection of a mismatched sidecar and of a
+   sidecar, the provenance keys (``state``, ``parent_it``) recorded but
+   never matched, hard rejection of a mismatched sidecar and of a
    sidecar-less ``probes.bin``, the atomic sidecar write (a partial
    write never makes the path exist), and the non-finite scan message.
 4. ``harmonics.parse_mode_pairs`` syntax errors and the ``probes``
@@ -219,6 +220,36 @@ def test_probe_stream_roundtrip() -> None:
         stream2.record(state, 2.0)
         assert stream2.flush() is None
         assert read_probes(tmp).t.tolist() == [0.0, 0.5, 1.0, 1.5, 2.0]
+
+
+def test_probe_stream_provenance() -> None:
+    """The sidecar names the state probed; old sidecars still append."""
+    import json
+
+    state = _make_state()
+    with tempfile.TemporaryDirectory() as tmp:
+        ProbeStream(state, tmp)
+        meta = json.loads((Path(tmp) / "probes.json").read_text())
+        assert meta["state"] == "run" and meta["parent_it"] is None, meta
+    with tempfile.TemporaryDirectory() as tmp:
+        stream = ProbeStream(state, tmp, probed="reference", parent_it=1594)
+        stream.record(state, 0.0)
+        assert stream.flush() is None
+        sidecar = Path(tmp) / "probes.json"
+        meta = json.loads(sidecar.read_text())
+        assert meta["state"] == "reference", meta
+        assert meta["parent_it"] == 1594, meta
+        assert read_probes(tmp).meta["parent_it"] == 1594
+        # A sidecar written before the keys existed: still appended to,
+        # and left as written (provenance is not matched).
+        for key in ("state", "parent_it"):
+            meta.pop(key)
+        sidecar.write_text(json.dumps(meta))
+        resumed = ProbeStream(state, tmp, probed="reference", parent_it=1594)
+        resumed.record(state, 1.0)
+        assert resumed.flush() is None
+        assert read_probes(tmp).t.tolist() == [0.0, 1.0]
+        assert "state" not in json.loads(sidecar.read_text())
 
 
 def test_probe_stream_rejects_mismatch() -> None:

@@ -27,8 +27,9 @@ multi-process); the parameter surface is the flow's own plus the
 ``[twin]`` extension section below.  ``step.adaptive`` and the
 ``[force]`` section are rejected (uniform sampling; a kick would have
 to be applied identically to both states); ``[probes]`` applies to the
-**reference** state only, the per-state solver streams to *both*
-(below).
+**reference** state only, as its sidecar records (``state`` and the
+member's ``parent_it``: :mod:`dnsjax_lab.extensions.probes`), the
+per-state solver streams to *both* (below).
 
 Initial perturbation
 --------------------
@@ -1834,7 +1835,9 @@ def run(
     if measure_probes:
         from dnsjax_lab.extensions.probes import ProbeStream
 
-        probe_stream = ProbeStream(state1)
+        probe_stream = ProbeStream(
+            state1, probed="reference", parent_it=sample_it0
+        )
         probe_bad_t0 = probe_stream.record(state1, t)
 
     def flush_all_buffers(check: bool = True) -> None:

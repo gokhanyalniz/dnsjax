@@ -47,8 +47,10 @@ statistics — covariances, spectra — and for every response route.
 
 **On disk.** `probes.bin` is a flat sequence of fixed-size records,
 one complex profile per probed mode and state component, beside a
-`probes.json` sidecar, written once, that carries the schema (the
-module docstring's "File format"). The reader is
+`probes.json` sidecar, written once, that carries the schema and names
+the state recorded: a plain run's, or a twin member's reference with
+the step its cadence counts from (the module docstring's "File
+format"). The reader is
 `dnsjax_lab.analysis.response.probes` — NumPy only, no JAX — which also
 provides `mean_profile`, `re_tau`, and `write_profile_file`.
 

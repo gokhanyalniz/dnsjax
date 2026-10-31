@@ -38,8 +38,14 @@ with ``K`` probed modes, ``C`` state components, the trailing axis
 ``res.double_precision`` (the values carry state precision; ``t`` is
 always float64).  A ``probes.json`` sidecar (written once) carries the
 schema: the mode list, integer wavenumbers, component labels, the
-wall-normal grid, cadence, and the full resolved parameter dump.  The
-JAX-free reader is :mod:`dnsjax_lab.analysis.response.probes`.
+wall-normal grid, cadence, and the full resolved parameter dump.  It
+also names the state the stream records, ``state``: ``"run"`` for a
+plain run's state, whose cadence counts from ``it = 0``, and
+``"reference"`` for the reference trajectory of a ``dnsjax-twin``
+member (:mod:`dnsjax_lab.twin.driver`), whose cadence counts from the
+step ``parent_it`` records (``None`` for a plain run).  A sidecar
+written before these two keys existed lacks them.  The JAX-free reader
+is :mod:`dnsjax_lab.analysis.response.probes`.
 
 The record layout is fixed across schema versions, so a stale stream
 reads *cleanly* and only its values mean something else -- which makes
@@ -121,6 +127,9 @@ from dnsjax_lab.flows import VISCOELASTIC_SYSTEMS
 FORMAT_VERSION: int = 3
 
 #: Sidecar keys that must match for an append (resume) to proceed.
+#: ``state`` and ``parent_it`` are provenance and stay out: a sidecar
+#: written before they existed lacks them, and its stream is appended
+#: to on every resume.
 _MATCH_KEYS: tuple[str, ...] = (
     "format_version",
     "modes",
@@ -242,10 +251,20 @@ class ProbeStream:
     source), then :meth:`record` each sample and let :meth:`flush` run
     at the ``flush_all_buffers`` sites.  Both return a non-finite
     diagnostic message (main process only) exactly like
-    ``_flush_stats``; the caller aborts on it.
+    ``_flush_stats``; the caller aborts on it.  *probed* names the state
+    recorded and *parent_it* the step the caller's cadence counts from,
+    both written to the sidecar (``state`` and ``parent_it``: the module
+    docstring's "File format"); the caller applies the cadence.
     """
 
-    def __init__(self, state: Array, directory: str | Path = ".") -> None:
+    def __init__(
+        self,
+        state: Array,
+        directory: str | Path = ".",
+        *,
+        probed: str = "run",
+        parent_it: int | None = None,
+    ) -> None:
         self.modes = parse_mode_pairs(probes_params.modes)
         self.nbuffer: int = params.outs.nbuffer
         # The flow's physical component count, not the state's leading
@@ -291,6 +310,8 @@ class ProbeStream:
             "dt": params.step.dt,
             "system": params.phys.system,
             "double_precision": params.res.double_precision,
+            "state": probed,
+            "parent_it": parent_it,
             "git_hash": git_hash(),
             "params": recorded_params_dump(params),
         }

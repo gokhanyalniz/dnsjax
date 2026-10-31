@@ -15,8 +15,9 @@ scope, in temporary member directories:
    grid from the inherited parent clock and first-row ``E_d == e0`` to
    the float cancellation floor, ``stats.dat`` / ``stats_twin.dat``
    share one column set and sample times (the partner's ``E'``
-   differing), and the IC + final snapshot *pairs* match in
-   ``(t, it)``.
+   differing), the IC + final snapshot *pairs* match in
+   ``(t, it)``, and ``probes.json`` names the reference state and the
+   member's ``parent_it``, from which ``probes.bin``'s cadence counts.
 2. Off-phase parent: a member harvested from a snapshot whose ``it``
    is not a multiple of the sample cadence still records on its own
    uniform relative grid -- the four streams whose gates are separate,
@@ -356,6 +357,12 @@ def test_fresh_start_e0_exact() -> None:
                 "5",
                 "--twin.re_tau",
                 repr(re_tau),
+                # A probe cadence that PARENT_IT is not a multiple of,
+                # so a grid counted from it = 0 would show.
+                "--probes.modes",
+                "0,1",
+                "--probes.it_probes",
+                "3",
             ],
         )
         tmp = Path(tmp)
@@ -372,6 +379,17 @@ def test_fresh_start_e0_exact() -> None:
             meta["seed_peak_lambda_plus"], peak * re_tau, rtol=1e-15
         )
         _expect_error(result, "note: the twin.smoothness default")
+
+        # The probe stream is the reference's, its cadence counted from
+        # the perturbation step, and its sidecar says both.
+        from dnsjax_lab.analysis.response.probes import read_probes
+
+        probes = read_probes(tmp)
+        assert probes.meta["state"] == "reference", probes.meta
+        assert probes.meta["parent_it"] == PARENT_IT, probes.meta
+        steps = np.rint((probes.t - PARENT_T) / DT).astype(int)
+        assert_allclose(probes.t, PARENT_T + steps * DT, rtol=0, atol=1e-12)
+        assert steps[0] == 0 and (steps % 3 == 0).all(), steps
 
         cols = read_dat(tmp / "twin.dat")
         assert list(cols) == TWIN_COLS
