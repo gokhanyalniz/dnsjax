@@ -12,7 +12,9 @@ Two layers:
    not define is a hard ``ValueError``, while the execution-only
    ``[solver]`` section is exempt (and dropped wholesale before
    validation, so a snapshot embedding retired solver knobs still
-   resumes); switching ``geo.grid_type`` (rigged <-> half-CGL) *is* a
+   resumes); no ``[dist]`` field reaches the snapshot layer
+   (``dist.max_stall_time`` among them, each field checked against the
+   skip list); switching ``geo.grid_type`` (rigged <-> half-CGL) *is* a
    trajectory change; a trajectory-defining extension section (one the
    test registers) is compared alongside; a pre-v6 ``format_version``
    is rejected.  Plus ``run_grid_validation_checks`` (the half-CGL
@@ -219,7 +221,7 @@ CARRY_REDERIVED_MIN = 1e-9
 
 
 def run_unit_checks() -> str | None:
-    """Offline units of the resume comparison and the solver-section skip.
+    """Offline units of the resume comparison and the section skips.
 
     Stored dumps are built with ``recorded_params_dump`` (the module
     docstring), so these units exercise the internalize-on-compare path.
@@ -334,6 +336,9 @@ def run_unit_checks() -> str | None:
             "backend": "some-retired-backend",
             "retired_knob": 8,
         }
+        # A stall watch the writing run had on: the launch's own, never
+        # passed on, like every [dist] field.
+        stored["dist"]["max_stall_time"] = "PT1H"
         payload = json.dumps(
             {"format_version": 6, "system": "plane-couette", "params": stored}
         ).encode()
@@ -349,6 +354,18 @@ def run_unit_checks() -> str | None:
             "retired solver params inherited",
             loaded.solver,
         )
+        assert loaded.dist.model_fields_set == set(), (
+            "[dist] fields inherited",
+            loaded.dist.model_fields_set,
+        )
+        from dnsjax.parameters import _SNAPSHOT_SKIP_FIELDS, Distribution
+
+        unskipped = [
+            name
+            for name in Distribution.model_fields
+            if ("dist", name) not in _SNAPSHOT_SKIP_FIELDS
+        ]
+        assert not unskipped, ("[dist] fields a resume inherits", unskipped)
         from dnsjax.extensions import extension_metadata
 
         assert extension_metadata("plane-couette") == {}, (

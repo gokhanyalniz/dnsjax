@@ -206,7 +206,7 @@ When the run ends, `RUNNING` is replaced by one file saying how:
 |---|---|---|
 | `FINISHED` | reached `max_sim_time` or `max_wall_time`, or relaminarized | 0 |
 | `STOPPED` | stopped on request | 0 |
-| `TERMINATED` | failed: the corrector did not converge (4); a NaN or inf (3); SIGTERM or SIGINT (128 + the signal number); anything else (1) | as listed |
+| `TERMINATED` | failed: the corrector did not converge (4); a NaN or inf (3); no host sync within `dist.max_stall_time` (5, below); SIGTERM or SIGINT (128 + the signal number); anything else (1) | as listed |
 
 Each file gives the start and end times, the reason and the newest
 snapshot the run wrote, which a resume continues from. On several
@@ -221,6 +221,22 @@ out of memory, a lost node): the next launch in that directory reports
 and replaces it, but a launch refuses to start next to a `RUNNING`
 whose process is still alive on the same machine. The details are in
 the [`run_status`](../src/dnsjax/run_status.py) module docstring.
+
+A run whose processes are all alive but wait for one another — a hang
+in a collective, or a filesystem that has stopped answering — never
+reaches the stepping loop's checks and would hold its nodes until the
+job's time limit. `--dist.max_stall_time PT1H` ends such a run once its
+processes go that long without reaching a host sync of the loop (every
+`outs.it_error_check` steps, from the end of the first step): process
+0 records the stall in `TERMINATED` with exit code 5 and prints one
+`FATAL` line, and the other processes then exit with the same code,
+writing nothing, so that the launcher ends the run. It is off unless
+set, and a resume never inherits it from its snapshot. Every run
+reports its longest interval between two host syncs in its closing
+lines (`Longest interval between host syncs: ...`); set the value well
+above what a healthy run of the same size reports there, since
+snapshot writes and the pauses of a busy parallel filesystem lengthen
+some intervals to minutes, or more.
 
 ### The diagnostic streams
 

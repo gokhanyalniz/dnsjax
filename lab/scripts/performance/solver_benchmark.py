@@ -1474,7 +1474,8 @@ def _run_mpi(
     if args.launcher == "srun" and platform == "cuda":
         # Arm a per-rank Python stack dump shortly before the driver's
         # kill: a hang tail then shows the exact blocked host call on
-        # every rank (faulthandler writes to the captured stderr).
+        # every rank (faulthandler writes to the captured stderr).  A
+        # dist.max_stall_time, unset here, would take this timer over.
         # runpy on the package == ``-m dnsjax``; sys.argv[1:] already
         # holds the dnsjax flags (argv[0] is '-c').
         cmd += [

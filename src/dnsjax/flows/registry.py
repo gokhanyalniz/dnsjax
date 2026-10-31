@@ -108,6 +108,7 @@ GLOBAL_FIELDS: tuple[tuple[str, str], ...] = (
     ("dist", "platform"),
     ("dist", "initialization_timeout"),
     ("dist", "heartbeat_timeout"),
+    ("dist", "max_stall_time"),
     ("phys", "system"),
     ("phys", "oversampling_factor"),
     ("res", "double_precision"),

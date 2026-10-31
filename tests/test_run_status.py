@@ -14,22 +14,34 @@ in three tiers (the live-run machinery: ``tests/_run_status.py``):
    teardown bound armed on exactly the multi-process ``TERMINATED``
    ends, and, in a child process blocked at exit in native code, that
    bound exiting with status 1 and writing nothing -- plus the stop
-   poll and :func:`~dnsjax.run_status.loop_outcome`.
+   poll and :func:`~dnsjax.run_status.loop_outcome`.  The stall watch
+   (:class:`~dnsjax.run_status.StallWatch`), each firing in a child
+   process: off, only the closing line's bookkeeping; a lone stalled
+   process recording its stall and exiting 5; process 0 of two
+   recording it and leaving last, through its native bound; another
+   process exiting 5 one lag later, writing nothing; a native call
+   holding the interpreter lock ended silently by the native bound;
+   syncs in time and a closed watch never firing; no second end file
+   after a fired watch; and the teardown bound taking the timer over.
 2. **One process** (``dnsjax``, no launcher): a natural finish;
    ``rm RUNNING`` and ``SIGUSR1`` mid-run, each ending ``STOPPED`` with
    exit 0 and a final snapshot whose time the last ``stats.dat`` row
    carries; ``SIGTERM`` mid-run and during setup (exit 143), a resume
    at the other precision (one ``dnsjax: error:`` line, exit 1) and a
-   corrector that cannot converge (exit 4), each ending
+   corrector that cannot converge (exit 4) and a run stalled for good
+   in a snapshot write (``tests/_stall.py``; exit 5), each ending
    ``TERMINATED``; a second launch into a live run's directory
-   refused, the live run untouched.
+   refused, the live run untouched.  The natural finish runs watched,
+   and every graceful end prints the closing interval line.
 3. **Two processes** (``mpirun -np 2``): ``rm RUNNING``; ``SIGUSR1`` to
    rank 1 alone, which only an agreed stop survives (a rank leaving
    the loop alone hangs both); ``SIGUSR1`` to ``mpirun``, which must
    forward it.  Each must end with both ranks shut down.  And an
    ``OSError`` on rank 1 alone mid-write (``tests/_peer_error.py``),
    which must end the launch within the teardown bound rather than
-   leave rank 0 waiting in the snapshot barrier.
+   leave rank 0 waiting in the snapshot barrier; and rank 0, then
+   rank 1, stalled for good in a snapshot write, which the stall watch
+   must end with exit 5, one ``TERMINATED`` block and no stack dump.
 
 Run as a script::
 
@@ -48,6 +60,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -62,6 +75,7 @@ from _run_status import (  # noqa: E402
     end_files,
     fields,
     live_natural,
+    live_stall,
     live_stop,
     run_cases,
     solver,
@@ -279,6 +293,174 @@ def unit_teardown_exit(d: Path) -> None:
     assert took < 30, f"exited after {took:.1f} s"
 
 
+# A child running one stall watch, timed out at TIMEOUT, under the
+# shortened LAG and GRACE: {body} runs inside the status, one sync
+# marked, and {after} once it is left.
+_STALL_CHILD = """
+import atexit, ctypes, time
+from pathlib import Path
+from dnsjax import run_status as rs
+rs.STALL_LAG = {lag}
+rs.TEARDOWN_GRACE = {grace}
+rs._agree = lambda flag: flag
+with rs.RunStatus({index}, {count}, directory=Path({d!r})) as status:
+    status.snapshot_written("state00003.tar", 1.5, 150)
+    watch = status.watch_stalls({timeout})
+    watch.synced(1.5, 150)
+{body}
+{after}
+"""
+
+
+def _stall_child(
+    d: Path,
+    body: str,
+    *,
+    index: int = 0,
+    count: int = 1,
+    timeout: float = 1.0,
+    lag: int = 1,
+    grace: int = 2,
+    after: str = "",
+) -> tuple[subprocess.CompletedProcess, float]:
+    """Run :data:`_STALL_CHILD`; ``(the finished child, its seconds)``."""
+    src = _STALL_CHILD.format(
+        lag=lag,
+        grace=grace,
+        index=index,
+        count=count,
+        d=str(d),
+        timeout=timeout,
+        body="\n".join("    " + ln for ln in body.splitlines()),
+        after=after,
+    )
+    start = time.monotonic()
+    child = subprocess.run(
+        [sys.executable, "-c", src],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    return child, time.monotonic() - start
+
+
+def _stall_record(d: Path, process: str | None) -> None:
+    """The one TERMINATED block a stall at it = 150 leaves."""
+    assert end_files(d) == [rs.TERMINATED], end_files(d)
+    blocks = (d / rs.TERMINATED).read_text().strip().split("\n\n")
+    assert len(blocks) == 1, blocks
+    got = fields(d / rs.TERMINATED)
+    assert got["reason"].startswith(
+        "dist.max_stall_time exceeded: no host sync for "
+    ), got
+    assert got["reason"].endswith("since t = 1.500000e+00, it = 150"), got
+    assert got["exit"] == str(rs.EXIT_STALL), got
+    if process is None:
+        assert "process" not in got, got
+    else:
+        assert got.get("process", "").startswith(process), got
+    assert got["snapshot"].startswith("state00003.tar"), got
+
+
+def unit_stall_off(d: Path) -> None:
+    """Off: the closing line's bookkeeping alone, no thread, no timer."""
+    before = threading.active_count()
+    watch = rs.RunStatus(directory=d).watch_stalls(None)
+    assert watch.summary() is None
+    watch.synced(0.0, 1)
+    assert watch.summary() is None
+    time.sleep(0.05)
+    watch.synced(0.1, 11)
+    watch.synced(0.2, 21)
+    line = watch.summary()
+    assert line is not None, "no closing line after three syncs"
+    assert line.startswith("Longest interval between host syncs: "), line
+    assert line.endswith("from it = 1 to 11 (dist.max_stall_time: off)."), line
+    assert threading.active_count() == before, "a thread started while off"
+    assert watch.close() is False
+
+
+def unit_stall_lone(d: Path) -> None:
+    """A lone stalled process records, prints one line and exits 5."""
+    child, took = _stall_child(d, "time.sleep(60)")
+    assert child.returncode == rs.EXIT_STALL, (child.returncode, child.stderr)
+    assert 0.9 < took < 15, f"exited after {took:.1f} s"
+    _stall_record(d, None)
+    assert child.stdout.count("FATAL: dist.max_stall_time exceeded") == 1, (
+        child.stdout
+    )
+    assert child.stderr == "", child.stderr
+
+
+def unit_stall_main(d: Path) -> None:
+    """Process 0 of two records, then waits; its native bound ends it."""
+    child, took = _stall_child(d, "time.sleep(60)", count=2)
+    assert child.returncode == 1, (child.returncode, child.stderr)
+    # T + 2 L + G = 1 + 2 + 2 s: after the other processes' 1 + 1 + 2.
+    assert 4.5 < took < 20, f"exited after {took:.1f} s"
+    _stall_record(d, "0 of 2 on ")
+    assert child.stdout.count("FATAL: ") == 1, child.stdout
+    assert child.stderr == "", child.stderr
+
+
+def unit_stall_peer(d: Path) -> None:
+    """Another process exits 5 one lag after its deadline, writing nothing."""
+    child, took = _stall_child(d, "time.sleep(60)", index=1, count=2)
+    assert child.returncode == rs.EXIT_STALL, (child.returncode, child.stderr)
+    assert 1.9 < took < 15, f"exited after {took:.1f} s"  # T + L = 2 s
+    assert end_files(d) == [], end_files(d)
+    assert child.stdout == child.stderr == "", (child.stdout, child.stderr)
+
+
+def unit_stall_gil(d: Path) -> None:
+    """A native call keeping the lock: the native bound exits 1, silent."""
+    child, took = _stall_child(d, "ctypes.PyDLL(None).sleep(60)")
+    assert child.returncode == 1, (child.returncode, child.stderr)
+    assert 2.5 < took < 20, f"exited after {took:.1f} s"  # T + G = 3 s
+    assert end_files(d) == [rs.RUNNING], end_files(d)
+    assert child.stdout == child.stderr == "", (child.stdout, child.stderr)
+
+
+def unit_stall_rearm(d: Path) -> None:
+    """Syncs in time never fire, and closing frees the timer for good."""
+    body = (
+        "for k in range(15):\n    time.sleep(0.2)\n    watch.synced(2.0, 151)"
+    )
+    # Past T + G of the last sync, with the watch closed.
+    child, _ = _stall_child(d, body, after="time.sleep(4)")
+    assert child.returncode == 0, (child.returncode, child.stderr)
+    assert end_files(d) == [rs.FINISHED], end_files(d)
+    assert child.stdout == child.stderr == "", (child.stdout, child.stderr)
+
+
+def unit_stall_fired_exit(d: Path) -> None:
+    """Leaving the status after the watch fired writes no second end."""
+    child, took = _stall_child(d, "time.sleep(1.5)", count=2)
+    assert child.returncode == 1, (child.returncode, child.stderr)
+    assert 4.5 < took < 20, f"exited after {took:.1f} s"
+    _stall_record(d, "0 of 2 on ")
+    assert child.stdout.count("FATAL: ") == 1, child.stdout
+    assert child.stderr == "", child.stderr
+
+
+def unit_stall_teardown(d: Path) -> None:
+    """An exception under a long watch: the teardown bound takes the timer.
+
+    Its exit then blocks in native code holding the lock; only the
+    teardown bound's 1 s, not the watch's 600 s, can end it in time.
+    """
+    body = (
+        "atexit.register(ctypes.PyDLL(None).sleep, 60)\n"
+        "raise RuntimeError('boom')"
+    )
+    child, took = _stall_child(d, body, count=2, timeout=600, grace=1)
+    assert child.returncode == 1, (child.returncode, child.stderr)
+    assert took < 30, f"exited after {took:.1f} s"
+    assert end_files(d) == [rs.TERMINATED], end_files(d)
+    got = fields(d / rs.TERMINATED)
+    assert got["reason"] == "RuntimeError: boom", got
+
+
 def unit_poll(d: Path) -> None:
     """The poll: RUNNING removed, SIGUSR1, the clock; a peer never stats."""
 
@@ -342,6 +524,14 @@ UNITS: list[Callable[[Path], None]] = [
     unit_peer,
     unit_teardown_bound,
     unit_teardown_exit,
+    unit_stall_off,
+    unit_stall_lone,
+    unit_stall_main,
+    unit_stall_peer,
+    unit_stall_gil,
+    unit_stall_rearm,
+    unit_stall_fired_exit,
+    unit_stall_teardown,
     unit_poll,
     unit_loop_outcome,
 ]
@@ -485,6 +675,9 @@ def live_peer_error(d: Path, ctx: dict) -> None:
     assert "Timeout (" not in run.stderr, "the watchdog wrote to stderr"
 
 
+#: The solver with one rank stalled for good (the stall cases).
+_STALL_HELPER = Path(__file__).resolve().parent / "_stall.py"
+
 ONE_PROCESS = [
     ("natural", live_natural),
     ("remove", live_stop(1, "remove")),
@@ -494,12 +687,15 @@ ONE_PROCESS = [
     ("mismatch", live_mismatch),
     ("corrector", live_corrector),
     ("refusal", live_refusal),
+    ("stall", live_stall(1, 0, _STALL_HELPER)),
 ]
 TWO_PROCESSES = [
     ("mpi-remove", live_stop(2, "remove")),
     ("mpi-usr1-rank1", live_stop(2, "rank1")),
     ("mpi-usr1-mpirun", live_stop(2, "launched")),
     ("mpi-peer-error", live_peer_error),
+    ("mpi-stall-rank0", live_stall(2, 0, _STALL_HELPER)),
+    ("mpi-stall-rank1", live_stall(2, 1, _STALL_HELPER)),
 ]
 
 

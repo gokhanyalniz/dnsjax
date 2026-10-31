@@ -20,8 +20,10 @@ while it is live, and leaves one behind when it ends:
     Anything else the process lived to record.  The exit code says
     which: :data:`EXIT_CORRECTOR` (4) for a corrector that failed to
     converge, :data:`EXIT_NON_FINITE` (3) for the non-finite guard,
-    ``128 + n`` for signal ``n`` (SIGTERM, SIGINT), and 1 for a setup
-    refusal or an uncaught exception.
+    :data:`EXIT_STALL` (5) for a run whose processes stopped reaching
+    their host syncs ("A stalled run" below), ``128 + n`` for signal
+    ``n`` (SIGTERM, SIGINT), and 1 for a setup refusal or an uncaught
+    exception.
 
 A ``RUNNING`` with no live process behind it belongs to a run that was
 given no chance to record its end: ``SIGKILL`` (the scheduler's last
@@ -87,6 +89,48 @@ seconds.  An end every process reaches together tears down in a few
 seconds, well within the bound (Design notes, "Why an abnormal end
 bounds its teardown").  ``FINISHED`` and ``STOPPED`` are left
 unbounded.
+
+A stalled run
+-------------
+A hang in which every process waits for another -- in a collective,
+or on a filesystem that stopped answering -- raises nothing and never
+returns to the stepping loop, so neither the stop poll nor
+``stop.max_wall_time`` can end it, and the job would hold its nodes
+until its time limit.  ``dist.max_stall_time`` (an ISO 8601 duration;
+unset by default, which is off) ends such a run as ``TERMINATED`` with
+:data:`EXIT_STALL` once its processes have gone that long without
+reaching a host sync of the stepping loop (:class:`StallWatch`): the
+stop poll every ``outs.it_error_check`` steps, watched from the end of
+the first step, which compiles the stepping program, to the end of the
+run, the final snapshot and the closing lines included.
+
+When the watch fires, process 0 appends its ``TERMINATED`` block (the
+reason names the last synced step and the time since it) and prints
+one ``FATAL`` line; :data:`STALL_LAG` seconds later every other process
+exits with :data:`EXIT_STALL`, writing nothing, and the launcher ends
+process 0 (``srun --kill-on-bad-exit=1``, ``mpirun``), so the launch
+returns :data:`EXIT_STALL` too.  A run of one process records, prints
+and exits at once.  Nothing prints a stack dump.  The rows the streams
+still buffered are lost, as on ``SIGKILL``; the ``snapshot`` line names
+the point a resume continues from.
+
+Behind each process's watch is a native bound, which exits the process
+with status 1, writing nothing, :data:`TEARDOWN_GRACE` seconds after the
+process's own action, and on process 0 of several :data:`STALL_LAG`
+seconds later still, so that process 0 leaves last.  It ends a process
+whose watch cannot act: a native call that keeps the interpreter lock,
+or a record that never returns.  Such an end leaves ``RUNNING`` behind,
+as ``SIGKILL`` does, and a process in uninterruptible I/O cannot be
+ended by anything.
+
+Set the value well above the longest interval a healthy run of the
+same size takes between two host syncs, which every run reports in its
+closing lines (``Longest interval between host syncs``), the watch on
+or off: snapshot writes and filesystem pauses lengthen some intervals
+to minutes, on a busy parallel filesystem to tens of minutes.  The value
+belongs to the launch, so a resume never inherits it from its snapshot.
+While on, the watch owns ``faulthandler``'s one timer (Design notes,
+"Why a thread and a native timer").
 
 A start removes the ``FINISHED``, ``STOPPED`` or ``TERMINATED`` of an
 earlier segment.  It refuses, on every process and touching no file,
@@ -180,11 +224,68 @@ job's stderr, it would leave the exit waiting on that write, and a
 stalled filesystem under the job log is the case the bound exists
 for; nor would it say where the process sat, the stuck finalize
 having no Python frame (above).
+
+**Why the other processes leave first.**  Process 0 hosts the
+distributed runtime's coordination service.  When it exits first, each
+process still waiting loses the service, and its runtime client aborts
+it with a native stack trace ("Check failure stack trace", then the MPI
+library's own backtrace of the abort): one dump per process, thousands
+in one job log.  When another process exits first, the launcher ends
+process 0, which prints one warning line.  Both observed with JAX
+0.11.2 and Open MPI 4.1.6, two processes on one machine, ``mpirun``
+returning the exit code of the first process to exit.  Hence the order
+of "A stalled run": process 0 records, the others exit
+:data:`STALL_LAG` seconds later, and process 0's native bound fires
+:data:`STALL_LAG` seconds after theirs.  At the defaults it comes 70 s
+after their exit, before the 100 s ``dist.heartbeat_timeout`` at which
+process 0's own runtime would abort it.  ``tests/test_run_status.py``
+("mpi-stall-rank0", "mpi-stall-rank1") runs both shapes of the stall,
+one rank blocked in a snapshot write while the other waits for it.
+
+**Why a thread and a native timer.**  JAX releases the interpreter lock
+while the main thread waits on a device result: with JAX 0.11.2 on
+CPU, a Python thread ticking every 20 ms ran 238 of the ~244 ticks
+that a 4.9 s wait for a device scalar allowed (and as many in a
+``jax.block_until_ready``), and the waits of the collectives and of
+file I/O release it too.  So a Python thread can record a
+stall, which a native timer cannot; only a native call that keeps the
+lock stops it, and the native bound covers that case.  The bound is
+``faulthandler.dump_traceback_later(..., exit=True)``, its dump sent to
+``/dev/null`` for the reasons above.  A process has one such timer: the
+watch owns it while on, a caller's own is replaced, and
+:meth:`RunStatus.__exit__` closes the watch, cancelling its timer,
+before it arms the teardown bound, so nothing re-arms the stall timer
+once the bound is armed.  The ``FATAL`` line goes out through
+``os.write``, which no lock held by the stuck main thread can delay.
+The native timer alone (rejected) records nothing and always exits 1;
+the thread alone (rejected) leaves a process holding the lock to the
+job's time limit; ``SIGALRM`` at its default action (rejected) is a
+signal another library in the process may use.
+
+**Why the watch starts after the first step.**  The first step
+compiles the stepping program: seconds in a test, minutes at
+production size, and nothing to do with the run's health.  Watching it
+would put every timeout above the compile time, and a test's timeout
+at the mercy of the machine's load; it is left unwatched, like the
+setup before it.
+
+**What the watch costs.**  A host sync moves the deadline under a lock:
+0.3-0.5 µs per :meth:`StallWatch.synced` with the watch on and 0.2-0.3
+µs off, the means of 500 calls after 20 warm-up ones, over six
+interleaved on/off pairs on one AMD Ryzen 7 PRO 7840U.  Re-arming the
+native timer joins its thread and starts another, 69-95 µs there, a
+quarter to a third of the stop poll's gather ("What the poll costs"),
+so it is re-armed only once ``STALL_LAG / 2`` seconds have passed since
+its last arm: the bound then fires at most that much early, which
+keeps every order above.  Re-armed at every sync (rejected), it would
+cost 7-10 µs per step at the default ``outs.it_error_check``.
 """
 
 import os
 import signal
 import socket
+import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -201,10 +302,19 @@ END_FILES: tuple[str, ...] = (FINISHED, STOPPED, TERMINATED)
 EXIT_NON_FINITE: int = 3
 #: Exit code of a run whose corrector failed to converge.
 EXIT_CORRECTOR: int = 4
+#: Exit code of a run whose processes stopped reaching their host syncs
+#: (``dist.max_stall_time``; module docstring, "A stalled run").
+EXIT_STALL: int = 5
 #: Seconds a process of a multi-process run ending in ``TERMINATED``
 #: may spend recording it and tearing down before it exits regardless
-#: (module docstring, "An abnormal end of a multi-process run").
+#: (module docstring, "An abnormal end of a multi-process run"); also
+#: how long after its own action a stalled process's native bound
+#: fires ("A stalled run").
 TEARDOWN_GRACE: int = 60
+#: Seconds a stalled multi-process run's process 0 has to record the
+#: stall before the other processes exit (module docstring, "A stalled
+#: run").
+STALL_LAG: int = 10
 
 # Set by the SIGUSR1 handler, read at each stop poll.  A flag only:
 # the handler runs between two bytecodes of the main thread, wherever
@@ -418,6 +528,182 @@ def _ended_by(exc: BaseException) -> tuple[str, int]:
     return (f"{name}: {text[0]}" if text else name), 1
 
 
+def _block_for_good() -> None:
+    """Hold the calling (main) thread until the process is ended.
+
+    For an end already decided (:class:`StallWatch`): the termination
+    signals are masked first, so a launcher's ``SIGTERM`` runs no Python
+    handler past it, and the launcher's ``SIGKILL`` or the native bound
+    ends the process.
+    """
+    signal.pthread_sigmask(
+        signal.SIG_BLOCK, {signal.SIGTERM, signal.SIGINT, signal.SIGUSR1}
+    )
+    threading.Event().wait()
+
+
+class StallWatch:
+    """One process's watch over the host syncs of its stepping loop.
+
+    The module docstring's "A stalled run" is the contract.  Made by
+    :meth:`RunStatus.watch_stalls`.  *timeout* is
+    ``dist.max_stall_time`` in seconds; ``None`` (off) keeps only the
+    bookkeeping behind :meth:`summary`.  The driver calls :meth:`synced`
+    at each host sync, the first of which starts the watch, and prints
+    :meth:`summary` in its closing lines; :meth:`RunStatus.__exit__`
+    calls :meth:`close`.
+    """
+
+    def __init__(self, status: "RunStatus", timeout: float | None) -> None:
+        self.status = status
+        self.timeout = timeout
+        self._cond = threading.Condition()
+        self._last: int | None = None  # monotonic ns of the last sync
+        self._t = 0.0
+        self._it = 0
+        self._longest: tuple[int, int, int] | None = None  # ns, it, it
+        self._armed: int | None = None  # monotonic ns of the last arm
+        self._devnull: int | None = None
+        self._thread: threading.Thread | None = None
+        self._closed = False
+        self._fired = False
+
+    def _action_delay(self) -> float:
+        """Seconds from a sync to this process's own action."""
+        lagged = self.status.count > 1 and not self.status.main
+        return self.timeout + (STALL_LAG if lagged else 0)
+
+    def _bound_delay(self) -> float:
+        """Seconds from a sync to this process's native bound."""
+        last = self.status.count > 1 and self.status.main
+        return (
+            self._action_delay()
+            + TEARDOWN_GRACE
+            + (2 * STALL_LAG if last else 0)
+        )
+
+    def synced(self, t: float, it: int) -> None:
+        """Mark a host sync at *t*, *it*: the stall deadline moves on.
+
+        After the watch has fired (the stall cleared too late), this
+        blocks for good instead, its native bound re-armed from now, so
+        process 0 never steps on behind its ``TERMINATED`` record.
+        """
+        now = time.monotonic_ns()
+        start = False
+        with self._cond:
+            fired = self._fired
+            if not fired:
+                if self._last is not None:
+                    gap = now - self._last
+                    if self._longest is None or gap > self._longest[0]:
+                        self._longest = (gap, self._it, it)
+                self._last, self._t, self._it = now, t, it
+                start = (
+                    self.timeout is not None
+                    and self._thread is None
+                    and not self._closed
+                )
+        if fired:
+            self._arm(now)
+            _block_for_good()
+        if self.timeout is None or self._closed:
+            return
+        if start:
+            self._thread = threading.Thread(
+                target=self._watch, name="dnsjax-stall-watch", daemon=True
+            )
+            self._thread.start()
+        if self._armed is None or now - self._armed >= STALL_LAG * 5e8:
+            self._arm(now)
+
+    def _arm(self, now: int) -> None:
+        """(Re-)arm the native bound from *now* (main thread only)."""
+        import faulthandler
+
+        if self._devnull is None:
+            # Left open: the bound writes its dump to it at the end.
+            self._devnull = os.open(os.devnull, os.O_WRONLY)
+        faulthandler.dump_traceback_later(
+            self._bound_delay(), exit=True, file=self._devnull
+        )
+        self._armed = now
+
+    def _watch(self) -> None:
+        """The watch thread: wait for the deadline, then act once."""
+        try:
+            with self._cond:
+                while True:
+                    if self._closed:
+                        return
+                    due = self._last + int(self._action_delay() * 1e9)
+                    left = (due - time.monotonic_ns()) / 1e9
+                    if left <= 0:
+                        break
+                    self._cond.wait(left)
+                self._fired = True
+                t, it, last = self._t, self._it, self._last
+            self._act(t, it, last)
+        except BaseException:  # noqa: BLE001
+            # A watch thread prints nothing, not even its own failure:
+            # the native bound ends the process instead.
+            pass
+
+    def _act(self, t: float, it: int, last: int) -> None:
+        """Record the stall (process 0), then exit or wait.
+
+        Process 0 of several waits for the launcher; every other
+        process, and a lone one, exits with :data:`EXIT_STALL`.
+        """
+        status = self.status
+        try:
+            if status.main:
+                idle = (time.monotonic_ns() - last) / 1e9
+                reason = (
+                    "dist.max_stall_time exceeded: no host sync for "
+                    f"{idle:.0f} s since t = {t:.6e}, it = {it}"
+                )
+                try:
+                    status._record(Outcome(TERMINATED, reason, EXIT_STALL))
+                finally:
+                    os.write(1, f"FATAL: {reason}; aborting.\n".encode())
+        finally:
+            if not (status.main and status.count > 1):
+                os._exit(EXIT_STALL)
+
+    def summary(self) -> str | None:
+        """The closing line: the longest interval between two syncs.
+
+        ``None`` before two syncs have been marked.
+        """
+        if self._longest is None:
+            return None
+        gap, first, last = self._longest
+        setting = "off" if self.timeout is None else f"{self.timeout:g} s"
+        return (
+            f"Longest interval between host syncs: {gap / 1e9:.2f} s, "
+            f"from it = {first} to {last} "
+            f"(dist.max_stall_time: {setting})."
+        )
+
+    def close(self) -> bool:
+        """End the watch; ``True`` when it has fired (the end decided).
+
+        Cancels the native bound of a watch that has not fired, which
+        frees ``faulthandler``'s timer for the teardown bound.
+        """
+        with self._cond:
+            self._closed = True
+            fired = self._fired
+            self._cond.notify_all()
+        if not fired and self._armed is not None:
+            import faulthandler
+
+            faulthandler.cancel_dump_traceback_later()
+            self._armed = None
+        return fired
+
+
 class RunStatus:
     """The run directory's status file, as a context manager.
 
@@ -431,7 +717,10 @@ class RunStatus:
     ``SystemExit`` included, unless its code is 0 or ``None``) is
     leaving, which it re-raises.  A ``TERMINATED`` end with
     *process_count* above 1 first bounds the process's remaining life
-    (:func:`_bound_teardown`).  The module docstring is the contract.
+    (:func:`_bound_teardown`).  Leaving closes the stall watch first
+    (:meth:`watch_stalls`); one that has fired has decided the end
+    itself, and leaving then blocks until the process is ended.  The
+    module docstring is the contract.
     """
 
     def __init__(
@@ -451,6 +740,7 @@ class RunStatus:
         self._note: str | None = None
         self._snapshot: str | None = None
         self._owns_running = False
+        self._watch: StallWatch | None = None
 
     @property
     def running(self) -> Path:
@@ -524,6 +814,16 @@ class RunStatus:
             return late, "RUNNING removed"
         return late, "SIGUSR1" if signalled else None
 
+    def watch_stalls(self, timeout: float | None) -> StallWatch:
+        """This process's :class:`StallWatch`, closed on leaving.
+
+        *timeout* is ``dist.max_stall_time`` in seconds, ``None`` for
+        off (the closing line's bookkeeping alone).  Call it once, on
+        every process, before the stepping loop.
+        """
+        self._watch = StallWatch(self, timeout)
+        return self._watch
+
     def note(self, reason: str) -> None:
         """Record why the run is about to exit (the ``reason`` line)."""
         self._note = reason
@@ -533,6 +833,10 @@ class RunStatus:
         self._snapshot = f"{name} (t = {t:.6e}, it = {it})"
 
     def __exit__(self, exc_type, exc, tb) -> bool:
+        if self._watch is not None and self._watch.close():
+            # The stall watch has fired: it records the end itself, and
+            # the launcher or its native bound ends this process.
+            _block_for_good()
         if exc is None or (
             isinstance(exc, SystemExit) and exc.code in (0, None)
         ):

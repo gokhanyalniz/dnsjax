@@ -45,7 +45,9 @@ every process to connect) and `--dist.heartbeat_timeout` (100 s of
 silence before a process counts as failed and the run stops) raise
 them, and a longer heartbeat timeout also delays the stop after a
 process has failed (the `Distribution` docstring of
-[`src/dnsjax/parameters.py`](../src/dnsjax/parameters.py)).
+[`src/dnsjax/parameters.py`](../src/dnsjax/parameters.py)). Neither
+ends a run whose processes are all alive but wait for one another;
+`--dist.max_stall_time` does ([Stopping a run](running.md#stopping-a-run)).
 
 On macOS the search cannot fire at all — it scans `LD_LIBRARY_PATH` for a
 `.so`, where macOS has `DYLD_LIBRARY_PATH`, a `.dylib` convention, and

@@ -3,11 +3,12 @@ r"""Simulation parameter management via Pydantic models and TOML files.
 Configuration is layered, lowest priority first: hard-coded defaults ->
 parameters embedded in a resumed snapshot (:func:`read_snapshot_params`)
 -> ``parameters.toml`` (if present) -> command-line arguments.  The
-snapshot layer is skipped for the parameters that must be known to
-configure JAX *before* the snapshot is read (the ``[dist]`` fields and
-``res.double_precision``), for the resume-decision
-fields ``init.snapshot`` / ``init.force_resume`` (recorded for lineage,
-never inherited) and for the execution-only ``[solver]`` section
+snapshot layer is skipped for the ``[dist]`` fields, the launch's own
+settings, and for ``res.double_precision`` (between them, what must be
+known to configure JAX *before* the snapshot is read), for the
+resume-decision fields ``init.snapshot`` / ``init.force_resume``
+(recorded for lineage, never inherited) and for the execution-only
+``[solver]`` section
 (:func:`read_snapshot_params`); those come only from defaults / TOML /
 CLI.  The global singletons ``params`` and ``derived_params`` are
 mutated in place by :func:`update_parameters`, and ``padded_res`` by
@@ -486,6 +487,16 @@ class Distribution(BaseModel):
     thousands of processes may need either raised; a longer heartbeat
     timeout also delays the stop after a process has failed.
 
+    Neither ends a run whose processes are all alive but wait for each
+    other -- in a collective, or on a filesystem that stopped answering
+    -- which would hold its nodes until the job's time limit.
+    ``max_stall_time`` does: off unless set, it aborts the run as
+    ``TERMINATED`` with exit code 5 once its processes go that long
+    without reaching a host sync of the stepping loop, one or many
+    processes alike (:mod:`dnsjax.run_status`, "A stalled run").  Like
+    every field here it belongs to the launch, and a resume never
+    inherits it.
+
     CPU runs: threads per rank
     --------------------------
     **A CPU run takes one XLA thread per rank.**  Parallelism on CPU
@@ -598,6 +609,19 @@ class Distribution(BaseModel):
         description=(
             "Seconds without a heartbeat after which the distributed "
             "runtime counts a process as failed and stops the run."
+        ),
+    )
+    # Read by both drivers' stepping loops (``RunStatus.watch_stalls``);
+    # never inherited from a snapshot (``_SNAPSHOT_SKIP_FIELDS``).
+    max_stall_time: timedelta | None = Field(
+        default=None,
+        gt=timedelta(0),
+        description=(
+            "Abort the run (TERMINATED, exit code 5) once its processes "
+            "go this long without reaching a host sync of the stepping "
+            "loop (ISO 8601 duration, e.g. 'PT1H'; unset: off).  Set it "
+            "well above the longest interval between host syncs that a "
+            "healthy run reports in its closing lines."
         ),
     )
 
@@ -2114,9 +2138,11 @@ params: Parameters = Parameters()
 derived_params: DerivedParameters = DerivedParameters()
 
 
-# Parameters that must be known to configure JAX *before* a snapshot is
-# read (precision, platform, device mesh); they are never inherited from
-# a snapshot's embedded parameters.  Resume is device-agnostic;
+# Parameters a snapshot's embedded parameters never pass on: every
+# ``[dist]`` field, the launch's own settings (the device mesh and
+# platform, which with the precision must be known to configure JAX
+# *before* a snapshot is read, the runtime's timeouts and the stall
+# watch's), and ``res.double_precision``.  Resume is device-agnostic;
 # precision is chosen per run, and a mismatch with the snapshot is
 # rejected by ``snapshot.validate_snapshot_params``.
 _SNAPSHOT_SKIP_FIELDS: tuple[tuple[str, str], ...] = (
@@ -2125,6 +2151,7 @@ _SNAPSHOT_SKIP_FIELDS: tuple[tuple[str, str], ...] = (
     ("dist", "platform"),
     ("dist", "initialization_timeout"),
     ("dist", "heartbeat_timeout"),
+    ("dist", "max_stall_time"),
     ("res", "double_precision"),
 )
 
@@ -2150,8 +2177,8 @@ def read_snapshot_params(
     standard-library :mod:`dnsjax.snapshot_meta`; no JAX import, so it is
     safe to call before the distributed backend is configured) and
     returns ``(core, extension_overlays)``: the embedded core sections
-    as a :class:`Parameters` -- with the JAX-setup fields in
-    :data:`_SNAPSHOT_SKIP_FIELDS`, the resume-decision fields in
+    as a :class:`Parameters` -- with the launch's own and JAX-setup
+    fields in :data:`_SNAPSHOT_SKIP_FIELDS`, the resume-decision fields in
     :data:`_SNAPSHOT_LINEAGE_FIELDS`, and the whole ``solver`` section
     removed so they are not inherited -- plus the stored extension
     sections this installation registers, keyed by section name, for

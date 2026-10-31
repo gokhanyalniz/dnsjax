@@ -5,8 +5,9 @@ The launched-run machinery both suites' ``test_run_status.py`` share
 a launched run's output while it runs, :func:`check_stopped` judges a
 graceful stop, :func:`live_natural` is the natural finish whose initial
 snapshot a case of another entry point may start from, :func:`live_stop`
-builds a stop case, and :func:`run_cases` runs a list of cases and
-reports.
+builds a stop case, :func:`live_stall` a stall case that
+:func:`check_stalled` judges, and :func:`run_cases` runs a list of
+cases and reports.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import _stall
 from _live import _pump, report
 
 from dnsjax import run_status as rs
@@ -53,6 +55,11 @@ SOLVER = [
     "1",
 ]
 LONG = ["--stop.max_sim_time", "1e6"]
+#: A stall case's ``dist.max_stall_time``, in seconds: far above the
+#: few milliseconds between two host syncs of the box above.
+STALL = 3
+#: The closing line every run prints (:class:`dnsjax.run_status.StallWatch`).
+LONGEST = "Longest interval between host syncs: "
 
 # Each rank records its pid (``exec`` keeps it), so one rank alone can
 # be signalled.
@@ -71,10 +78,18 @@ def end_files(d: Path) -> list[str]:
 
 
 class Run:
-    """A launched run whose output is watched while it runs."""
+    """A launched run whose output is watched while it runs.
 
-    def __init__(self, cmd: list[str], cwd: Path) -> None:
-        env = {k: v for k, v in os.environ.items() if k != "XLA_FLAGS"}
+    *env* adds variables to the launch's environment.
+    """
+
+    def __init__(
+        self, cmd: list[str], cwd: Path, env: dict[str, str] | None = None
+    ) -> None:
+        env = {
+            **{k: v for k, v in os.environ.items() if k != "XLA_FLAGS"},
+            **(env or {}),
+        }
         env.update(
             PYTHONUNBUFFERED="1", NO_COLOR="1", DNSJAX_QUIET_STARTUP="1"
         )
@@ -156,8 +171,10 @@ def check_stopped(
     np: int,
     also: Callable[[Path, str], str | None] | None = None,
 ) -> None:
-    """Check a graceful stop: exit 0 and ``STOPPED``, a final snapshot
-    the last ``stats.dat`` row reaches, every process shut down.
+    """Check a graceful stop of a run on *np* processes.
+
+    Exit 0 and ``STOPPED``, a final snapshot the last ``stats.dat`` row
+    reaches, the closing interval line, every process shut down.
 
     *also(d, snapshot_name)* adds an entry point's own check of what
     its stop wrote (a failure string, or ``None``).
@@ -190,14 +207,21 @@ def check_stopped(
         )
     if f"Stop requested ({request})" not in run.stdout:
         raise AssertionError("no 'Stop requested' line")
+    if LONGEST not in run.stdout:
+        raise AssertionError("no closing interval line")
     shutdowns = run.stderr.count("Shutdown at")
     if shutdowns != np:
         raise AssertionError(f"{shutdowns} of {np} processes shut down")
 
 
 def live_natural(d: Path, ctx: dict) -> None:
-    """A run reaching its horizon leaves FINISHED and no RUNNING."""
-    run = Run(solver(1, [*SOLVER, "--stop.max_sim_time", "0.05"]), d)
+    """A run reaching its horizon leaves FINISHED and no RUNNING.
+
+    It runs watched (``dist.max_stall_time``): a watch that never fires
+    changes nothing but the closing line.
+    """
+    args = [*SOLVER, "--stop.max_sim_time", "0.05"]
+    run = Run(solver(1, [*args, "--dist.max_stall_time", "PT1M"]), d)
     rc = run.finish()
     assert rc == 0, f"exit {rc}"
     assert end_files(d) == [rs.FINISHED], end_files(d)
@@ -205,6 +229,10 @@ def live_natural(d: Path, ctx: dict) -> None:
     assert "stop.max_sim_time reached" in got["reason"], got
     assert got["exit"] == "0", got
     assert got["snapshot"].startswith("state00001.tar"), got
+    line = next(
+        (ln for ln in run.stdout.splitlines() if ln.startswith(LONGEST)), ""
+    )
+    assert line.endswith("(dist.max_stall_time: 60 s)."), line
     ctx["parent"] = d / "state00000.tar"
 
 
@@ -243,6 +271,106 @@ def live_stop(
             run.proc.send_signal(signal.SIGUSR1)
             request = "SIGUSR1"
         check_stopped(d, run, run.finish(), request, np, also)
+
+    return case
+
+
+def _with(args: list[str], flag: str, value: str) -> list[str]:
+    """*args* with *flag* given *value*, replaced or appended."""
+    args = list(args)
+    if flag in args:
+        args[args.index(flag) + 1] = value
+    else:
+        args += [flag, value]
+    return args
+
+
+def check_stalled(
+    d: Path, run: Run, rc: int | None, took: float, np: int
+) -> None:
+    """Check the end of a run on *np* processes that stalled for good.
+
+    Exit :data:`~dnsjax.run_status.EXIT_STALL` within the watch's
+    bounds, *took* seconds after the first step's end; one
+    ``TERMINATED`` block naming the stall at the last host sync before
+    it; one ``FATAL`` line; no stack dump, and no process shut down
+    normally.
+    """
+    if rc is None:
+        raise AssertionError("hung: the stall watch did not end the run")
+    if rc != rs.EXIT_STALL:
+        raise AssertionError(f"exit {rc}, not {rs.EXIT_STALL}")
+    bound = STALL + 2 * _stall.STALL_LAG + _stall.GRACE + 20
+    if not STALL - 0.5 <= took <= bound:
+        raise AssertionError(
+            f"ended {took:.1f} s after the first step, outside "
+            f"[{STALL - 0.5}, {bound}] s"
+        )
+    if end_files(d) != [rs.TERMINATED]:
+        raise AssertionError(f"status files {end_files(d)}")
+    blocks = (d / rs.TERMINATED).read_text().strip().split("\n\n")
+    if len(blocks) != 1:
+        raise AssertionError(f"{len(blocks)} TERMINATED blocks")
+    got = fields(d / rs.TERMINATED)
+    reason = got.get("reason", "")
+    if not reason.startswith(
+        "dist.max_stall_time exceeded: no host sync for"
+    ) or not reason.endswith("it = 20"):
+        raise AssertionError(f"reason {reason!r}")
+    if got.get("exit") != str(rs.EXIT_STALL):
+        raise AssertionError(f"exit line {got.get('exit')!r}")
+    process = got.get("process", "")
+    if (np > 1) != process.startswith(f"0 of {np} on "):
+        raise AssertionError(f"process line {process!r}")
+    if not got.get("snapshot", "").startswith("state00000.tar"):
+        raise AssertionError(f"snapshot line {got.get('snapshot')!r}")
+    fatal = run.stdout.count("FATAL: dist.max_stall_time exceeded")
+    if fatal != 1:
+        raise AssertionError(f"{fatal} FATAL lines")
+    for marker in (
+        "Traceback",
+        "Timeout (",
+        "Stack (most recent call first)",
+        "Fatal Python error",
+        "Check failure",
+        "Process received signal",
+        "Shutdown at",
+    ):
+        if marker in run.stdout or marker in run.stderr:
+            raise AssertionError(f"{marker!r} in the output")
+
+
+def live_stall(
+    np: int,
+    rank: int,
+    helper: Path,
+    launch: Callable[[dict], tuple[str, list[str]]] | None = None,
+):
+    """A case whose stall in a snapshot write the stall watch must end.
+
+    Rank *rank* of *np* stalls for good in the stepping loop's first
+    snapshot write.  *helper* runs the entry point with the stall applied
+    (``tests/_stall.py``, or the lab's twin-driver helper); *launch* is
+    :func:`live_stop`'s, of which only the arguments are used, *helper*
+    standing in for the console script (default: the solver's,
+    long-running).  The run's periodic snapshot is set to every 20
+    steps, and its end judged by :func:`check_stalled`.
+    """
+
+    def case(d: Path, ctx: dict) -> None:
+        args = [*SOLVER, *LONG] if launch is None else launch(ctx)[1]
+        args = _with(args, "--outs.it_snapshot", "20")
+        args += ["--dist.max_stall_time", f"PT{STALL}S"]
+        cmd = [sys.executable, str(helper)]
+        if np > 1:
+            shutil.copy(ctx["pids"], d / "pids.sh")
+            cmd = ["mpirun", "-np", str(np), "./pids.sh", *cmd]
+            args = ["--dist.np1", str(np), *args]
+        run = Run([*cmd, *args], d, env={"DNSJAX_TEST_STALL_RANK": str(rank)})
+        run.wait_for("First iteration over")
+        start = time.monotonic()
+        rc = run.finish(timeout=120)
+        check_stalled(d, run, rc, time.monotonic() - start, np)
 
     return case
 

@@ -57,7 +57,7 @@ paths:
   `reset_when_off`. A cadence whose unset means something else (the
   twin `*_ref`) keeps its `0` and is read through a helper
   (`dnsjax_lab.twin.driver.ref_cadence`).
-- What a resume never inherits from a snapshot (the JAX-setup fields,
+- What a resume never inherits from a snapshot (the `[dist]` fields,
   `res.double_precision`, `[solver]`, `init.snapshot` /
   `init.force_resume`): the `parameters.py` module docstring and
   `read_snapshot_params`. A recorded section nothing registers refuses

@@ -45,7 +45,8 @@ The parameter surface is the flow's own plus the `[twin]` section,
 which `dnsjax-twin` registers and the solver does not;
 `dnsjax-twin --help` lists it. A member keeps the solver's run status
 files and stops the same way (`rm RUNNING`, or SIGUSR1), ending on a
-final snapshot pair; see
+final snapshot pair, and `--dist.max_stall_time` ends a stalled member
+as it ends a stalled solver run; see
 [Stopping a run](../../../../docs/running.md#stopping-a-run).
 
 | Knob | Default | Meaning |

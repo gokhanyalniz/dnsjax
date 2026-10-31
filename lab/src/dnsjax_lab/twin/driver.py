@@ -150,9 +150,10 @@ iteration: there is no measured/unmeasured split between them.
 The corrector convergence guard and the non-finite exit-3 guard watch
 **both** states' errors at the ``outs.it_error_check`` cadence.  Flush
 sites, snapshot consistency (one checked flush before each snapshot
-*pair*), SIGTERM/SIGINT flushing, the FATAL / exit-3 semantics and the
+*pair*), SIGTERM/SIGINT flushing, the FATAL / exit-3 semantics, the
 run status files (a stop request ends the member with a final pair;
-its ``snapshot`` line names the reference tar) all mirror
+its ``snapshot`` line names the reference tar) and the stall watch
+(``dist.max_stall_time``, with its closing line) all mirror
 :mod:`dnsjax.__main__`.
 
 Ensembles
@@ -1903,6 +1904,12 @@ def run(
 
     out_of_time, request = _poll_stop()
 
+    # The stall watch, as in ``dnsjax.__main__.run`` (its comment).
+    stall_time = params.dist.max_stall_time
+    watch = status.watch_stalls(
+        None if stall_time is None else stall_time.total_seconds()
+    )
+
     sharding.print("Started twin timestepping at", datetime.now())
 
     # --- Main twin loop --------------------------------------------------
@@ -1916,6 +1923,7 @@ def run(
         if it == it0 + 1:
             jax.block_until_ready(state1)
             jax.block_until_ready(state2)
+            watch.synced(t, it)
             flush_all_buffers()
             bench_start = perf_counter_ns()
             sharding.print("First iteration over at", datetime.now())
@@ -2096,6 +2104,7 @@ def run(
                 laminarized = e_prime_host < laminarization_threshold
 
             out_of_time, request = _poll_stop()
+            watch.synced(t, it)
 
     # --- Post-processing -------------------------------------------------
     n_steps: int = it - it0
@@ -2199,6 +2208,7 @@ def run(
         flush_all_buffers()
         isnap = _save_pair(state1, state2, t, it, stats, stats2, isnap)
         last_saved_it = it
+    watch.synced(t, it)
 
     wall_time_now = perf_counter_ns()
     alive_time = ns_to_s * (wall_time_now - wall_time_start)
@@ -2219,6 +2229,9 @@ def run(
             f"device(s): {wall_time_per_sim_time:.3e} s/t "
             f"(twin pair, 2x steps per t).",
         )
+        longest = watch.summary()
+        if longest is not None:
+            sharding.print(longest)
         # The number the [twin] cost notes say to size a job against:
         # an enabled budget stream, not the step, sets it
         # (:mod:`dnsjax_lab.twin.diagnostics`, Design notes, "Memory").
@@ -2405,9 +2418,9 @@ def _print_banner(setup: ResolvedSetup) -> None:
         )
         print(
             f"Inherited parameters embedded in snapshot "
-            f"'{setup.snapshot_path}' (except np0/np1/platform/"
-            "double_precision, init.snapshot/force_resume and the "
-            "[solver] section); parameters.toml and command-line "
+            f"'{setup.snapshot_path}' (except the [dist] and [solver] "
+            "sections, double_precision and init.snapshot/"
+            "force_resume); parameters.toml and command-line "
             "arguments override them.",
             flush=True,
         )

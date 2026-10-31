@@ -52,7 +52,12 @@ Execution phases
    **maximum** of the error since the previous sync, so a step that
    failed to converge between syncs is still seen -- divergence is
    detected at most ``it_error_check`` steps late, never missed -- and
-   the shutdown folds in the unsynced tail the same way.
+   the shutdown folds in the unsynced tail the same way.  Each stop
+   poll is a host sync of every process, which ``dist.max_stall_time``
+   watches from the end of the first step on: a run whose processes
+   stop reaching them ends as stalled
+   (:class:`~dnsjax.run_status.StallWatch`), and every run reports the
+   longest interval between two in its closing lines.
 
 Diagnostic streams
 ------------------
@@ -162,9 +167,9 @@ Run status
 :func:`main` runs everything after the JAX setup inside a
 :class:`dnsjax.run_status.RunStatus`, whose module docstring holds the
 status files, the exit codes, a stop request's closing path, the MPI
-rules and what no file can record.  A corrector that failed to
-converge exits 4 after the final snapshot, which is the post-mortem
-state.
+rules, the stall watch ("A stalled run") and what no file can record.
+A corrector that failed to converge exits 4 after the final snapshot,
+which is the post-mortem state.
 
 Benchmarking
 ------------
@@ -1114,6 +1119,15 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
 
     out_of_time, request = _poll_stop()
 
+    # The stall watch (``dist.max_stall_time``, off when unset): marked
+    # at the end of the first step, at each stop poll and after the
+    # final snapshot; ``RunStatus`` closes it (:mod:`dnsjax.run_status`,
+    # "A stalled run").
+    stall_time = params.dist.max_stall_time
+    watch = status.watch_stalls(
+        None if stall_time is None else stall_time.total_seconds()
+    )
+
     sharding.print("Started timestepping at", datetime.now())
 
     # --- Main time-stepping loop ---------------------------------------------
@@ -1130,6 +1144,8 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             # first step may still be executing here, and it must
             # stay excluded from the wall-clock statistics.
             jax.block_until_ready(state)
+            # The first step, which compiles, is done: the watch starts.
+            watch.synced(t, it)
 
             # Flush the diagnostics buffered during the first step (the
             # t0 stats row plus any first CFL / corrector rows) to disk
@@ -1399,6 +1415,7 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
                 laminarized = e_prime_host < laminarization_threshold
 
             out_of_time, request = _poll_stop()
+            watch.synced(t, it)
 
     # --- Post-processing -----------------------------------------------------
     # Single shutdown sync of the device-side corrector counters
@@ -1506,6 +1523,9 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         and lowres_writer.due(it)
     ):
         _save_lowres(state_phys, t, it)
+    # The final writes are done; the watch runs on through the closing
+    # lines below.
+    watch.synced(t, it)
 
     wall_time_now = perf_counter_ns()
     alive_time = ns_to_s * (wall_time_now - wall_time_start)
@@ -1550,6 +1570,10 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
                 f"{wall_time_per_sim_time:.3e} s/t,",
                 f"{wall_time_per_rhs:.3e} s/rhs.",
             )
+        # What a ``dist.max_stall_time`` has to exceed.
+        longest = watch.summary()
+        if longest is not None:
+            sharding.print(longest)
         peak = _peak_device_bytes(jax)
         if peak is not None:
             sharding.print(
@@ -1776,9 +1800,9 @@ def _print_banner(setup: ResolvedSetup, seed_notes: list[str]) -> None:
     if setup.snapshot_params_used:
         print(
             f"Inherited parameters embedded in snapshot "
-            f"'{setup.snapshot_path}' (except np0/np1/platform/"
-            "double_precision, init.snapshot/force_resume and the "
-            "[solver] section); parameters.toml and command-line "
+            f"'{setup.snapshot_path}' (except the [dist] and [solver] "
+            "sections, double_precision and init.snapshot/"
+            "force_resume); parameters.toml and command-line "
             "arguments override them.",
             flush=True,
         )
