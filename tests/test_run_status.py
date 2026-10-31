@@ -657,10 +657,10 @@ def live_refusal(d: Path, ctx: dict) -> None:
 def live_peer_error(d: Path, ctx: dict) -> None:
     """An I/O error on rank 1 alone ends both ranks, not a hang.
 
-    Rank 1 raises in the initial snapshot's write while rank 0 waits
-    in its barrier (``tests/_peer_error.py``): rank 1 records its
-    error, then exits within the shortened teardown bound, writing
-    nothing, and ``mpirun`` ends rank 0.
+    Rank 1 raises in its slab of the initial snapshot while rank 0
+    waits in the snapshot barrier (``tests/_peer_error.py``): rank 1
+    records its error, then exits within the shortened teardown bound,
+    writing nothing, and ``mpirun`` ends rank 0.
     """
     shutil.copy(ctx["pids"], d / "pids.sh")
     helper = Path(__file__).resolve().parent / "_peer_error.py"
@@ -670,7 +670,7 @@ def live_peer_error(d: Path, ctx: dict) -> None:
     assert rc is not None, "hung after rank 1's error"
     assert rc != 0, f"exit {rc}"
     got = fields(d / rs.TERMINATED)
-    assert got["reason"].startswith("OSError: [Errno 5]"), got
+    assert got["reason"].startswith("OSError: [Errno 28]"), got
     assert got["process"].startswith("1 of 2 on "), got
     assert "Timeout (" not in run.stderr, "the watchdog wrote to stderr"
 

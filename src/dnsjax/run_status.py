@@ -193,16 +193,16 @@ keeps sending its heartbeat meanwhile, so the runtime never declares
 it lost, and the launcher, seeing no exit, ends nothing: the job
 would hold its nodes until its time limit.  Reproduced with JAX
 0.11.2 and Open MPI 4.1.6, two processes on one machine, an
-``OSError`` raised on rank 1 alone where every rank reads a new
-snapshot's layout: rank 1's main thread sat in the finalize (no
-Python frame left) and rank 0 in the snapshot barrier, both still
-there when the launch was killed at 240 s, past the 100 s heartbeat
-timeout.  ``tests/test_run_status.py`` ("mpi-peer-error") runs that
-failure.  Under the bound, shortened there to 5 s, the same launch
-ended 11 s after it began, ``mpirun`` ending rank 0; with
-``mpirun``'s abort on a failed process turned off, rank 0 aborted on
-the runtime's error 15 s after rank 1 exited, at a
-``dist.heartbeat_timeout`` of 15 s.
+``OSError`` raised on rank 1 alone in a new snapshot's write: rank 1's
+main thread sat in the finalize (no Python frame left) and rank 0 in
+the snapshot barrier, both still there when the launch was killed at
+240 s, past the 100 s heartbeat timeout.  Under the bound, shortened
+there to 5 s, the same launch ended 11 s after it began, ``mpirun``
+ending rank 0; with ``mpirun``'s abort on a failed process turned off,
+rank 0 aborted on the runtime's error 15 s after rank 1 exited, at a
+``dist.heartbeat_timeout`` of 15 s.  ``tests/test_run_status.py``
+("mpi-peer-error") runs that failure, the error raised in the
+``fsync`` of rank 1's own slab.
 
 ``faulthandler.dump_traceback_later(..., exit=True)`` is the bound: a
 native watchdog thread that needs no GIL (a teardown blocked in
