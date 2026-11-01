@@ -23,10 +23,23 @@ in three tiers (the live-run machinery: ``tests/_run_status.py``):
    holding the interpreter lock ended silently by the native bound;
    syncs in time and a closed watch never firing; no second end file
    after a fired watch; and the teardown bound taking the timer over.
+   The termination signals, each in a child process: an exit raised in
+   a garbage-collector callback dropped by CPython (the premise); the
+   same through a status, sent again through the wrapped hook, with
+   nothing reported; one a bare ``except:`` drops, sent again at a
+   tick; a repeat during the action ignored and ``SIGINT`` ending by
+   ``SIGINT``; a signal while the end is recorded held, then delivered;
+   no re-send or repeat cutting a cleanup short, however long it takes;
+   and, in process, the first status entered taking the signals and
+   giving them back.
 2. **One process** (``dnsjax``, no launcher): a natural finish;
    ``rm RUNNING`` and ``SIGUSR1`` mid-run, each ending ``STOPPED`` with
    exit 0 and a final snapshot whose time the last ``stats.dat`` row
-   carries; ``SIGTERM`` mid-run and during setup (exit 143), a resume
+   carries; ``SIGTERM`` mid-run and, sent by the run itself from inside
+   its setup (``tests/_self_signal.py``), during setup (exit 143); the
+   same from inside a garbage-collector callback, in setup and in the
+   stepping loop, where CPython discards the handler's exit, which must
+   be delivered again (exit 143, the loop's streams flushed); a resume
    at the other precision (one ``dnsjax: error:`` line, exit 1) and a
    corrector that cannot converge (exit 4) and a run stalled for good
    in a snapshot write (``tests/_stall.py``; exit 5), each ending
@@ -39,9 +52,11 @@ in three tiers (the live-run machinery: ``tests/_run_status.py``):
    forward it.  Each must end with both ranks shut down.  And an
    ``OSError`` on rank 1 alone mid-write (``tests/_peer_error.py``),
    which must end the launch within the teardown bound rather than
-   leave rank 0 waiting in the snapshot barrier; and rank 0, then
+   leave rank 0 waiting in the snapshot barrier; rank 0, then
    rank 1, stalled for good in a snapshot write, which the stall watch
-   must end with exit 5, one ``TERMINATED`` block and no stack dump.
+   must end with exit 5, one ``TERMINATED`` block and no stack dump;
+   and no rank catching SIGTERM once the distributed runtime is up and
+   before its status takes the signal (``tests/_sigterm_disposition.py``).
 
 Run as a script::
 
@@ -68,13 +83,16 @@ from pathlib import Path
 sys.stdout.reconfigure(line_buffering=True)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import _sigterm_disposition as _disposition  # noqa: E402
 from _run_status import (  # noqa: E402
+    HANG,
     LONG,
     SOLVER,
     Run,
     end_files,
     fields,
     live_natural,
+    live_self_signal,
     live_stall,
     live_stop,
     run_cases,
@@ -516,6 +534,256 @@ def unit_loop_outcome(d: Path) -> None:
     assert (got.status, got.exit_code) == (rs.TERMINATED, 4), got
 
 
+# A child that sends itself a termination signal from inside a
+# garbage-collector callback, where CPython drops an exception leaving
+# the callback, with a plain handler and no status: the premise of the
+# termination cases.
+_DROPPED_EXIT = """
+import gc, os, signal, sys
+signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
+sent = []
+def callback(stage, info):
+    if not sent:
+        sent.append(stage)
+        os.kill(os.getpid(), signal.SIGTERM)
+gc.callbacks.append(callback)
+gc.collect()
+gc.callbacks.remove(callback)
+print("survived", flush=True)
+"""
+
+# A child that enters one status, registers an action printing
+# "action <signum>" ({action} adds to it) and runs {body} inside the
+# status.  Leaving by an exception, it prints whether the signals' state
+# was cleared ("clean True") and the re-send counts ("counts <hook>
+# <tick> <skipped>") before re-raising.  {prelude} runs first.
+_TERMINATION_CHILD = """
+import gc, os, signal, sys, threading, time
+from pathlib import Path
+from dnsjax import run_status as rs
+{prelude}
+def action(signum):
+    print("action", signum, flush=True)
+{action}
+def collect_with_signal(signum):
+    sent = []
+    def callback(stage, info):
+        if not sent:
+            sent.append(stage)
+            os.kill(os.getpid(), signum)
+    gc.callbacks.append(callback)
+    try:
+        gc.collect()
+    finally:
+        gc.callbacks.remove(callback)
+try:
+    with rs.RunStatus(directory=Path({d!r})) as status:
+        status.on_termination_signal(action)
+{body}
+except BaseException:
+    t = rs._termination
+    clean = t.owner is None and t.signum is None and t.deferred is None
+    print("clean", clean, flush=True)
+    print("counts", t.counts["hook"], t.counts["tick"], t.counts["skipped"],
+          flush=True)
+    raise
+"""
+
+
+def _termination_child(
+    d: Path, body: str, *, prelude: str = "", action: str = ""
+) -> tuple[subprocess.CompletedProcess, tuple[int, int, int]]:
+    """Run :data:`_TERMINATION_CHILD`; ``(the child, its counts)``.
+
+    The counts are ``(hook, tick, skipped)``, ``(-1, -1, -1)`` when the
+    child printed none.
+    """
+    src = _TERMINATION_CHILD.format(
+        prelude=prelude,
+        action="\n".join("    " + ln for ln in action.splitlines()),
+        d=str(d),
+        body="\n".join("        " + ln for ln in body.splitlines()),
+    )
+    child = subprocess.run(
+        [sys.executable, "-c", src],
+        capture_output=True,
+        text=True,
+        timeout=HANG,
+    )
+    counts = (-1, -1, -1)
+    for line in child.stdout.splitlines():
+        if line.startswith("counts "):
+            hook, tick, skipped = (int(w) for w in line.split()[1:])
+            counts = (hook, tick, skipped)
+    return child, counts
+
+
+def _terminated(d: Path, signum: int) -> None:
+    """The one TERMINATED block a termination signal *signum* leaves."""
+    assert end_files(d) == [rs.TERMINATED], end_files(d)
+    blocks = (d / rs.TERMINATED).read_text().strip().split("\n\n")
+    assert len(blocks) == 1, blocks
+    got = fields(d / rs.TERMINATED)
+    name = signal.Signals(signum).name
+    assert got["reason"] == f"signal {signum} ({name})", got
+    assert got["exit"] == str(128 + signum), got
+
+
+def unit_termination_control(d: Path) -> None:
+    """The premise: an exit raised in a gc callback is dropped."""
+    child = subprocess.run(
+        [sys.executable, "-c", _DROPPED_EXIT],
+        capture_output=True,
+        text=True,
+        timeout=HANG,
+    )
+    assert child.returncode == 0, (child.returncode, child.stderr)
+    assert "survived" in child.stdout, child.stdout
+    assert "SystemExit: 143" in child.stderr, child.stderr
+
+
+def unit_termination_discarded(d: Path) -> None:
+    """A dropped exit is sent again through the hook; nothing is reported."""
+    prelude = (
+        "class Noisy:\n"
+        "    def __del__(self):\n"
+        "        raise ValueError('unrelated, still reported')\n"
+    )
+    body = (
+        "Noisy()\n"
+        "collect_with_signal(signal.SIGTERM)\n"
+        "threading.Event().wait()"
+    )
+    child, (hook, _, _) = _termination_child(d, body, prelude=prelude)
+    assert child.returncode == 128 + signal.SIGTERM, (
+        child.returncode,
+        child.stderr,
+    )
+    _terminated(d, signal.SIGTERM)
+    assert child.stdout.count("action 15") == 1, child.stdout
+    assert "clean True" in child.stdout, child.stdout
+    # At least one: a re-send handled inside the same collection's
+    # closing callback is dropped too, and the hook asks again.
+    assert hook >= 1, child.stdout
+    assert "SystemExit" not in child.stderr, child.stderr
+    assert "ValueError: unrelated, still reported" in child.stderr, (
+        child.stderr
+    )
+
+
+def unit_termination_swallowed(d: Path) -> None:
+    """An exit a bare ``except:`` drops is sent again at a tick."""
+    body = (
+        "try:\n"
+        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+        "except:\n"
+        "    pass\n"
+        "threading.Event().wait()"
+    )
+    child, (hook, tick, _) = _termination_child(d, body)
+    assert child.returncode == 128 + signal.SIGTERM, (
+        child.returncode,
+        child.stderr,
+    )
+    _terminated(d, signal.SIGTERM)
+    assert child.stdout.count("action 15") == 1, child.stdout
+    assert (hook, tick >= 1) == (0, True), child.stdout
+
+
+def unit_termination_repeat(d: Path) -> None:
+    """A repeat during the action is ignored; SIGINT ends by SIGINT."""
+    body = "os.kill(os.getpid(), signal.SIGINT)\nthreading.Event().wait()"
+    action = "os.kill(os.getpid(), signal.SIGTERM)"
+    child, _ = _termination_child(d, body, action=action)
+    assert child.returncode == -signal.SIGINT, (
+        child.returncode,
+        child.stderr,
+    )
+    _terminated(d, signal.SIGINT)
+    assert child.stdout.count("action ") == 1, child.stdout
+    assert "action 2" in child.stdout, child.stdout
+    assert "KeyboardInterrupt" in child.stderr, child.stderr
+
+
+def unit_termination_ending(d: Path) -> None:
+    """A signal while the end is recorded is held, then delivered."""
+    prelude = (
+        "record = rs.RunStatus._record\n"
+        "def _record(self, outcome, peer=False):\n"
+        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+        "    record(self, outcome, peer)\n"
+        "    print('recorded', flush=True)\n"
+        "rs.RunStatus._record = _record\n"
+    )
+    child, _ = _termination_child(d, "pass", prelude=prelude)
+    assert child.returncode == -signal.SIGTERM, (
+        child.returncode,
+        child.stderr,
+    )
+    assert "recorded" in child.stdout, child.stdout
+    assert end_files(d) == [rs.FINISHED], end_files(d)
+    got = fields(d / rs.FINISHED)
+    assert (got["reason"], got["exit"]) == ("completed", "0"), got
+
+
+def unit_termination_slow_cleanup(d: Path) -> None:
+    """No re-send or repeat cuts a cleanup short, however long it takes.
+
+    The exit unwinds through a ``finally`` that sends another SIGTERM
+    and then blocks until a tick has passed and sent nothing (the
+    ``skipped`` count), a state the parent waits for rather than a time.
+    """
+    body = (
+        "released = threading.Event()\n"
+        "def release():\n"
+        "    while rs._termination.counts['skipped'] < 1:\n"
+        "        time.sleep(0.05)\n"
+        "    print('a tick passed', flush=True)\n"
+        "    released.set()\n"
+        "try:\n"
+        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+        "finally:\n"
+        "    os.kill(os.getpid(), signal.SIGTERM)\n"
+        "    print('cleanup waiting', flush=True)\n"
+        "    threading.Thread(target=release, daemon=True).start()\n"
+        "    released.wait()\n"
+        "    print('cleanup done', flush=True)"
+    )
+    child, (hook, tick, skipped) = _termination_child(d, body)
+    assert child.returncode == 128 + signal.SIGTERM, (
+        child.returncode,
+        child.stderr,
+    )
+    _terminated(d, signal.SIGTERM)
+    out = child.stdout
+    assert "a tick passed" in out and "cleanup done" in out, out
+    assert out.index("a tick passed") < out.index("cleanup done"), out
+    assert (hook, tick, skipped >= 1) == (0, 0, True), out
+    assert out.count("action 15") == 1, out
+
+
+def unit_termination_restore(d: Path) -> None:
+    """The first status entered takes the signals and gives them back."""
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGINT)}
+    hook = sys.unraisablehook
+    t = rs._termination
+    with rs.RunStatus(directory=d) as outer:
+        assert t.owner is outer
+        assert all(signal.getsignal(s) == t._handler for s in before)
+        assert sys.unraisablehook == t._unraisable
+        (d / "inner").mkdir()
+        inner = rs.RunStatus(directory=d / "inner").__enter__()
+        assert t.owner is outer, "a second status took the signals"
+        inner.on_termination_signal(lambda signum: None)
+        assert t.action is None, "a second status set the action"
+        inner.__exit__(None, None, None)
+        assert signal.getsignal(signal.SIGTERM) == t._handler
+        outer.outcome = rs.Outcome(rs.FINISHED, "ok")
+    assert {s: signal.getsignal(s) for s in before} == before
+    assert sys.unraisablehook is hook
+    assert t.owner is None
+
+
 UNITS: list[Callable[[Path], None]] = [
     unit_outcomes,
     unit_exceptions,
@@ -534,6 +802,13 @@ UNITS: list[Callable[[Path], None]] = [
     unit_stall_teardown,
     unit_poll,
     unit_loop_outcome,
+    unit_termination_control,
+    unit_termination_discarded,
+    unit_termination_swallowed,
+    unit_termination_repeat,
+    unit_termination_ending,
+    unit_termination_slow_cleanup,
+    unit_termination_restore,
 ]
 
 
@@ -553,42 +828,24 @@ def live_sigterm(d: Path, ctx: dict) -> None:
     assert got["exit"] == "143", got
 
 
-def live_sigterm_setup(d: Path, ctx: dict) -> None:
-    """SIGTERM during setup, before any stream exists: exit 143, TERMINATED.
+def live_early_sigterm(d: Path, ctx: dict) -> None:
+    """No rank catches SIGTERM between the runtime's start and RunStatus.
 
-    The solver claims ``RUNNING`` as soon as its JAX runtime is
-    configured, minutes before the first step at production size; the
-    scheduler's SIGTERM in that window must still end in ``TERMINATED``
-    rather than leave ``RUNNING`` behind.  A larger box makes the window
-    long enough for the signal to land in it, which the case checks.
+    On several processes ``jax.distributed.initialize`` would start
+    JAX's preemption service, whose native handler takes SIGTERM and
+    only sets a flag (``bootstrap._bootstrap_distributed`` turns it
+    off); each rank reports its kernel-level disposition
+    (``tests/_sigterm_disposition.py``).
     """
-    big = list(SOLVER)
-    for name, value in (
-        ("--res.nx", "48"),
-        ("--res.ny", "97"),
-        ("--res.nz", "48"),
-    ):
-        big[big.index(name) + 1] = value
-    run = Run(solver(1, [*big, *LONG]), d)
-    deadline = time.monotonic() + 600
-    while not (d / rs.RUNNING).exists():
-        if run.proc.poll() is not None:
-            raise AssertionError(f"exit {run.proc.returncode} before RUNNING")
-        if time.monotonic() > deadline:
-            run.finish(0)
-            raise AssertionError("no RUNNING within 600 s")
-        time.sleep(0.05)
-    seen = time.monotonic()
-    run.proc.send_signal(signal.SIGTERM)
-    print(f"RUNNING after {seen - (deadline - 600):.2f} s; SIGTERM sent")
-    rc = run.finish()
-    assert "First iteration over" not in run.stdout, (
-        "the signal landed after setup: raise the box"
-    )
-    assert rc == 128 + signal.SIGTERM, f"exit {rc}"
-    assert end_files(d) == [rs.TERMINATED], end_files(d)
-    got = fields(d / rs.TERMINATED)
-    assert got["reason"] == "signal 15 (SIGTERM)", got
+    shutil.copy(ctx["pids"], d / "pids.sh")
+    cmd = ["mpirun", "-np", "2", "./pids.sh", sys.executable]
+    cmd.append(str(_DISPOSITION))
+    run = Run([*cmd, "--dist.np1", "2", *SOLVER], d)
+    rc = run.finish(timeout=HANG)
+    assert rc == 0, f"exit {rc}"
+    lines = [ln for ln in run.stdout.splitlines() if _disposition.PREFIX in ln]
+    assert len(lines) == 2, lines
+    assert all(ln.endswith(f"{_disposition.PREFIX}no") for ln in lines), lines
 
 
 def live_mismatch(d: Path, ctx: dict) -> None:
@@ -677,13 +934,19 @@ def live_peer_error(d: Path, ctx: dict) -> None:
 
 #: The solver with one rank stalled for good (the stall cases).
 _STALL_HELPER = Path(__file__).resolve().parent / "_stall.py"
+#: The solver sending itself SIGTERM (the self-signal cases).
+_SIGNAL_HELPER = Path(__file__).resolve().parent / "_self_signal.py"
+#: Each rank's SIGTERM disposition after bootstrap (mpi-early-sigterm).
+_DISPOSITION = Path(__file__).resolve().parent / "_sigterm_disposition.py"
 
 ONE_PROCESS = [
     ("natural", live_natural),
     ("remove", live_stop(1, "remove")),
     ("usr1", live_stop(1, "launched")),
     ("sigterm", live_sigterm),
-    ("sigterm-setup", live_sigterm_setup),
+    ("sigterm-setup", live_self_signal("setup:plain", _SIGNAL_HELPER)),
+    ("sigterm-gc-setup", live_self_signal("setup:gc", _SIGNAL_HELPER)),
+    ("sigterm-gc-loop", live_self_signal("loop:gc", _SIGNAL_HELPER)),
     ("mismatch", live_mismatch),
     ("corrector", live_corrector),
     ("refusal", live_refusal),
@@ -696,6 +959,7 @@ TWO_PROCESSES = [
     ("mpi-peer-error", live_peer_error),
     ("mpi-stall-rank0", live_stall(2, 0, _STALL_HELPER)),
     ("mpi-stall-rank1", live_stall(2, 1, _STALL_HELPER)),
+    ("mpi-early-sigterm", live_early_sigterm),
 ]
 
 

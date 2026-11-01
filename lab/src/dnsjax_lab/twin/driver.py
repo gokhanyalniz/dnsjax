@@ -275,7 +275,6 @@ there; the default's own rounding moves it by under 1 %.
 import json
 import math
 import os
-import signal
 import sys
 from datetime import datetime
 from functools import partial
@@ -1873,21 +1872,14 @@ def run(
         flush_all_buffers(check=False)
         sys.exit(EXIT_NON_FINITE)
 
-    _terminating: bool = False
+    # The flush on a termination signal (``dnsjax.__main__.run``'s, and
+    # its comment).
+    def _flush_on_signal(signum: int) -> None:
+        with jax.ensure_compile_time_eval():
+            flush_all_buffers(check=False)
+        sharding.print(f"Received signal {signum}; buffers flushed, exiting.")
 
-    def _flush_and_exit(signum: int, frame: object) -> None:
-        nonlocal _terminating
-        if _terminating:
-            return
-        _terminating = True
-        sharding.print(
-            f"Received signal {signum}; flushing buffers and exiting."
-        )
-        flush_all_buffers(check=False)
-        sys.exit(128 + signum)
-
-    signal.signal(signal.SIGTERM, _flush_and_exit)
-    signal.signal(signal.SIGINT, _flush_and_exit)
+    status.on_termination_signal(_flush_on_signal)
 
     if probe_bad_t0 is not None:
         _abort_non_finite(probe_bad_t0)
@@ -2387,12 +2379,9 @@ def main(argv: list[str] | None = None) -> int:
 
     import jax
 
+    # From here a SIGTERM or SIGINT ends the run in ``TERMINATED`` (the
+    # rule of ``dnsjax.__main__.main``); ``run`` adds the flush.
     with RunStatus(jax.process_index(), jax.process_count()) as status:
-        # This SIGTERM handler ends a setup in ``TERMINATED`` (the rule of
-        # ``dnsjax.__main__.main``); ``run`` later installs the flushing one.
-        signal.signal(
-            signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum)
-        )
         if main_device:
             _print_banner(setup)
         status.outcome = run(

@@ -46,10 +46,27 @@ all of them leave the loop on the same step.  A process that left
 alone would wait forever in the next collective, and so would the
 others.
 
-``SIGTERM`` and ``SIGINT`` keep their immediate meaning (each driver's
-handler flushes the streams and exits ``128 + n``; during setup, before
-any stream exists, ``SIGTERM`` exits the same way with nothing to
-flush, so ``TERMINATED`` is written from the moment ``RUNNING`` is).
+``SIGTERM`` and ``SIGINT`` keep their immediate meaning.  From the
+moment ``RUNNING`` is written until the end is recorded, either ends
+the run at once, setup included, from wherever the main thread is: the
+driver's flush of its streams runs first once they exist
+(:meth:`RunStatus.on_termination_signal`), then ``SIGTERM`` exits
+``128 + n`` and ``SIGINT`` raises ``KeyboardInterrupt``, so that the
+process ends by ``SIGINT`` and a shell running it in a loop stops
+(``TERMINATED`` records ``128 + n`` for both).  An exit that the code
+running at that moment drops -- CPython drops one that leaves a
+garbage-collector callback, a finalizer or a weakref callback, and a
+bare ``except:`` drops any -- is raised again (Design notes, "Why a
+termination signal is delivered again").  A repeat is ignored while the
+flush runs and while the exit unwinds through a cleanup, however long
+either takes; one that comes while the end is being recorded is held,
+and delivered again as soon as the record is written, to the
+dispositions the two signals had before ``RUNNING``, which the status
+then gives back.  A flush or a cleanup that never returns is the stall
+watch's to end ("A stalled run"), or ``SIGKILL``'s.  Before ``RUNNING``
+is written, ``SIGTERM`` keeps its default action (on several
+processes, :mod:`dnsjax.bootstrap` keeps off JAX's preemption service,
+whose handler would catch it).
 A scheduler sends ``SIGKILL`` soon after ``SIGTERM`` (SLURM's
 ``KillWait``, often 30 s), which may not leave time for a final snapshot.
 For a job time limit, set ``stop.max_wall_time`` below it, or ask the
@@ -181,7 +198,65 @@ so a blocking call in such a thread would return ``EINTR``.
 ``signal.siginterrupt(SIGUSR1, False)`` asks for the restart (the
 calls the kernel never restarts still return ``EINTR``, as for any
 signal).  The two immediate signals need nothing of the kind: the run
-ends either way.
+ends either way, and the ones sent again reach the main thread alone
+("Why a termination signal is delivered again").
+
+**Why a termination signal is delivered again.**  A handler ends the run
+by raising, which ends it only if the exception reaches
+:meth:`RunStatus.__exit__`.  CPython runs a handler in the main thread
+at its next check for pending signals, and an exception that leaves a
+garbage-collector callback, a finalizer (``__del__``) or a weakref
+callback is handed to ``sys.unraisablehook`` and dropped; a bare
+``except:`` drops one silently (JAX 0.11.2 has 39 of them, some on its
+compile path).  JAX registers a collector callback, run at the start and
+end of every collection, and a C function's check for signals -- every
+system call retried on ``EINTR`` makes one, as do ``os.kill`` and long
+loops in C -- runs a collection that is due before the handlers, so a
+signal that comes while one is due runs its handler inside that
+callback.  With Python 3.12.14 and 3.14.4, an ``os.kill`` made from C
+code that had allocated 5000 lists since the last bytecode boundary ran
+its handler in the callback; at a bytecode boundary the order is the
+reverse.  The exit would be lost, and the run would step on until
+``SIGKILL``.
+
+So the handler keeps the exit it raised and raises it again on any later
+call that finds it gone, and a thread (``dnsjax-termination``) sends the
+signal again: at once when the hook (wrapped while a status lives) is
+handed the exit the handler raised, which it then reports nowhere, and
+at a tick otherwise, every :data:`_RESEND_PERIOD` seconds.  Whether an
+exit is gone or still unwinding is read from state, never from time:
+while a ``finally``, an ``except`` or a ``with`` exit runs for it, even
+one blocked in a system call, the main thread is handling the exit
+(``sys.exception()`` in the handler, ``sys._current_exceptions()`` in
+the thread, both checked with Python 3.12.14 and 3.14.4), and only once
+nothing handles it is it gone.  The period paces the re-sends, and
+nothing depends on what happens within it; a second is short against
+SLURM's ``KillWait`` (30 s by default).  The signal goes to the main
+thread alone (``signal.pthread_kill``), so that a blocking call there
+returns ``EINTR`` as for the first one, and no XLA or MPI thread sees
+it.  One that comes while the status is entered or left, or inside the
+hook's own first instruction, is deferred to a tick: a raise there would
+be dropped again, or skip ``__exit__``.  The thread waits in
+``select.poll`` on a pipe, whose timeout the kernel keeps on the
+monotonic clock: a timed lock wait follows the wall clock wherever
+CPython was built without ``sem_clockwait`` (uv's builds of 3.12.14 and
+3.14.4 among them), and with ``queue.SimpleQueue.get(timeout=1)`` 3 of
+80 ticks came 184-659 ms after their start under WSL2, whose wall clock
+stepped forward by 1.45-1.6 s about every 32 s against the monotonic
+one; a step back would stretch a wait as much.  Measured on one AMD
+Ryzen 7 PRO 7840U with Python 3.14.4, from the drop to the exit raised
+again, over 20 interleaved pairs: 0.99-2.08 ms through the hook (median
+1.37 ms), 1.001-1.006 s at a tick.
+
+A flag acted on at safe points (rejected) would leave setup, which has
+no loop, unserved, and hold the exit to the next stop poll in the loop;
+a timed re-send without the state check (rejected) would cut a slow
+cleanup short, a ``finally`` that removes a temporary directory on a
+filesystem that stopped answering among them; the hook alone (rejected)
+misses a bare ``except:``, and checks of the handler's frame alone
+(rejected) miss finalizers and weakref callbacks; a ``threading.Timer``
+started in the handler (rejected) could deadlock on ``threading``'s own
+lock if the signal found the main thread holding it.
 
 **Why an abnormal end bounds its teardown.**  A process leaving the
 run alone goes through the interpreter's exit, whose ``atexit``
@@ -281,15 +356,20 @@ keeps every order above.  Re-armed at every sync (rejected), it would
 cost 7-10 µs per step at the default ``outs.it_error_check``.
 """
 
+import contextlib
+import math
 import os
+import select
 import signal
 import socket
+import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from types import FrameType
 
 RUNNING = "RUNNING"
 FINISHED = "FINISHED"
@@ -337,6 +417,303 @@ def install_stop_signal() -> None:
     """
     signal.signal(signal.SIGUSR1, _on_stop_signal)
     signal.siginterrupt(signal.SIGUSR1, False)
+
+
+#: The signals that end a run at once (module docstring, "The stop
+#: request"); ``SIGUSR1`` asks for a graceful stop instead.
+_TERMINATION_SIGNALS: tuple[int, ...] = (signal.SIGTERM, signal.SIGINT)
+#: Seconds between two re-sends of a termination signal whose exit was
+#: swallowed.  It paces the re-sends and nothing more: each one waits
+#: for state that allows it (Design notes, "Why a termination signal is
+#: delivered again").
+_RESEND_PERIOD: float = 1.0
+# The resender's requests besides a tick, a byte each down its pipe: an
+# exit raised or a signal deferred (start the ticks), and an exit the
+# hook saw dropped (send now).
+_WAKE = b"W"
+_NOW = b"N"
+
+
+def _chained(exc: BaseException | None, target: BaseException | None) -> bool:
+    """Whether *target* is *exc* or in its ``__context__`` chain."""
+    seen: set[int] = set()
+    while target is not None and exc is not None and id(exc) not in seen:
+        if exc is target:
+            return True
+        seen.add(id(exc))
+        exc = exc.__context__
+    return False
+
+
+class _Termination:
+    """SIGTERM and SIGINT for the lifetime of a :class:`RunStatus`.
+
+    One per process, :data:`_termination`; the module docstring is the
+    contract and the Design notes ("Why a termination signal is
+    delivered again") give the reasoning.  The first status entered in
+    a process owns it: entering takes the signals and wraps
+    ``sys.unraisablehook`` (:meth:`install`), leaving gives both back
+    (:meth:`end`, :meth:`restore`).  :attr:`counts` counts, for the
+    tests, the re-sends by path (``"hook"``: an exit the hook saw
+    dropped; ``"tick"``: one found swallowed at a tick, or a deferred
+    signal) and the ticks that found the state forbidding one
+    (``"skipped"``).
+    """
+
+    def __init__(self) -> None:
+        self.owner: RunStatus | None = None
+        self.lock = threading.Lock()
+        #: The resender's wake-up pipe, ``(read, write)``, both ends
+        #: non-blocking, and its poller.
+        self.pipe: tuple[int, int] | None = None
+        self.poller = None  # a select.poll() on pipe[0]
+        self.thread: threading.Thread | None = None
+        self.main: int | None = None
+        self.saved: dict[int, object] = {}
+        self.previous_hook: Callable | None = None
+        self.action: Callable[[int], None] | None = None
+        #: The exit the handler raised, raised again while swallowed.
+        self.exit: BaseException | None = None
+        self.signum: int | None = None
+        self.deferred: int | None = None
+        self.held: int | None = None
+        self.installing = False
+        self.in_action = False
+        self.ending = False
+        self.exiting = False
+        self.counts = {"hook": 0, "tick": 0, "skipped": 0}
+
+    def start(self) -> None:
+        """Start the resender thread, once per process.
+
+        The first step of :meth:`RunStatus.__enter__`: starting a thread
+        can fail, and nothing is written yet.
+        """
+        if self.pipe is None:
+            read, write = os.pipe()
+            os.set_blocking(read, False)
+            os.set_blocking(write, False)
+            self.poller = select.poll()
+            self.poller.register(read, select.POLLIN)
+            self.pipe = (read, write)
+        if self.thread is None:
+            self.main = threading.main_thread().ident
+            thread = threading.Thread(
+                target=self._resend, name="dnsjax-termination", daemon=True
+            )
+            thread.start()
+            self.thread = thread
+
+    def install(self, owner: "RunStatus") -> None:
+        """Take SIGTERM and SIGINT for *owner*, unless a status owns them.
+
+        The last step of :meth:`RunStatus.__enter__`, on the main thread
+        (``signal.signal`` requires it): the hook first and the handler
+        last, so that a signal finds everything in place.
+        """
+        if self.owner is not None:
+            return
+        self.installing = True
+        try:
+            with self.lock:
+                self.owner = owner
+                self.action = self.exit = self.signum = None
+                self.deferred = self.held = None
+                self.in_action = self.ending = self.exiting = False
+                self.counts = dict.fromkeys(self.counts, 0)
+                self._drain()
+            self.previous_hook = sys.unraisablehook
+            sys.unraisablehook = self._unraisable
+            for signum in _TERMINATION_SIGNALS:
+                self.saved[signum] = signal.signal(signum, self._handler)
+        finally:
+            self.installing = False
+
+    def end(self, exc: BaseException | None) -> None:
+        """Mark the end as being recorded: the first step of ``__exit__``.
+
+        From here the handler holds a signal rather than raising, a
+        deferred one becomes held, and the resender sends nothing.  *exc*
+        is the exception leaving the status: when it is the tracked exit,
+        the run already ends by its signal and a held one is dropped.
+        """
+        with self.lock:
+            self.ending = True
+            self.exiting = _chained(exc, self.exit)
+            if self.deferred is not None:
+                if self.held is None:
+                    self.held = self.deferred
+                self.deferred = None
+
+    def restore(self) -> int | None:
+        """Give the signals and the hook back: the last step of ``__exit__``.
+
+        The dispositions are those the signals had when the status was
+        entered (``SIG_DFL`` for one Python did not install).  Returns
+        the signal held while the end was recorded, for the caller to
+        deliver again, or ``None``.
+        """
+        try:
+            for signum, saved in self.saved.items():
+                signal.signal(
+                    signum, signal.SIG_DFL if saved is None else saved
+                )
+            if sys.unraisablehook == self._unraisable:
+                sys.unraisablehook = self.previous_hook
+        finally:
+            with self.lock:
+                held = None if self.exiting else self.held
+                self.owner = None
+                self.action = self.exit = self.signum = None
+                self.deferred = self.held = None
+                self.saved = {}
+                self._drain()
+        return held
+
+    def _request(self, code: bytes) -> None:
+        """Wake the resender with *code*, never blocking.
+
+        A full pipe drops the byte: requests are already waiting, and
+        the state the resender acts on lives in the attributes.
+        """
+        with contextlib.suppress(BlockingIOError):
+            os.write(self.pipe[1], code)
+
+    def _drain(self) -> bytes:
+        """Read and return every pending request."""
+        got = b""
+        while True:
+            try:
+                chunk = os.read(self.pipe[0], 4096)
+            except BlockingIOError:
+                return got
+            if not chunk:
+                return got
+            got += chunk
+
+    def _handler(self, signum: int, frame: FrameType | None) -> None:
+        """The handler of both signals (the module docstring's rules)."""
+        if self.ending:
+            # The end is being recorded: hold the signal, cut nothing.
+            if self.held is None:
+                self.held = signum
+            return
+        if frame is not None and frame.f_code in _DEFERRING:
+            # In the hook, or entering or leaving the status: a raise
+            # would be dropped again or skip __exit__.  A tick sends it.
+            self.deferred = signum
+            self._request(_WAKE)
+            return
+        if self.in_action or _chained(sys.exception(), self.exit):
+            # The action runs, or the exit unwinds through a cleanup: a
+            # raise would cut either short, however long it takes.
+            return
+        if self.exit is None:
+            # Marked first, so that a signal before the action ends is
+            # ignored, here and in the resender alike.
+            self.in_action = True
+            try:
+                self.signum = signum
+                self.exit = (
+                    KeyboardInterrupt()
+                    if signum == signal.SIGINT
+                    else SystemExit(128 + signum)
+                )
+                self._act(signum)
+            finally:
+                self.in_action = False
+            self._request(_WAKE)
+        raise self.exit
+
+    def _act(self, signum: int) -> None:
+        """Run the owner's action, once; its failure is recorded only.
+
+        The signal's exit, not the action's error, ends the run: the
+        error goes into the end's ``reason`` line.
+        """
+        action, owner = self.action, self.owner
+        if action is None:
+            return
+        try:
+            action(signum)
+        except BaseException as exc:  # noqa: BLE001
+            text = str(exc).strip().splitlines()
+            name = type(exc).__name__
+            what = f"{name}: {text[0]}" if text else name
+            if owner is not None:
+                owner.note(
+                    f"signal {signum} ({_signal_name(signum)}), whose "
+                    f"action failed: {what}"
+                )
+
+    def _unraisable(self, unraisable: object) -> None:
+        """``sys.unraisablehook`` while a status lives.
+
+        The exit handed in is the tracked one: it was dropped, so the
+        resender sends the signal again at once, and nothing is printed.
+        Anything else goes to the hook this one replaced; a signal
+        handled in there raises, and is dropped like any other.
+        """
+        try:
+            exit_ = self.exit
+            if exit_ is not None and unraisable.exc_value is exit_:
+                self._request(_NOW)
+                return
+            self.previous_hook(unraisable)
+        except BaseException as exc:
+            if self.exit is None or exc is not self.exit:
+                raise
+            self._request(_NOW)
+
+    def _resend(self) -> None:
+        """The resender thread: send the signal again when state allows.
+
+        A request or a tick is acted on under :attr:`lock`, which
+        :meth:`end` takes, so nothing is sent once the end has begun.
+        Nothing is sent while the status is being entered, while the
+        action runs, or while the main thread handles the exit (it is
+        unwinding through a cleanup, however long that takes); the
+        signal goes to the main thread alone.  It waits in
+        ``select.poll``, whose timeout the kernel keeps on the monotonic
+        clock: a timed lock wait here (a ``queue.SimpleQueue.get`` or a
+        ``threading.Condition.wait`` with a timeout) follows the wall
+        clock wherever CPython was built without ``sem_clockwait``, as
+        uv's builds are, and a step of that clock shortens or stretches
+        it.
+        """
+        due: float | None = None  # monotonic time of the next tick
+        while True:
+            wait = None
+            if due is not None:
+                wait = max(0, math.ceil((due - time.monotonic()) * 1e3))
+            self.poller.poll(wait)
+            got = self._drain()
+            with self.lock:
+                signum = self.deferred or self.signum
+                if self.owner is None or self.ending or signum is None:
+                    due = None
+                    continue
+                now = time.monotonic()
+                tick = due is not None and now >= due
+                if due is None or tick:
+                    due = now + _RESEND_PERIOD
+                if _NOW not in got and not tick:
+                    continue  # a wake alone: the ticks start
+                handled = sys._current_exceptions().get(self.main)
+                if (
+                    self.installing
+                    or self.in_action
+                    or _chained(handled, self.exit)
+                ):
+                    self.counts["skipped"] += 1
+                    continue
+                self.deferred = None
+                self.counts["hook" if _NOW in got else "tick"] += 1
+                with contextlib.suppress(OSError):  # main thread gone
+                    signal.pthread_kill(self.main, signum)
+
+
+_termination = _Termination()
 
 
 @dataclass(frozen=True)
@@ -711,16 +1088,19 @@ class RunStatus:
     the run (``jax.process_index()`` / ``jax.process_count()``, so
     construct it after the JAX runtime is configured).  Entering checks
     and replaces an earlier ``RUNNING`` (a collective on a
-    multi-process run, so every process enters at the same point) and
-    writes the new one; leaving writes the end file from
-    :attr:`outcome`, or ``TERMINATED`` when an exception (a
-    ``SystemExit`` included, unless its code is 0 or ``None``) is
-    leaving, which it re-raises.  A ``TERMINATED`` end with
+    multi-process run, so every process enters at the same point),
+    writes the new one and, last, takes ``SIGTERM`` and ``SIGINT``,
+    which from then on end the run (:meth:`on_termination_signal`);
+    leaving writes the end file from :attr:`outcome`, or
+    ``TERMINATED`` when an exception (a ``SystemExit`` included, unless
+    its code is 0 or ``None``) is leaving, which it re-raises, and then
+    gives both signals back.  A ``TERMINATED`` end with
     *process_count* above 1 first bounds the process's remaining life
     (:func:`_bound_teardown`).  Leaving closes the stall watch first
     (:meth:`watch_stalls`); one that has fired has decided the end
-    itself, and leaving then blocks until the process is ended.  The
-    module docstring is the contract.
+    itself, and leaving then blocks until the process is ended.  Enter
+    it on the main thread; only the first status entered in a process
+    takes the signals.  The module docstring is the contract.
     """
 
     def __init__(
@@ -747,6 +1127,9 @@ class RunStatus:
         return self.dir / RUNNING
 
     def __enter__(self) -> "RunStatus":
+        # First: starting the resender thread can fail, and nothing is
+        # written yet.
+        _termination.start()
         refusal = _live_owner(self.running) if self.main else None
         refused = refusal is not None
         if self.count > 1:
@@ -790,7 +1173,25 @@ class RunStatus:
                 ),
             )
             self._owns_running = True
+        # Last: from here SIGTERM and SIGINT end the run.
+        _termination.install(self)
         return self
+
+    def on_termination_signal(self, action: Callable[[int], None]) -> None:
+        """Run *action(signum)* once, on the first SIGTERM or SIGINT.
+
+        For a driver's flush of its streams, registered once they exist.
+        It runs in the signal handler before the run's exit is raised,
+        wherever the signal finds the main thread (in a JAX trace, a
+        garbage collection or a print, among others), so it must not
+        depend on where that is.  A repeat while it runs is ignored, and
+        an exception it raises goes into the end's ``reason`` line
+        without replacing the signal's exit.  A status that does not own
+        the signals (one entered after another in the same process)
+        ignores it.
+        """
+        if _termination.owner is self:
+            _termination.action = action
 
     def stop_flags(
         self,
@@ -833,26 +1234,40 @@ class RunStatus:
         self._snapshot = f"{name} (t = {t:.6e}, it = {it})"
 
     def __exit__(self, exc_type, exc, tb) -> bool:
-        if self._watch is not None and self._watch.close():
-            # The stall watch has fired: it records the end itself, and
-            # the launcher or its native bound ends this process.
-            _block_for_good()
-        if exc is None or (
-            isinstance(exc, SystemExit) and exc.code in (0, None)
-        ):
-            outcome = self.outcome or Outcome(FINISHED, "completed")
-        else:
-            reason, code = _ended_by(exc)
-            outcome = Outcome(TERMINATED, self._note or reason, code)
-        if outcome.status == TERMINATED and self.count > 1:
-            # Before the record, which can block on a failing filesystem.
-            _bound_teardown()
-        if self.main:
-            self._record(outcome)
-        elif isinstance(exc, Exception):
-            # A peer records only its own exception (the module
-            # docstring says why), with the process it happened on.
-            self._record(outcome, peer=True)
+        owns = _termination.owner is self
+        if owns:
+            # First: from here a termination signal is held, not raised.
+            _termination.end(exc)
+        held = None
+        try:
+            if self._watch is not None and self._watch.close():
+                # The stall watch has fired: it records the end itself,
+                # and the launcher or its native bound ends this process.
+                _block_for_good()
+            if exc is None or (
+                isinstance(exc, SystemExit) and exc.code in (0, None)
+            ):
+                outcome = self.outcome or Outcome(FINISHED, "completed")
+            else:
+                reason, code = _ended_by(exc)
+                outcome = Outcome(TERMINATED, self._note or reason, code)
+            if outcome.status == TERMINATED and self.count > 1:
+                # Before the record, which can block on a failing
+                # filesystem.
+                _bound_teardown()
+            if self.main:
+                self._record(outcome)
+            elif isinstance(exc, Exception):
+                # A peer records only its own exception (the module
+                # docstring says why), with the process it happened on.
+                self._record(outcome, peer=True)
+        finally:
+            if owns:
+                held = _termination.restore()
+        if held is not None:
+            # A signal that came while the end was recorded, delivered
+            # again to the dispositions given back above.
+            signal.raise_signal(held)
         return False
 
     def _record(self, outcome: Outcome, peer: bool = False) -> None:
@@ -875,3 +1290,19 @@ class RunStatus:
         if self._owns_running and not peer:
             self.running.unlink(missing_ok=True)
             self._owns_running = False
+
+
+#: The code in whose frames :meth:`_Termination._handler` defers a
+#: signal rather than raise: the hook, and the steps entering and
+#: leaving a status.
+_DEFERRING: frozenset = frozenset(
+    f.__code__
+    for f in (
+        _Termination.install,
+        _Termination.end,
+        _Termination.restore,
+        _Termination._unraisable,
+        RunStatus.__enter__,
+        RunStatus.__exit__,
+    )
+)

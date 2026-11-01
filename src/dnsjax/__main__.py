@@ -205,7 +205,6 @@ at.
 
 import math
 import os
-import signal
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -1081,27 +1080,19 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         flush_all_buffers(check=False)
         sys.exit(EXIT_NON_FINITE)
 
-    # On a termination signal (e.g. a scheduler wall-time kill or
-    # Ctrl-C) flush the buffers before exiting so no diagnostics are
-    # lost.  ``_terminating`` guards against a second signal re-entering
-    # the handler mid-flush.  SIGKILL cannot be caught.
-    _terminating: bool = False
+    # A termination signal (a scheduler's SIGTERM, Ctrl-C) ends the run
+    # at once (``dnsjax.run_status``); this flush runs first, so that no
+    # buffered row is lost.  SIGKILL cannot be caught.
+    def _flush_on_signal(signum: int) -> None:
+        # Unchecked: a non-finite abort here would only obscure the
+        # (user- or scheduler-initiated) termination.  Eager: the signal
+        # may find the main thread tracing a program, where the buffer
+        # reads would otherwise join the trace.
+        with jax.ensure_compile_time_eval():
+            flush_all_buffers(check=False)
+        sharding.print(f"Received signal {signum}; buffers flushed, exiting.")
 
-    def _flush_and_exit(signum: int, frame: object) -> None:
-        nonlocal _terminating
-        if _terminating:
-            return
-        _terminating = True
-        sharding.print(
-            f"Received signal {signum}; flushing buffers and exiting."
-        )
-        # Unchecked: a non-finite-abort inside a signal handler would
-        # only obscure the (user- or scheduler-initiated) termination.
-        flush_all_buffers(check=False)
-        sys.exit(128 + signum)
-
-    signal.signal(signal.SIGTERM, _flush_and_exit)
-    signal.signal(signal.SIGINT, _flush_and_exit)
+    status.on_termination_signal(_flush_on_signal)
 
     if hooks_bad_t0 is not None:
         # Deferred check of the initial-state records (the hook setup).
@@ -1760,18 +1751,12 @@ def main(argv: list[str] | None = None) -> int:
 
     # The status file (``RUNNING`` until the end; :mod:`dnsjax.run_status`)
     # brackets everything from here, so a refusal or a crash in the setup
-    # below is recorded too.  Every rank enters it: entering is a
-    # collective on a multi-process run.
+    # below is recorded too, and from it a SIGTERM or SIGINT ends the run
+    # in ``TERMINATED`` (``run`` adds the flush of its streams).  Every
+    # rank enters it: entering is a collective on a multi-process run.
     import jax
 
     with RunStatus(jax.process_index(), jax.process_count()) as status:
-        # A SIGTERM during the setup below (seeds, the banner, the IC,
-        # the compiles: minutes at production size) must still end in
-        # ``TERMINATED`` with exit 128 + n; ``run`` replaces this with
-        # the handler that also flushes the streams once they exist.
-        signal.signal(
-            signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum)
-        )
         # Every rank: an unset seed is drawn on process 0 and broadcast,
         # so the ranks build one random field rather than one each.
         # Before the gate below -- a collective inside it would deadlock.

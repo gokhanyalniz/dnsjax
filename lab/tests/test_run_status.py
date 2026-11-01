@@ -7,7 +7,10 @@ the last ``stats.dat`` row carries, on one process and on two
 (``mpirun -np 2``, where both ranks must shut down); and a member
 stalled for good in the stepping loop's first snapshot pair
 (``lab/tests/_twin_stall.py``) is ended by ``dist.max_stall_time``
-with exit 5, its stall recorded in ``TERMINATED``.  The twin's parent
+with exit 5, its stall recorded in ``TERMINATED``; and a SIGTERM the
+member sends itself from inside a garbage-collector callback in its
+stepping loop (``lab/tests/_twin_self_signal.py``) still ends it with
+exit 143 and ``TERMINATED``, its streams flushed.  The twin's parent
 is the initial snapshot of the core's natural-finish case, run here
 first and judged the same way.
 
@@ -27,7 +30,14 @@ from collections.abc import Callable
 from pathlib import Path
 
 import _repo  # noqa: F401 -- the core suite's helpers
-from _run_status import LONG, live_natural, live_stall, live_stop, run_cases
+from _run_status import (
+    LONG,
+    live_natural,
+    live_self_signal,
+    live_stall,
+    live_stop,
+    run_cases,
+)
 
 sys.stdout.reconfigure(line_buffering=True)
 
@@ -53,6 +63,8 @@ def _twin(ctx: dict) -> tuple[str, list[str]]:
 
 #: The twin driver with one rank stalled for good (``twin-stall``).
 _STALL_HELPER = Path(__file__).resolve().parent / "_twin_stall.py"
+#: The twin driver sending itself SIGTERM (``twin-sigterm-gc``).
+_SIGNAL_HELPER = Path(__file__).resolve().parent / "_twin_self_signal.py"
 
 
 def _partner(d: Path, name: str) -> str | None:
@@ -74,6 +86,8 @@ def main() -> int:
     if not cli.mpi_only:
         cases.append(("twin-remove", live_stop(1, "remove", _twin, _partner)))
         cases.append(("twin-stall", live_stall(1, 0, _STALL_HELPER, _twin)))
+        signal_case = live_self_signal("loop:gc", _SIGNAL_HELPER, _twin)
+        cases.append(("twin-sigterm-gc", signal_case))
     if not cli.no_mpi:
         if shutil.which("mpirun") is None:
             print("mpirun is needed for the two-process tier")

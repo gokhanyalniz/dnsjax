@@ -1185,13 +1185,19 @@ def _bootstrap_distributed() -> None:
     then selects the devices ``initialize`` would have (Design notes:
     "No distributed runtime for one process").  Either route passes the
     runtime's timeouts, ``dist.initialization_timeout`` and
-    ``dist.heartbeat_timeout`` (JAX's defaults unless set).
+    ``dist.heartbeat_timeout`` (JAX's defaults unless set), with JAX's
+    preemption service off: on by default, it would install a native
+    SIGTERM handler that only sets a flag for sync points dnsjax never
+    reaches, so a SIGTERM before the run's status takes the signal
+    (:mod:`dnsjax.run_status`) would be held back and the run would go
+    on.
     """
     import jax
 
     if _solo_launch():
         _apply_local_device_ids()
         return
+    jax.config.update("jax_enable_preemption_service", False)
     timeouts = {
         "initialization_timeout": params.dist.initialization_timeout,
         "heartbeat_timeout_seconds": params.dist.heartbeat_timeout,

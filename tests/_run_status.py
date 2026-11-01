@@ -6,8 +6,9 @@ a launched run's output while it runs, :func:`check_stopped` judges a
 graceful stop, :func:`live_natural` is the natural finish whose initial
 snapshot a case of another entry point may start from, :func:`live_stop`
 builds a stop case, :func:`live_stall` a stall case that
-:func:`check_stalled` judges, and :func:`run_cases` runs a list of
-cases and reports.
+:func:`check_stalled` judges, :func:`live_self_signal` a case whose run
+sends itself SIGTERM, and :func:`run_cases` runs a list of cases and
+reports.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import _self_signal
 import _stall
 from _live import _pump, report
 
@@ -60,6 +62,10 @@ LONG = ["--stop.max_sim_time", "1e6"]
 STALL = 3
 #: The closing line every run prints (:class:`dnsjax.run_status.StallWatch`).
 LONGEST = "Longest interval between host syncs: "
+#: A hang detector, in seconds, for the cases judged by state: such a
+#: run ends on its own or fails on what it prints, and only one that
+#: does neither meets this bound.
+HANG = 600
 
 # Each rank records its pid (``exec`` keeps it), so one rank alone can
 # be signalled.
@@ -135,6 +141,22 @@ class Run:
                 self.finish(0)
                 raise AssertionError(f"no {text!r} within {timeout} s")
             time.sleep(0.2)
+
+    def finish_unless(
+        self, failed: Callable[[], bool], what: str, timeout: float = HANG
+    ) -> int | None:
+        """:meth:`finish`, unless *failed()* comes true first.
+
+        *failed* is polled while the run lives; once it is true the run
+        is ended and ``AssertionError(what)`` raised.  ``None``: hung.
+        """
+        deadline = time.monotonic() + timeout
+        while self.proc.poll() is None and time.monotonic() < deadline:
+            if failed():
+                self.finish(0)
+                raise AssertionError(what)
+            time.sleep(0.2)
+        return self.finish(0 if self.proc.poll() is None else 300)
 
     def finish(self, timeout: float = 300) -> int | None:
         """Wait for the exit (``None``: hung, then SIGTERM, then killed)."""
@@ -371,6 +393,81 @@ def live_stall(
         start = time.monotonic()
         rc = run.finish(timeout=120)
         check_stalled(d, run, rc, time.monotonic() - start, np)
+
+    return case
+
+
+#: Printed by each driver's flush on a termination signal.
+FLUSHED = "Received signal 15;"
+
+
+def live_self_signal(
+    spec: str,
+    helper: Path,
+    launch: Callable[[dict], tuple[str, list[str]]] | None = None,
+):
+    """A case whose run sends itself SIGTERM (``tests/_self_signal.py``).
+
+    *spec* is the helper's ``phase:where``; *helper* runs the entry
+    point under it (``tests/_self_signal.py``, or the lab's twin-driver
+    shim); *launch* is :func:`live_stop`'s, of which only the arguments
+    are used (default: the solver's, long-running).  The verdict is the
+    run's own end, judged by state: one marker line, exit 143 and one
+    ``TERMINATED`` block naming SIGTERM.  A ``SystemExit`` report on
+    stderr, an exit CPython discarded, fails the case at once, since a
+    run that outlives one need never end.  For the ``loop`` phase the
+    handler's flush is checked too: one :data:`FLUSHED` line and
+    ``stats.dat`` rows past ``t0``.  Where in the run the exit lands
+    after the signal is not judged.
+    """
+    phase = spec.partition(":")[0]
+
+    def case(d: Path, ctx: dict) -> None:
+        args = [*SOLVER, *LONG] if launch is None else launch(ctx)[1]
+        run = Run(
+            [sys.executable, str(helper), *args],
+            d,
+            env={"DNSJAX_TEST_SIGNAL": spec},
+        )
+        rc = run.finish_unless(
+            lambda: "SystemExit" in run.stderr,
+            "the exit was discarded (a SystemExit report on stderr) and "
+            "the run went on",
+        )
+        if rc is None:
+            raise AssertionError(f"no end within {HANG} s")
+        marker = _self_signal.MARKER
+        sent = [ln for ln in run.stdout.splitlines() if ln.startswith(marker)]
+        if sent != [f"{marker} ({phase})"]:
+            raise AssertionError(f"marker lines {sent}")
+        if "SystemExit" in run.stderr:
+            raise AssertionError("a discarded exit was reported")
+        if rc != 128 + signal.SIGTERM:
+            raise AssertionError(f"exit {rc}")
+        if end_files(d) != [rs.TERMINATED]:
+            raise AssertionError(f"status files {end_files(d)}")
+        blocks = (d / rs.TERMINATED).read_text().strip().split("\n\n")
+        if len(blocks) != 1:
+            raise AssertionError(f"{len(blocks)} TERMINATED blocks")
+        got = fields(d / rs.TERMINATED)
+        if got.get("reason") != "signal 15 (SIGTERM)":
+            raise AssertionError(f"reason {got.get('reason')!r}")
+        if got.get("exit") != "143":
+            raise AssertionError(f"exit line {got.get('exit')!r}")
+        if phase != "loop":
+            return
+        flushes = run.stdout.count(FLUSHED)
+        if flushes != 1:
+            raise AssertionError(f"{flushes} flush lines")
+        rows = [
+            ln
+            for ln in (d / "stats.dat").read_text().splitlines()
+            if not ln.startswith("#")
+        ]
+        if len(rows) < 2 or float(rows[-1].split()[0]) <= float(
+            rows[0].split()[0]
+        ):
+            raise AssertionError(f"stats.dat holds {len(rows)} rows")
 
     return case
 

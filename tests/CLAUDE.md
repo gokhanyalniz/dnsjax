@@ -84,8 +84,8 @@ Stepping:
 - `test_wall_time_stop.py` (both suites, `mpirun`): both drivers stop
   on `stop.max_wall_time` together when the ranks' clocks disagree.
 - `test_run_status.py` (both suites; `--no-mpi`, `--mpi-only`, the
-  core half's `--unit-only`): the status files, the stop request and
-  the stall watch, in both drivers.
+  core half's `--unit-only`): the status files, the stop request,
+  the stall watch and the termination signals, in both drivers.
 
 Parameters, bootstrap, mesh, seeds:
 - `test_param_surface.py` (both suites: registry, surfaces and their
