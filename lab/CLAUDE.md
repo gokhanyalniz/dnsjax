@@ -107,6 +107,9 @@ benchmarks and diagnostics are fixed on purpose.
   partial-tile path.
 - `diagnostics/gds_probe.py`: cluster diagnostic for the snapshot GDS
   path (`--cpu-smoke`).
+- `diagnostics/base_coupling_spectrum.py`: the base-flow coupling's
+  product-rule leak at streamwise-independent modes, per system,
+  against the `U = 0` spectrum and two alternative couplings.
 - `diagnostics/snapshot_holes.py`: JAX-free, metadata-only scan of an
   archive for the holes of writes that never landed; run it on the
   filesystem the run wrote, since a copy without holes always passes.
