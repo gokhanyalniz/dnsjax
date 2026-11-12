@@ -38,10 +38,22 @@ Maretzke's to 1 %, the time of the optimum to 4 %):
   ``G_max`` is a dimensionless energy ratio, so the advective-vs-viscous
   time normalization is immaterial to it.
 
+Closed forms (beside the published values): the plane-Poiseuille case's
+streamwise-independent spectrum.  At ``alpha = 0`` a parallel profile
+enters the linear operator only through lift-up, so the spectrum is the
+profile-independent Squire and Stokes-roll one
+(:func:`_streamwise_independent_spectrum`).  The leading six are matched
+to ``TOL_NO_BASE`` without a base flow, which pins the viscous operator,
+its wall rows and the influence matrix, and to ``TOL_LAMINAR`` at the
+laminar profile, where the solver's base-flow coupling moves them by
+its product-rule gradient (the ``dnsjax.geometries.wall_bounded._base``
+Design notes, "The base-flow coupling's gradient part").
+
 ``--slow`` adds the Orszag (1971) plane-Poiseuille eigenvalue
-(``Re=1e4, alpha=1``): the extracted generator's leading eigenvalue has
-``Re(lambda) ~ +0.00374`` (a spectrum check, matched to 15 %: FD-in-``y``
-limits the precision).
+(``Re=1e4, alpha=1``): the extracted generator's leading eigenvalue,
+growth rate ``Re(lambda) = alpha c_i`` and phase speed
+``c_r = -Im(lambda)/alpha``, matched to ``TOL_ORSZAG_CI`` and
+``TOL_ORSZAG_CR`` relative.
 
 The lab's flows have their own cases, ``lab/tests/test_transient_growth.py``.
 
@@ -365,41 +377,118 @@ def _test_export() -> None:
 # ── published values ───────────────────────────────────────────────
 
 
+#: The plane-Poiseuille case: Reddy & Henningson's mode, and the
+#: closed-form spectrum checks at the same flags.
+_PP_ARGS = [
+    "--phys.system",
+    "plane-poiseuille",
+    "--phys.re",
+    "1000",
+    "--res.ny",
+    "80",
+    "--res.nx",
+    "4",
+    "--res.nz",
+    "4",
+    "--res.fd_order",
+    "6",
+    "--geo.lz",
+    "3.064968",
+    "--tg.modes",
+    "1,0",
+    "--tg.t_max",
+    "150",
+    "--tg.nt",
+    "60",
+]
+
+#: Bounds of the spectrum checks (module docstring), relative.  The
+#: values are truncation errors, deterministic to rounding, measured
+#: under the default and the legacy ``res.consistent_imm`` scheme.
+#: Without a base flow, 1.34e-7 and 1.20e-7: a decade above the worse.
+#: At the laminar profile the base-flow coupling's product-rule leak
+#: (the ``dnsjax.geometries.wall_bounded._base`` Design notes, "The
+#: base-flow coupling's gradient part"), 1.99e-3 under both: a bound
+#: that growth of the leak trips.  Orszag's ``c_i``, 8.7e-6 and 2.4e-6,
+#: and ``c_r``, 4.2e-8 and 1.7e-7: a decade above the worse.
+TOL_NO_BASE = 2e-6
+TOL_LAMINAR = 3e-3
+TOL_ORSZAG_CI = 1e-4
+TOL_ORSZAG_CR = 2e-6
+
+
+def _streamwise_independent_spectrum(
+    nu: float, k: float, n: int
+) -> np.ndarray:
+    r"""The leading *n* eigenvalues of a plane channel at `$k_x = 0$`.
+
+    At `$k_x = 0$` a parallel profile `$U(y)$` enters the linear
+    operator only through lift-up, `$-v\,U'$`, so the operator is
+    block-triangular and its spectrum that of the Stokes operator,
+    whatever `$U$`.  Squire modes (no-slip `$u$`):
+    `$\lambda = -\nu(k^2 + (j\pi/2)^2)$`.  Stokes rolls:
+    `$\lambda = -\nu(k^2 + p^2)$`, with `$v = \cos(py)/\cos p -
+    \cosh(ky)/\cosh k$` (even), whose `$v'(\pm 1) = 0$` reads
+    `$p \sin p + k \tanh k \cos p = 0$`, or `$v = \sin(py)/\sin p -
+    \sinh(ky)/\sinh k$` (odd), `$p \cos p - k \coth k \sin p = 0$`.
+    The roots come from a sign-change scan refined by bisection
+    (NumPy only).  Sorted by decreasing real part.
+    """
+    squire = [-nu * (k**2 + (j * np.pi / 2) ** 2) for j in range(1, n + 1)]
+    conditions = (
+        lambda p: p * np.sin(p) + k * np.tanh(k) * np.cos(p),
+        lambda p: p * np.cos(p) - k / np.tanh(k) * np.sin(p),
+    )
+    grid = np.linspace(1e-6, (n + 1) * np.pi, 20001)
+    rolls = []
+    for f in conditions:
+        vals = f(grid)
+        for i in np.flatnonzero(vals[:-1] * vals[1:] < 0):
+            lo, hi = grid[i], grid[i + 1]
+            for _ in range(80):
+                mid = 0.5 * (lo + hi)
+                lo, hi = (lo, mid) if f(lo) * f(mid) <= 0 else (mid, hi)
+            rolls.append(-nu * (k**2 + (0.5 * (lo + hi)) ** 2))
+    return np.sort(np.array(squire + rolls))[::-1][:n]
+
+
+def _check_kx0_spectrum(z: dict, tol: float, label: str) -> None:
+    """The stored leading six against the closed forms, to *tol*."""
+    got = np.asarray(z["eigvals"][0][:6])
+    want = _streamwise_independent_spectrum(
+        1.0 / 1000.0, float(z["mode_wn2"][0]), 6
+    )
+    err = float(np.max(np.abs(got - want) / np.abs(want)))
+    assert err <= tol, (
+        f"{label}: leading six off the closed forms by {err:.2e} "
+        f"relative (> {tol:.0e})"
+    )
+    print(f"    {label}: leading six to {err:.2e} (bound {tol:.0e})  OK")
+
+
 def _anchor_pp() -> None:
     print("  plane-Poiseuille Re=1000 (Reddy & Henningson 1993, p. 231):")
     with tempfile.TemporaryDirectory() as d:
         p = Path(d)
         _write_laminar("plane-poiseuille", p / "l.txt")
-        run_tg(
-            p / "l.txt",
-            p,
-            [
-                "--phys.system",
-                "plane-poiseuille",
-                "--phys.re",
-                "1000",
-                "--res.ny",
-                "80",
-                "--res.nx",
-                "4",
-                "--res.nz",
-                "4",
-                "--res.fd_order",
-                "6",
-                "--geo.lz",
-                "3.064968",
-                "--tg.modes",
-                "1,0",
-                "--tg.t_max",
-                "150",
-                "--tg.nt",
-                "60",
-            ],
-        )
+        run_tg(p / "l.txt", p, _PP_ARGS)
         z = load(p, "l")
         close(float(z["G_max"][0]), 196.0, 0.02, "G_max")
         close(float(z["t_opt"][0]), 76.0, 0.04, "t_opt")
         assert float(z["spectral_abscissa"][0]) < 0, "PP should be stable"
+        _check_kx0_spectrum(z, TOL_LAMINAR, "laminar k_x = 0 spectrum")
+
+
+def _spectrum_without_base_flow() -> None:
+    """The plane-Poiseuille case at ``U = 0``: the closed forms, tightly."""
+    print("  plane-Poiseuille k_x = 0 spectrum without a base flow:")
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d)
+        # Zero at both walls, so it passes the wall-value check.
+        y = np.linspace(1.0, -1.0, 401)
+        write_profile(p / "z.txt", y, np.zeros_like(y))
+        run_tg(p / "z.txt", p, _PP_ARGS)
+        _check_kx0_spectrum(load(p, "z"), TOL_NO_BASE, "U = 0 spectrum")
 
 
 def _anchor_pc() -> None:
@@ -659,7 +748,7 @@ def _anchor_orszag() -> None:
                 "--geo.lz",
                 "6.2832",
                 "--geo.lx",
-                "6.2832",
+                repr(2 * np.pi),
                 "--tg.modes",
                 "0,1",
                 "--tg.t_max",
@@ -670,8 +759,14 @@ def _anchor_orszag() -> None:
         )
         z = load(p, "l")
         lead = float(z["spectral_abscissa"][0])
-        # Orszag: c = 0.23752649 + 0.00373967 i, growth = alpha*c_i.
-        close(lead, 0.00373967, 0.15, "Re(lambda_max)")
+        lam = complex(z["eigvals"][0][0])
+        alpha = float(z["mode_wn3"][0])
+        # Orszag: c = 0.23752649 + 0.00373967 i at alpha = 1, and
+        # lambda = -i alpha c.
+        close(
+            lead / alpha, 0.00373967, TOL_ORSZAG_CI, "c_i = Re(lambda)/alpha"
+        )
+        close(-lam.imag / alpha, 0.23752649, TOL_ORSZAG_CR, "c_r")
         assert lead > 0, "unstable OS mode not found"
 
 
@@ -743,6 +838,9 @@ def main() -> None:
         }
         for system in systems:
             anchors[system]()
+        if "plane-poiseuille" in systems:
+            print("[closed forms]", flush=True)
+            _spectrum_without_base_flow()
         if args.slow:
             _anchor_orszag()
 

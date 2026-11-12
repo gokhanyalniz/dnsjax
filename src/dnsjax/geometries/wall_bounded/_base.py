@@ -66,6 +66,74 @@ hence projection-neutral and non-stiff.  The rotational split
 `$\boldsymbol{\omega}' \times \mathbf{c} + \nabla(\mathbf{c} \cdot
 \mathbf{u}')$` (rejected) makes an explicit `$c\,\partial_y u'$` half
 of it, which is wall-stiff and unstable.
+
+**The base-flow coupling's gradient part.**  In the continuum
+:func:`base_flow_coupling` is the convective coupling plus a gradient
+the pressure absorbs,
+
+.. math::
+    \mathbf{u}' \times \nabla\times\mathbf{U} + \mathbf{U} \times
+    \boldsymbol{\omega}' = -(\mathbf{U}\cdot\nabla)\mathbf{u}'
+    - (\mathbf{u}'\cdot\nabla)\mathbf{U} + \nabla q ,
+    \qquad q = \mathbf{U}\cdot\mathbf{u}' .
+
+Its wall-normal component forms `$\partial_y q$` by the product rule,
+from the curl's `$D_1\mathbf{u}'$` and the profile's `$D_1\mathbf{U}$`.
+For the Cartesian `$\mathbf{U} = (U_x, 0, U_z)(y)$` the coupling is
+then the convective one plus the discrete gradient
+`$(i k_x q, D_1 q, i k_z q)$` plus `$(0, \delta, 0)$`, with
+
+.. math::
+    \delta = U_x' u + U_x D_1 u + U_z' w + U_z D_1 w
+    - D_1 (U_x u + U_z w) ,
+
+the finite-difference product-rule defect, `$O(h^p)$` on a smooth
+field.  The pressure elimination removes the discrete gradient and
+nothing more (the `$v$`-`$\omega_y$` sources annihilate
+`$(i k_x q, D_1 q, i k_z q)$` for any `$q$`, and so does the primitive
+scheme's Poisson solve), so `$\delta$` stays in the dynamics as a
+`$u' \to v'$` coupling: the default step's `$\varphi$` source carries
+`$-k^2 \delta$`.  The cylindrical and annular couplings form their
+`$\partial_r q$` the same way.
+
+At a streamwise-independent mode it can dominate the spatial error.
+The continuum operator there is block-triangular, the profile entering
+only through lift-up, `$-v' U'$`, so its spectrum does not depend on
+`$\mathbf{U}$`: in a plane channel, the Squire modes
+`$-(k^2 + (n\pi/2)^2)/Re$` and the Stokes rolls.  `$\delta$` closes
+the loop from `$u'$` back to `$v'$`, and with an `$O(1)$` lift-up
+across an `$O(1/Re)$` streak-roll eigenvalue gap, the eigenvalues move
+by about `$Re$` times the defect.  Measured through the
+transient-growth driver, which extracts the solver's own linear step
+(a zero profile file against the laminar one): the leading six
+eigenvalues' relative departure from the same step's at
+`$\mathbf{U} = 0$` (on the first row those match the closed forms to
+`$1.3\times10^{-7}$`):
+
+================  ==============  =========  ======================
+flow, `$Re$`      mode            ny / p     departure
+================  ==============  =========  ======================
+Poiseuille, 1000  `$(0, 2.05)$`   80 / 6     7.7e-6 to 2.0e-3
+Poiseuille, 1000  `$(0, 2.05)$`   383 / 8    2.4e-11 to 6.6e-10
+Couette, 1000     `$(0, 1.6)$`    80 / 6     9.0e-6 to 3.1e-4
+pipe, 3000        `$(0, 1)$`      72 / 6     8.6e-7 to 1.2e-4
+================  ==============  =========  ======================
+
+(``ny / p``: ``res.ny`` or ``res.nr``, and ``res.fd_order``; the
+mode is `$(k_x, k_z)$`, or the pipe's `$(\alpha, m)$`).  The first row
+is the same at ``tg.dt`` 0.001, 0.01 and 0.1 and under both
+``res.consistent_imm`` formulations.  Forming the wall-normal gradient
+part as `$D_1 q$` removes the departure: `$2.6\times10^{-10}$` on the
+first row (`$2.4\times10^{-7}$` on the primitive scheme).  Under the
+default scheme that coupling and the convective one give the same
+propagator, to `$7\times10^{-20}$`, and against the solver's coupling
+they move `$G_{\max}$` by `$1.0\times10^{-4}$` on the first row, by
+`$1.1\times10^{-9}$` on the second, and by `$1.2\times10^{-4}$` at the
+Butler-Farrell plane-Couette mode `$(k_x, k_z) = (0.035, 1.6)$`, whose
+leading six they move by up to `$10^{-2}$`.  At Orszag's
+plane-Poiseuille mode (`$Re = 10^4$`, `$k_x = 1$`, ``ny = 160``,
+``fd_order = 8``) their growth rate agrees with the solver's to
+`$10^{-5}$`.
 """
 
 import copy
@@ -322,7 +390,12 @@ def base_flow_coupling(
     Evaluated with `$\boldsymbol{\omega}'$` already in hand (spectral curl),
     this needs **no Fourier transform** -- used by the CN/AB2 scheme to make
     the (stiff) base-flow coupling implicit; see ``step_cnab2`` in
-    :mod:`dnsjax.timestep` and each geometry's ``_l_bf``.
+    :mod:`dnsjax.timestep` and each geometry's ``_l_bf``.  Its gradient
+    part, `$\nabla(\mathbf{U}\cdot\mathbf{u}')$` in the continuum, is a
+    discrete gradient only to the finite-difference product-rule error,
+    which moves the spectrum of a streamwise-independent mode with the
+    profile (module docstring, Design notes: "The base-flow coupling's
+    gradient part").
     """
     u0, u1, u2 = u[0], u[1], u[2]
     w0, w1, w2 = omega[0], omega[1], omega[2]

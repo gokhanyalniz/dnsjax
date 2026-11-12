@@ -45,7 +45,13 @@ the base self-interaction is a pure gradient absorbed by the pressure
 (the :mod:`dnsjax.rhs` module docstring), so linearizing about a
 *non-solution* profile introduces **no extra terms** in the Jacobian:
 the base residual is a constant forcing that does not enter the linear
-operator.
+operator.  The generator is therefore the solver's own discrete
+operator, its spatial error included.  One part of that error breaks
+a continuum property: the coupling forms its gradient part by the
+finite-difference product rule (the
+:mod:`dnsjax.geometries.wall_bounded._base` Design notes, "The
+base-flow coupling's gradient part"), so the spectrum of a
+streamwise-independent mode depends on the profile (step 7).
 
 Mathematical formulation
 ------------------------
@@ -177,7 +183,15 @@ The pipeline per mode is:
    post-clamp -- i.e. *probe-resolved* -- spectrum; the leading
    eigenvalues are also stored, accurate only inside the resolved
    window `$|\lambda| \lesssim 1/\Delta t$` (beyond it the probe
-   compresses `$\mu \to 0$`).  Numerical abscissa
+   compresses `$\mu \to 0$`).  Inside it they carry the solver's
+   spatial error, which at a streamwise-independent mode the
+   base-flow coupling's product-rule gradient can dominate: on plane
+   Poiseuille, `$Re = 1000$`, `$(k_x, k_z) = (0, 2.05)$`, the leading
+   six are off their closed forms by up to `$2\times10^{-3}$` at
+   `$N_y = 80$`, ``fd_order = 6`` (`$1.3\times10^{-7}$` without the
+   base flow), and by at most `$10^{-9}$` at `$N_y = 383$`,
+   ``fd_order = 8``.
+   Numerical abscissa
    `$\lambda_{\max}\big((\tilde{\mathcal{A}} +
    \tilde{\mathcal{A}}^{H})/2\big)$` with `$\tilde{\mathcal{A}} =
    F\mathcal{A}F^{-1}$` (the maximum instantaneous energy growth rate,
@@ -324,14 +338,18 @@ the reported optimum becomes the physical one.
 
 Recipe: raise `$N_y$` until (a) `$G_{\max}$` and `$t_{\mathrm{opt}}$`
 stop moving, and (b) `$t_{\mathrm{opt}}$` is **not** in the early
-transient.  The sharpest single indicator is the **numerical
-abscissa**: it is `$O(1)$` for the continuum (a Reynolds-Orr
-production bound) but mesh-dependent while the near-wall modes are
-unresolved, so a value orders above the physical shear rate means the
-early `$G$` is artefact-dominated -- regardless of how clean the
-`$G_{\max}$` looks.  Sampling `$G(t)$` densely at small `$t$` (small
-``--tg.t_max``, large ``--tg.nt``) exposes the spike directly; a coarse
-`$t$` grid can *step over* it and report a plausible-looking optimum.
+transient.  A streamwise-independent mode's spectrum needs more: it
+converges like the base-flow coupling's product-rule gradient
+(step 7), whose effect grows with `$Re$`, while `$G_{\max}$` feels it
+far less (`$10^{-4}$` relative at the resolution step 7 quotes).  The
+sharpest single indicator is the **numerical abscissa**: it is
+`$O(1)$` for the continuum (a Reynolds-Orr production bound) but
+mesh-dependent while the near-wall modes are unresolved, so a value
+orders above the physical shear rate means the early `$G$` is
+artefact-dominated -- regardless of how clean the `$G_{\max}$` looks.
+Sampling `$G(t)$` densely at small `$t$` (small ``--tg.t_max``, large
+``--tg.nt``) exposes the spike directly; a coarse `$t$` grid can *step
+over* it and report a plausible-looking optimum.
 
 Cost & memory: the propagator build of step 1 plus a host SVD +
 eigensolve per mode; the propagator set is held on the host at
@@ -1640,31 +1658,22 @@ def _export_snapshot(
 # ── Orchestration ────────────────────────────────────────────────
 
 
-def _run(cfg: TGParams) -> int:
-    """Process every profile file (parameters already resolved)."""
+def _growth_kernels() -> tuple[Any, Any]:
+    r"""The jitted device kernels of :func:`_analyze_mode`.
+
+    Both act on the propagator
+    `$B(t) = E\,\mathrm{diag}(e^{t\lambda})\,W$` in energy
+    coordinates, over the probe-resolved modes only (module docstring,
+    steps 5 and 6).  Returns ``(jgrowth, jfull)``:
+    ``jgrowth(E, lam, W, ts)`` gives `$\sigma_{\max}(B(t))$` at each
+    time of ``ts``, and ``jfull(E, lam, W, t)`` gives the singular
+    values of `$B(t)$` with the leading left and right singular
+    vectors.
+    """
     import jax
     import jax.numpy as jnp
 
-    from ..sharding import sharding
-
-    fmod, gmod, family = _dispatch(params.phys.system)
-    fourier = gmod.fourier
-    step = _linear_step(gmod, fmod)
-    ny = params.res.ny
-    y_code = np.asarray(derived_params.wall_normal_grid, dtype=np.float64)
-    w_diag = _energy_weight_diag(family, fmod.flow)
-    n2, n3 = sharding.spec_shape[1], sharding.spec_shape[2]
-    i2_arr, i3_arr = _select_modes(cfg.modes, n2, n3)
-    wn2_all, wn3_all, labels = _wavenumber_arrays(family)
-    # Forced np0 = np1 = 1 means sharding never pads the spectral
-    # axes, so mode indices map 1:1 onto the harmonic arrays.
-    assert len(wn2_all) == n2 and len(wn3_all) == n3
-    t_max = cfg.t_max if cfg.t_max is not None else 0.25 * params.phys.re
-    t_grid = np.linspace(0.0, t_max, cfg.nt)
-
     def _propagator(e_mat: Array, lam: Array, w_mat: Array, t: Array):
-        # B(t) = E diag(exp(t*lambda)) W in energy coordinates, over the
-        # resolved modes only.
         return e_mat @ (jnp.exp(t * lam)[:, None] * w_mat)
 
     @jax.jit
@@ -1681,6 +1690,29 @@ def _run(cfg: TGParams) -> int:
     ) -> tuple[Array, Array, Array]:
         u_m, s_m, vh_m = jnp.linalg.svd(_propagator(e_mat, lam, w_mat, t))
         return s_m, u_m[:, 0], vh_m[0, :].conj()
+
+    return jgrowth, jfull
+
+
+def _run(cfg: TGParams) -> int:
+    """Process every profile file (parameters already resolved)."""
+    from ..sharding import sharding
+
+    fmod, gmod, family = _dispatch(params.phys.system)
+    fourier = gmod.fourier
+    step = _linear_step(gmod, fmod)
+    ny = params.res.ny
+    y_code = np.asarray(derived_params.wall_normal_grid, dtype=np.float64)
+    w_diag = _energy_weight_diag(family, fmod.flow)
+    n2, n3 = sharding.spec_shape[1], sharding.spec_shape[2]
+    i2_arr, i3_arr = _select_modes(cfg.modes, n2, n3)
+    wn2_all, wn3_all, labels = _wavenumber_arrays(family)
+    # Forced np0 = np1 = 1 means sharding never pads the spectral
+    # axes, so mode indices map 1:1 onto the harmonic arrays.
+    assert len(wn2_all) == n2 and len(wn3_all) == n3
+    t_max = cfg.t_max if cfg.t_max is not None else 0.25 * params.phys.re
+    t_grid = np.linspace(0.0, t_max, cfg.nt)
+    jgrowth, jfull = _growth_kernels()
 
     n_bytes = len(i2_arr) * (3 * ny) ** 2 * 16
     print(

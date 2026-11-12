@@ -17,7 +17,12 @@ The three terms arise from expanding
 (\mathbf{u}' + \mathbf{U})$` and subtracting the base-flow
 self-interaction `$\mathbf{U} \times \nabla \times \mathbf{U}
 = \nabla(|\mathbf{U}|^2/2)$`, which is a pure gradient
-absorbed by the pressure.
+absorbed by the pressure.  The two base-flow terms carry a gradient
+too, `$\nabla(\mathbf{U}\cdot\mathbf{u}')$`; on a wall-bounded grid its
+wall-normal part is formed by the finite-difference product rule, so
+it is a discrete gradient only to that rule's truncation error (the
+:mod:`dnsjax.geometries.wall_bounded._base` Design notes, "The
+base-flow coupling's gradient part").
 
 The transforms (``spec_to_phys``, ``phys_to_spec``) and the
 ``curl`` operator are provided as callables so that this module

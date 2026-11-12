@@ -30,6 +30,16 @@ Taylor-vortex onset — and, under `--slow`, the extracted generator's
 leading eigenvalue for plane-Poiseuille at $Re = 10^4$, $\alpha = 1$ is
 matched against the Orszag (1971) value.
 
+The plane-Poiseuille mode's spectrum is also checked against closed
+forms. At $\alpha = 0$ a parallel profile enters the linear operator
+only through lift-up, so its eigenvalues are those of the Squire modes
+and the Stokes rolls, whatever the profile. The leading six are
+matched to $2 \times 10^{-6}$ with the base flow removed. With it they
+are held within $3 \times 10^{-3}$: the solver's base-flow coupling
+forms the gradient $\partial_y(\mathbf{U}\cdot\mathbf{u}')$ by the
+finite-difference product rule, which moves them (the Design notes of
+`dnsjax.geometries.wall_bounded._base`).
+
 Reynolds-number and length-scale conventions are chosen so the numbers
 are directly comparable without rescaling; where they are not obvious
 the reasoning is recorded next to the check. Run them with

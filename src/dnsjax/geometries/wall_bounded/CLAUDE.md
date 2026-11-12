@@ -47,6 +47,10 @@ guard: `test_no_cross_geometry_import` in `lab/tests/`).
   split corrector keep implicit. The moving frame enters spectrally in
   `_get_rhs_core` and `_l_bf`; never shift the cross-product velocity
   (`pad_base_flow` says which field goes where).
+- Before suspecting the wall rows or the influence matrix of a
+  streamwise-independent spectrum that moves with the base profile,
+  read the `_base` Design notes, "The base-flow coupling's gradient
+  part": the coupling's product-rule gradient moves it.
 - Each geometry's `_imm_iteration` and
   `Flow._derive_imm_homogeneous_data` dispatch on
   `Resolution.consistent_imm` between the default reconstruction
