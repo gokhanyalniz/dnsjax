@@ -43,7 +43,8 @@ The package is ``dnsjax_lab.analysis.twin``, the orchestration
   column 0 of every marginal, that mode in column 0, the whole of
   ``xz00``, the same numbers whichever layout it is found in) and
   ``tr_press`` the rest of ``Wp``, exactly, nothing at `$(0, 0)$`; a
-  rotational stream, and a name that is no balance term, are refused;
+  stream of other terms, and a name that is no balance term, are
+  refused;
 - the reference spectra read alike from their own streams and from
   the pre-split combined layout: merged on the difference times,
   exactly where the reference has a sample and ``nan`` elsewhere, and
@@ -1847,16 +1848,14 @@ def test_balance_terms() -> None:
             name = f"{term}_{suf}"
             assert_allclose(legacy[name], current[name], rtol=0, atol=0)
 
-    rotational = ["P_U", "P_r", "T_vort", "T_self", "V", "eps", "Wp"]
-    rotational += ["P_lift"]
+    # A stored term set without ``T_ref`` has no balance reading.
+    other = ["P_U", "P_r", "T_vort", "T_self", "V", "eps", "Wp", "P_lift"]
     _expect_value_error(
-        "rotational", lambda: balance_terms({"terms": rotational})
+        "without ['T_ref']", lambda: balance_terms({"terms": other})
     )
     _expect_value_error(
-        "rotational",
-        lambda: balance_term(
-            lambda name: None, {"terms": rotational}, "prod", "x"
-        ),
+        "without ['T_ref']",
+        lambda: balance_term(lambda name: None, {"terms": other}, "prod", "x"),
     )
     try:
         balance_term(lambda name: None, {"terms": terms}, "P_U", "x")

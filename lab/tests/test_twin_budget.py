@@ -68,7 +68,7 @@ two flows land in different regimes: plane-Couette closes an order
 *tighter* on ``du2``/``T_tot`` and an order *looser* on ``dU``.
 
 The `$(y, k)$` numbers of :func:`_yresolved` on the same ``pp-cbv``
-ladder, same seeds, in the **default convective form**:
+ladder, same seeds:
 
 ====  ========  ========  ========  ========
 ny    P_exact   V_exact   T_bins    pi_flux
@@ -85,10 +85,6 @@ float floor; ``T_bins`` and ``pi_flux`` are truncation-limited and
 converge, tracking ``T_tot`` rung for rung because all three are the
 same discrete integration-by-parts residual seen from different
 sides.
-
-Under ``twin.rotational_ybudget`` the set changes (``T_zero`` and
-``N_tot`` in place of ``T_bins``; ``P_exact`` measured against
-``P_lift``): :func:`_yresolved`.
 
 Configurations are **minimal flow units started from random
 perturbations**: the plane-Poiseuille box is `$2.0 \times 2 \times
@@ -186,12 +182,11 @@ _PC_BOUNDS = {"dU": 5e-3, "du1": 1e-3, "du2": 5e-4, "T_tot": 1e-3}
 #: because the mean-mode difference budget it is normalized by shrinks
 #: faster than its own absolute residual does.
 #:
-#: The truncation-limited `$(y, k)$` numbers of :func:`_yresolved`
-#: (``T_bins`` / ``pi_flux`` in the default convective form,
-#: ``N_tot`` / ``pi_flux`` under ``twin.rotational_ybudget``) are
-#: **measured and printed for every configuration but asserted only
-#: where they have been swept**: ``pp-cbv`` alone, which carries them
-#: in its own ``bounds`` / ``converge`` entries (:data:`_YRES_BOUNDS`).
+#: The truncation-limited `$(y, k)$` numbers of :func:`_yresolved`,
+#: ``T_bins`` and ``pi_flux``, are **measured and printed for every
+#: configuration but asserted only where they have been swept**:
+#: ``pp-cbv`` alone, which carries them in its own ``bounds`` /
+#: ``converge`` entries (:data:`_YRES_BOUNDS`).
 #: A bound here comes from a measured sweep over *that* configuration
 #: and its seeds, not from a plausible one elsewhere: run ``--measure``
 #: on another config and extend it the same way.  The algebraic
@@ -205,9 +200,6 @@ _CONVERGE = ("du1", "du2", "T_tot")
 #: worst of three seeds, for the same reason (:data:`_PP_BOUNDS`).
 #: These sit at ``pp-cbv``'s default finest rung (``ny = 97``: 2.2e-2
 #: and 5.3e-5), not at the 161 the docstring table reaches.
-#: Convective-form values: the rotational ``pi_flux`` is a couple of
-#: decades larger, its ``Wp`` being the work of the rougher Bernoulli
-#: pressure.
 _YRES_BOUNDS: dict[str, float] = {"T_bins": 2e-1, "pi_flux": 5e-4}
 
 
@@ -470,10 +462,6 @@ MIN_SAMPLES = 15
 def _yresolved(member: Path) -> dict[str, float]:
     r"""Relate ``twin_ybudget.bin`` to ``twin_budget.dat``.
 
-    The stream names its own budget form in the sidecar's ``terms``,
-    and the identities available differ between the two, so this
-    dispatches on that rather than on a flag.
-
     *Algebraic* -- the same Parseval sum regrouped, so they hold to
     rounding at every rung and on any state.  They are the
     load-bearing check that the marginal reduction, the `$\pm k_z$`
@@ -482,53 +470,32 @@ def _yresolved(member: Path) -> dict[str, float]:
     ``lab/tests/test_twin_unit.py``:
 
     - ``V_exact``: `$-\sum_k\int \mathcal{V}$` against ``eps_tot``.
-      Form-independent -- ``V`` is the same array either way.
-    - ``P_exact``: the production identity.  **Convectively** the
-      whole of it, `$\sum_k\int(P_U + P_r)$` against ``P_tot``;
-      **rotationally** only the mean-gradient part, `$\sum_k\int
-      P_\text{lift}$` against the three ``P_*(*,rU)`` columns, since
-      the rotational production is no longer an algebraic identity.
-    - ``T_zero`` (rotational only): `$\max_y|\sum_k T(y)|$` over both
-      transfer terms, relative to `$\max_y\sum_k|T|$`.  Zero because
-      `$\mathbf{a}\cdot(\mathbf{a}\times\mathbf{b}) = 0$` pointwise,
-      hence resolution-independent.  It has **no convective
-      counterpart** (:mod:`dnsjax_lab.twin.diagnostics`, "Spectral
-      budget": there `$\sum_k T(y)$` is a real flux).
+    - ``P_exact``: the production identity, `$\sum_k\int(P_U + P_r)$`
+      against ``P_tot``.
 
     *Truncation*-limited, converging rather than holding:
 
-    - ``T_bins`` (convective only): the `$k$`-set sums of the transfer
-      terms against the per-component transport of the paper's
-      (2.14)-(2.16).  The two differ by the same-bin triads
+    - ``T_bins``: the `$k$`-set sums of the transfer terms against the
+      per-component transport of the paper's (2.14)-(2.16).  The two
+      differ by the same-bin triads
       `$\tfrac12\langle(\mathbf{b}\cdot\nabla)|\Delta\mathbf{a}|^2
       \rangle$` that the paper's lists omit because they vanish for
       solenoidal `$\mathbf{b}$` -- continuously.  Discretely they
       vanish only as the integration-by-parts residual that makes
       ``T_tot`` non-zero, so ``T_bins`` and ``T_tot`` are one quantity
       seen twice.
-    - ``N_tot`` (rotational only): `$\sum_k\int(P_U + P_r)$` against
-      ``P_tot + T_tot``, the two forms' volume totals, which agree up
-      to the same residual again (:mod:`dnsjax_lab.twin.diagnostics`,
-      "Two budget forms").
     - ``pi_flux``: `$\max_k|\int W_p\,\mathrm{d}y|$`, which the
       continuity identity forces to zero at every mode, normalized by
       the largest `$|\int\mathcal{V}\,\mathrm{d}y|$` over the same
-      modes.  Form-*dependent* in magnitude though not in kind: the
-      rotational ``Wp`` is the work of the Bernoulli pressure, a larger
-      field than the static one, with a larger product-rule residual
-      (``DifferencePressure.work_density``).
+      modes.
     """
     from dnsjax_lab.analysis.twin import integrate_y, read_twin_ybudget
 
     data = read_twin_ybudget(member)
-    rotational = "P_lift" in data.meta["terms"]
     budget = read_dat(member / "twin_budget.dat")
     t_b = np.round(budget["t"], 10)
     index = {t: i for i, t in enumerate(t_b)}
-    names = ["P_exact", "V_exact", "pi_flux"]
-    names += ["T_zero", "N_tot"] if rotational else ["T_bins"]
-    out = dict.fromkeys(names, 0.0)
-    rows = [f"P_{b}({b},rU)" for b in ("dU", "du1", "du2")]
+    out = dict.fromkeys(["P_exact", "V_exact", "pi_flux", "T_bins"], 0.0)
 
     def bins(name: str, k: int) -> np.ndarray:
         x0 = integrate_y(data, f"{name}_x0")[k]
@@ -554,40 +521,19 @@ def _yresolved(member: Path) -> dict[str, float]:
             out["V_exact"], abs(v_sum - budget["eps_tot"][i]) / e_ref
         )
 
-        p_rot = (
+        p_sum = (
             integrate_y(data, "P_U_x")[k].sum()
             + integrate_y(data, "P_r_x")[k].sum()
         )
-        if rotational:
-            want_p = sum(budget[r][i] for r in rows)
-            out["P_exact"] = max(
-                out["P_exact"],
-                abs(integrate_y(data, "P_lift_x")[k].sum() - want_p)
-                / max(abs(want_p), 1e-300),
-            )
-            for name in ("T_vort", "T_self"):
-                dens = data[f"{name}_x"][k]
-                scale = max(np.abs(dens).sum(axis=-1).max(), 1e-300)
-                out["T_zero"] = max(
-                    out["T_zero"], np.abs(dens.sum(axis=-1)).max() / scale
-                )
-            n_conv = budget["P_tot"][i] + budget["T_tot"][i]
-            out["N_tot"] = max(
-                out["N_tot"],
-                abs(p_rot - n_conv) / max(abs(budget["P_tot"][i]), 1e-300),
-            )
-        else:
-            out["P_exact"] = max(
-                out["P_exact"],
-                abs(p_rot - budget["P_tot"][i])
-                / max(abs(budget["P_tot"][i]), 1e-300),
-            )
-            want = transport_bins(i)
-            got = bins("T_ref", k) + bins("T_self", k)
-            scale = max(np.abs(want).max(), 1e-300)
-            out["T_bins"] = max(
-                out["T_bins"], np.abs(got - want).max() / scale
-            )
+        out["P_exact"] = max(
+            out["P_exact"],
+            abs(p_sum - budget["P_tot"][i])
+            / max(abs(budget["P_tot"][i]), 1e-300),
+        )
+        want = transport_bins(i)
+        got = bins("T_ref", k) + bins("T_self", k)
+        scale = max(np.abs(want).max(), 1e-300)
+        out["T_bins"] = max(out["T_bins"], np.abs(got - want).max() / scale)
 
         pi = np.abs(integrate_y(data, "Wp_x")[k])
         visc = np.abs(integrate_y(data, "V_x")[k])
@@ -597,13 +543,13 @@ def _yresolved(member: Path) -> dict[str, float]:
     return out
 
 
-#: The three algebraic identities of :func:`_yresolved` are exact up to
+#: The two algebraic identities of :func:`_yresolved` are exact up to
 #: float summation order over `$O(10^4)$` modes and `$N_y$` quadrature
 #: nodes, so the bound is a rounding allowance, not a physics one.
 YEXACT_TOL = 1e-9
 
 #: Names asserted under :data:`YEXACT_TOL`.
-_YEXACT = ("P_exact", "V_exact", "T_zero")
+_YEXACT = ("P_exact", "V_exact")
 
 
 def _check_closure(

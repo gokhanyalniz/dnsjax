@@ -192,8 +192,8 @@ is priced by its cadence alone:
   holds a second factored banded operator the size of
   ``flow.Lk_op`` plus its two homogeneous columns, two real
   `$(N_y, N_{k_z}, N_{k_x})$` fields (its "Cost" section).
-  *Transient*: the sample program, convective or rotational, peaks
-  above the step (measured on CPU), so it sets the run's peak;
+  *Transient*: the sample program peaks above the step (measured
+  on CPU), so it sets the run's peak;
   ``solver.rhs_transform_chunks = 3`` lowers it.  The figures, what
   a count of live fields misses, and why a GPU run reads its own
   ``Peak device memory`` line instead:
@@ -608,18 +608,6 @@ class TwinParams(BaseModel):
             "peak memory (the dnsjax_lab.twin.driver Design notes)."
         ),
     )
-    rotational_ybudget: bool = Field(
-        default=False,
-        description=(
-            "Write twin_ybudget.bin in the rotational form of the "
-            "nonlinear term instead of the convective one.  Its two "
-            "transfer terms are then exactly redistributive at every "
-            "y and its nonlinear term is the solver's own, at the "
-            "cost of a split that does not map onto the reference "
-            "paper's production/transport terms (see the "
-            "twin.diagnostics docstring).  Off by default."
-        ),
-    )
     spectra_ref: bool = Field(
         default=True,
         description=(
@@ -834,11 +822,6 @@ def _validate_twin(values: TwinParams, params) -> None:
                 f"twin.{' / twin.'.join(stray)} set with twin.spectra_ref "
                 "off (no reference spectra are recorded)."
             )
-    if values.it_budget3d is not None and values.rotational_ybudget:
-        raise ValueError(
-            "twin.it_budget3d records the convective budget terms only; "
-            "it cannot run with twin.rotational_ybudget."
-        )
     if values.it_budget is not None and not values.bins:
         raise ValueError(
             "twin.it_budget needs twin.bins: the three-bin budget is "
@@ -1522,7 +1505,6 @@ def run(
     measure_spectra3d_ref = ref_spectra3d_cad is not None
     measure_ybudget = twin_params.it_ybudget is not None
     measure_budget3d = twin_params.it_budget3d is not None
-    rot = twin_params.rotational_ybudget
     lowres_on = (
         params.lowres.it_lowres is not None
         or twin_params.it_lowres_delta is not None
@@ -1707,7 +1689,6 @@ def run(
                 s1,
                 s2,
                 pressure,
-                rotational=rot,
                 x0=_yx0,
                 marginals=do_m,
                 cube=sel if do_c else None,
@@ -2257,7 +2238,6 @@ def _twin_sidecar_stub() -> dict:
     alone.  They shape an output rather than the trajectory (or, for
     ``re_tau``, only what a fresh start reports), and a
     mid-stream flip is already a hard error where it matters -- the
-    budget form by ``terms`` in ``twin_ybudget.json`` and the
     `$k_x = 0$` plane by ``suffixes`` in the three `$y$`-resolved
     sidecars (:class:`~dnsjax_lab.twin._binstream.BinStream`), the cube
     counts by the kept rows and harmonics a cube file records
@@ -2267,8 +2247,7 @@ def _twin_sidecar_stub() -> dict:
     ``it``, leave nothing to splice.  Matching them here would
     additionally refuse the harmless case where the output is off,
     while *not* recording them leaves ``twin.json`` unable to say which
-    budget form a member ran in (which ``lab/scripts/twin_postprocess.py``
-    has to work around).  Additive keys only, so no
+    outputs a member was configured to write.  Additive keys only, so no
     :data:`TWIN_FORMAT_VERSION` bump and no
     :data:`_TWIN_LEGACY_DEFAULTS` entry: nothing reads them for control
     flow, and ``analysis.twin.series`` reads ``twin.json`` with
@@ -2299,7 +2278,6 @@ def _twin_sidecar_stub() -> dict:
         "dt": params.step.dt,
         "double_precision": params.res.double_precision,
         # Recorded, not matched -- see the docstring.
-        "rotational_ybudget": twin_params.rotational_ybudget,
         "spectra_ref": twin_params.spectra_ref,
         "x0_planes": twin_params.x0_planes,
         "n_y3d": twin_params.n_y3d,

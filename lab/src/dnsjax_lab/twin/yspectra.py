@@ -18,10 +18,9 @@ one-sided marginal bins of
 - ``twin_ybudget.bin`` (``twin.it_ybudget``), from
   :func:`~dnsjax_lab.twin.diagnostics.twin_ybudget`: the component-summed
   budget densities of
-  :func:`~dnsjax_lab.twin.diagnostics.ybudget_terms` on the same bins --
-  seven of them in the default convective form, eight under
-  ``twin.rotational_ybudget``.  The sidecar's ``terms`` names them
-  and is a match key, so a resume cannot change form mid-stream.
+  :data:`~dnsjax_lab.twin.diagnostics.CONVECTIVE_TERMS` on the same
+  bins.  The sidecar's ``terms`` names them and is a match key, so a
+  resume cannot append them to a stream that stores other terms.
 
 Why these replace the three-bin diagnostics, how the three numbers
 come back from the default record
@@ -46,7 +45,7 @@ the prefixes (or the budget terms) with
     twin_yspectra:  e_<suffix>    leading axis (3,) + (ny, ...)
                     r_<suffix>    pre-split layout only (includes_ref)
     twin_yspectra_ref:  r_<suffix>    leading axis (3,) + (ny, ...)
-    twin_ybudget:   <term>_<suffix>  for each of ybudget_terms(),
+    twin_ybudget:   <term>_<suffix>  for each of CONVECTIVE_TERMS,
                     leading axis (ny, ...)
 
 The sidecar's ``suffixes`` lists the stored suffixes (the top row, as the
@@ -81,9 +80,9 @@ from dnsjax.parameters import derived_params, params
 from dnsjax.snapshot_meta import git_hash
 from dnsjax_lab.twin._binstream import BinStream
 from dnsjax_lab.twin.diagnostics import (
+    CONVECTIVE_TERMS,
     marginal_bin_counts,
     marginal_suffixes,
-    ybudget_terms,
 )
 
 #: Sidecar schema versions.  The reader's floors
@@ -312,29 +311,24 @@ class TwinYBudgetStream(BinStream):
         directory: str | Path = ".",
     ) -> None:
         ny = params.res.ny
-        terms = ybudget_terms(bool(twin_values.rotational_ybudget))
         fields = tuple(
             (f"{term}_{suf}", (ny, *shape))
-            for term in terms
+            for term in CONVECTIVE_TERMS
             for suf, shape in _suffix_shapes(bool(twin_values.x0_planes))
         )
         sidecar = _common_sidecar(twin_values, y_weights) | {
             "format_version": YBUDGET_FORMAT_VERSION,
-            "terms": list(terms),
+            "terms": list(CONVECTIVE_TERMS),
             "it_ybudget": twin_values.it_ybudget,
             "note": (
                 "component-summed budget densities in y.  Summing the "
-                "terms gives d_t e(y, k), with two exclusions.  eps is "
+                "terms gives d_t e(y, k), with one exclusion: eps is "
                 "the positive-definite pseudo-dissipation companion to "
                 "the operator (closure-consistent) viscous form V -- "
                 "only V is in the balance, and their difference is the "
-                "wall-normal diffusion flux.  And where the rotational "
-                "form writes it, the trailing P_lift (the classical "
-                "-Re{Du_i* Dv} d_y U_i, carried unchanged from the "
-                "convective form) also sits outside the sum.  Wp is "
-                "the work of the pressure gradient (at k = 0 that of "
-                "the driving, the difference of the two members' "
-                "wall-shear inferences)"
+                "wall-normal diffusion flux.  Wp is the work of the "
+                "pressure gradient (at k = 0 that of the driving, the "
+                "difference of the two members' wall-shear inferences)"
             ),
         }
         directory = Path(directory)

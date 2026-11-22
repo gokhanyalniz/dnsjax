@@ -551,7 +551,9 @@ def check_consistency(report: Report, member: Member, dat: dict) -> None:
     try:
         terms = [t for t in balance_terms(sidecar) if t not in BALANCE_PARTS]
     except ValueError:
-        report.note("twin_ybudget.bin: rotational form, closure not checked")
+        report.note(
+            "twin_ybudget.bin: not the balance terms, closure not checked"
+        )
         return
     w = np.asarray(sidecar["y_weights"], dtype=np.float64)
     h = int(member.meta["it_energy"])
