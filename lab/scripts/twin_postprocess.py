@@ -32,7 +32,7 @@ the ``stats*.dat`` driving columns (below).
 Why this needs JAX (and cannot live in :mod:`dnsjax.analysis`):
 :func:`~dnsjax_lab.twin.diagnostics._marginals_replicated` is a
 ``shard_map`` with a ``psum``, and
-:func:`~dnsjax_lab.twin.diagnostics._difference_sources` needs padded
+:func:`~dnsjax_lab.twin.diagnostics._convective_sources` needs padded
 dealiased transforms, the geometry's ``D1``/``D2``/``D1_bnd``/base
 profile, and a factored Neumann Poisson operator.
 
@@ -92,11 +92,11 @@ caller.
 Cost
 ----
 Per pair: two snapshot loads, one ``twin_ybudget`` sample (33 field
-transforms; 21 under ``--recon.rotational_ybudget``) and the cheap,
-transform-free rest (``twin_energies``, ``twin_yspectra``, each
-state's ``get_stats``).  Peak memory matches a live run with
-``twin.it_ybudget`` set -- that program is the high-water mark.  The
-jitted programs compile once and are reused across pairs.
+transforms) and the cheap, transform-free rest (``twin_energies``,
+``twin_yspectra``, each state's ``get_stats``).  Peak memory matches a
+live run with ``twin.it_ybudget`` set -- that program is the
+high-water mark.  The jitted programs compile once and are reused
+across pairs.
 
 Launch it like the solver: a lone process needs no launcher (and on GPU
 can span every visible device with ``--dist.np0``); several processes
@@ -211,27 +211,16 @@ class ReconParams(BaseModel):
             "turning it off also skips computing them."
         ),
     )
-    rotational_ybudget: bool = Field(
-        default=False,
-        description=(
-            "Rebuild twin_ybudget.bin in the rotational form "
-            "(twin.rotational_ybudget).  Stated here rather than "
-            "inherited: to reproduce a member's own stream, match the "
-            "form the run used, which its twin_ybudget.json 'terms' "
-            "names outright (twin.json records it too, but only for "
-            "members written since it began to)."
-        ),
-    )
     x0_planes: bool = Field(
         default=False,
         description=(
             "Rebuild the k_x = 0 plane (the _x0 fields) into both "
             "y-resolved streams (twin.x0_planes).  Stated here rather "
-            "than inherited, like rotational_ybudget: to reproduce a "
-            "member's own stream, match what the run wrote, which its "
-            "sidecars' 'suffixes' names outright.  Off, only the "
-            "always-stored _xz00 mean mode is rebuilt, which is all "
-            "analysis.twin.bin_energies needs besides the marginals."
+            "than inherited: to reproduce a member's own stream, match "
+            "what the run wrote, which its sidecars' 'suffixes' names "
+            "outright.  Off, only the always-stored _xz00 mean mode is "
+            "rebuilt, which is all analysis.twin.bin_energies needs "
+            "besides the marginals."
         ),
     )
     bins: bool | None = Field(
@@ -502,7 +491,6 @@ def twin_values(
         **shape,
         bins=bins,
         spectra_ref=values.spectra_ref,
-        rotational_ybudget=values.rotational_ybudget,
         x0_planes=values.x0_planes,
         it_yspectra=it_stride,
         it_ybudget=it_stride,
@@ -771,11 +759,7 @@ def main(argv: list[str] | None = None) -> int:
             state1, state2, ref=values.spectra_ref, x0=values.x0_planes
         )
         ybvals = diagnostics.twin_ybudget(
-            state1,
-            state2,
-            pressure,
-            rotational=values.rotational_ybudget,
-            x0=values.x0_planes,
+            state1, state2, pressure, x0=values.x0_planes
         )
 
         for bad in (
@@ -848,7 +832,6 @@ def main(argv: list[str] | None = None) -> int:
                     # wall-shear inference (module docstring).
                     "stats_driving": "inferred",
                     "spectra_ref": values.spectra_ref,
-                    "rotational_ybudget": values.rotational_ybudget,
                     "x0_planes": values.x0_planes,
                     "created": datetime.now(UTC).isoformat(),
                     "git_hash": git_hash(),

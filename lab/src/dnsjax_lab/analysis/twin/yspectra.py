@@ -38,11 +38,10 @@ Everything stored is a `$y$`-**density** already divided by
 ``volume_fac``, which :func:`integrate_y` turns into the per-`$k$`
 quantity.  Both wavenumber axes are one-sided (`$|k_z|$` folded), so a
 sum over `$k$` runs over the stored axis with no further weighting.
-For the energies the total is ``twin.dat``'s ``E_d`` exactly; which
-``twin_budget.dat`` columns the budget's totals reproduce depends on
-the form the stream was written in, which the sidecar's ``terms``
-names (:mod:`dnsjax_lab.twin.diagnostics`, "Spectral budget" and
-"Two budget forms").
+For the energies the total is ``twin.dat``'s ``E_d`` exactly; the
+budget's production and viscous totals are ``twin_budget.dat``'s
+``P_tot`` and ``eps_tot`` (:mod:`dnsjax_lab.twin.diagnostics`,
+"Spectral budget").
 
 :func:`balance_term` regroups the stored budget densities into the
 terms of the difference-energy balance, each as its contribution to
@@ -551,8 +550,8 @@ def bin_energies(data: YResolvedData) -> dict[str, np.ndarray]:
 
 # ── The difference-energy balance ────────────────────────────────────
 
-#: The stored terms the balance is built from: those of the default
-#: (convective) ``twin_ybudget`` form, the only one it reads.
+#: The stored terms the balance is built from: the convective
+#: ``twin_ybudget`` terms.
 BALANCE_SOURCES: tuple[str, ...] = (
     "P_U",
     "P_r",
@@ -591,9 +590,8 @@ def balance_terms(meta: dict) -> tuple[str, ...]:
     """:data:`BALANCE_TERMS`, once *meta* is known to support them.
 
     Refuses a ``twin_ybudget`` sidecar whose ``terms`` lack any of
-    :data:`BALANCE_SOURCES`, which is every stream written under
-    ``twin.rotational_ybudget``: its production and transfer are
-    other quantities, with no reading as these terms.
+    :data:`BALANCE_SOURCES`: a stream of other terms has no reading as
+    these.
     """
     stored = tuple(meta.get("terms", ()))
     missing = [name for name in BALANCE_SOURCES if name not in stored]
@@ -601,8 +599,7 @@ def balance_terms(meta: dict) -> tuple[str, ...]:
         raise ValueError(
             "the difference-energy balance is built from the convective "
             f"twin_ybudget terms {list(BALANCE_SOURCES)}; this stream "
-            f"stores {list(stored)}, without {missing} (a stream written "
-            "under twin.rotational_ybudget has no such reading)."
+            f"stores {list(stored)}, without {missing}."
         )
     return BALANCE_TERMS
 

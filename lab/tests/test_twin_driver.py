@@ -96,12 +96,9 @@ scope, in temporary member directories:
     ``twin.bins`` column, the three bins partition ``E_d``, and the
     convective budget's `$k$`-sums reproduce ``twin_budget.dat``'s
     ``P_tot`` / ``eps_tot`` (rtol 1e-9 to 1e-12).  Each static flag
-    runs a member of its own: ``twin.rotational_ybudget`` (the
-    eight-term stream, ``P_lift`` against the mean-gradient production
-    columns, both transfer terms summing to zero over `$k$` at every
-    `$y$`), ``twin.x0_planes`` off (no plane; the ``(0, 0)`` mode and
-    the bins as with it) and ``twin.spectra_ref = False`` (no reference
-    half).  A sidecar-less ``.bin`` is refused.
+    runs a member of its own: ``twin.x0_planes`` off (no plane; the
+    ``(0, 0)`` mode and the bins as with it) and ``twin.spectra_ref =
+    False`` (no reference half).  A sidecar-less ``.bin`` is refused.
 
 Usage::
 
@@ -1292,11 +1289,10 @@ def test_yspectra_streams() -> None:
     Item 13 of the module docstring.  The first member turns
     ``twin.bins`` on so ``twin.dat`` carries the columns to check
     against, and ``twin.x0_planes`` so the plane's layout, off by
-    default, is exercised.  ``twin.rotational_ybudget``,
-    ``twin.x0_planes`` and ``twin.spectra_ref`` are *static* flags of
-    the diagnostics, not write-time filters (a branch switched off is
-    never traced), so each is exercised by a run, not by the writer
-    alone.
+    default, is exercised.  ``twin.x0_planes`` and ``twin.spectra_ref``
+    are *static* flags of the diagnostics, not write-time filters (a
+    branch switched off is never traced), so each is exercised by a
+    run, not by the writer alone.
     """
     from dnsjax_lab.analysis.twin import (
         bin_energies,
@@ -1430,55 +1426,6 @@ def test_yspectra_streams() -> None:
             assert read_twin_spectra(tmp2).e_ref is None
             # The kept half is unchanged by the flag.
             assert lean["e_x"].shape[1:] == (3, ny, 4)
-
-        # ``twin.rotational_ybudget``: the eight-term stream.
-        with tempfile.TemporaryDirectory() as tmp3:
-            _run_twin(
-                tmp3,
-                [
-                    *_twin_args(t_mid),
-                    "--twin.bins",
-                    "True",
-                    "--twin.it_budget",
-                    "1",
-                    "--twin.it_ybudget",
-                    "1",
-                    "--twin.rotational_ybudget",
-                    "True",
-                ],
-            )
-            rot = read_twin_ybudget(tmp3)
-            assert rot.meta["terms"] == [
-                "P_U",
-                "P_r",
-                "T_vort",
-                "T_self",
-                "V",
-                "eps",
-                "Wp",
-                "P_lift",
-            ], rot.meta["terms"]
-            rbud = read_dat(Path(tmp3) / "twin_budget.dat")
-            rt = np.round(rbud["t"], 10)
-            r_by_t = {t: i for i, t in enumerate(rt)}
-            rows = [f"P_{b}({b},rU)" for b in ("dU", "du1", "du2")]
-            for k, t in enumerate(np.round(rot.t, 10)):
-                i = r_by_t[t]
-                # P_lift is the convective P_U, carried unchanged.
-                assert_allclose(
-                    integrate_y(rot, "P_lift_x")[k].sum(),
-                    sum(rbud[r][i] for r in rows),
-                    rtol=1e-9,
-                )
-                # Both transfer terms redistribute exactly at every y.
-                for name in ("T_vort", "T_self"):
-                    dens = rot[f"{name}_x"][k]
-                    net = np.abs(dens.sum(axis=-1)).max()
-                    scale = max(np.abs(dens).sum(axis=-1).max(), 1e-300)
-                    assert net / scale < 1e-11, (
-                        f"sum_k {name}(y) is {net / scale:.2e} of its "
-                        f"own magnitude at t={t}"
-                    )
 
         # ``twin.x0_planes`` off, the default: the plane is absent
         # from both streams, and the mode that replaces it holds what

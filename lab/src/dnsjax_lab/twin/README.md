@@ -65,13 +65,12 @@ as it ends a stalled solver run; see
 | `twin.it_spectra` | unset | Steps between `twin_spectra.bin` records; unset or `0` disables the stream |
 | `twin.it_yspectra` | unset | Steps between `twin_yspectra.bin` records (wall-normal-resolved componentwise spectra) |
 | `twin.it_ybudget` | unset | Steps between `twin_ybudget.bin` records (the same bins' budget) |
-| `twin.rotational_ybudget` | `false` | Write that budget with the rotational nonlinear term instead of the convective one |
 | `twin.spectra_ref` | `true` | Also record the reference state's spectra, in streams of their own (below); off, they are never traced |
 | `twin.it_spectra_ref` | `it_spectra` | Steps between `twin_spectra_ref.bin` records; `0` switches this stream alone off |
 | `twin.it_yspectra_ref` | `it_yspectra` | Steps between `twin_yspectra_ref.bin` records; `0` switches this stream alone off |
 | `twin.it_spectra3d` | unset | Steps between `twin_spectra3d/` files: the difference energy as a subsampled $(y, k_z, k_x)$ cube, one file per sample |
 | `twin.it_spectra3d_ref` | `it_spectra3d` | Steps between `twin_spectra3d_ref/` files, the reference state's cube; `0` switches them alone off |
-| `twin.it_budget3d` | unset | Steps between `twin_budget3d/` files: the convective `twin_ybudget` terms on the same points |
+| `twin.it_budget3d` | unset | Steps between `twin_budget3d/` files: the `twin_ybudget` terms on the same points |
 | `twin.n_y3d`, `n_kz3d`, `n_kx3d` | unset | Points the cubes keep per axis, spaced uniformly in the logarithm of the wall distance, $\lvert k_z \rvert$ and $k_x$; unset keeps every one |
 | `twin.it_lowres_delta` | unset | Steps between `lowres_delta/` reduced-resolution snapshots of the difference field (and, under `lowres.pressure`, its pressure), at the `[lowres]` resolution |
 
@@ -238,25 +237,10 @@ rates of the difference energy's log-coordinate moments over the same
 terms (`analysis.twin.moments`); its docstring says what each figure
 shows.
 
-`twin.rotational_ybudget` (default **off**) writes the same budget
-with the *rotational* nonlinear term the solver integrates: the two
-transfer terms become exactly redistributive ($\sum_k T = 0$ at every
-$y$, whatever the resolution) and the nonlinear term is checkable
-against the solver's own right-hand side. That is a different
-decomposition, not a repaired one: the two forms differ by a gradient,
-so volume totals agree while the $y$-densities move between
-production, transfer and `Wp`. An eighth column, `P_lift`, carries the
-convective `P_U` unchanged and outside the sum: the classical
-production density a channel-budget reader looks for, otherwise
-unrecoverable from what the streams hold (`twin/diagnostics.py`,
-"Spectral budget" and "Two budget forms").
-
 Summing either marginal over its axis and integrating in $y$ returns
 `twin.dat`'s `E_d`; summing the budget's returns `twin_budget.dat`'s
-`P_tot` / `eps_tot` (under `twin.rotational_ybudget`, `eps_tot` and —
-from `P_lift` — the three mean-gradient production columns). Both
-sidecars ship the wall-normal grid and its quadrature weights, so a
-reader integrates without rebuilding the grid.
+`P_tot` / `eps_tot`. Both sidecars ship the wall-normal grid and its
+quadrature weights, so a reader integrates without rebuilding the grid.
 
 ### `twin_spectra.bin` — $(k_z, k_x)$ energy spectra
 
@@ -286,7 +270,7 @@ so does `lab/scripts/twin_spectral_maps.py`, for mixed ensembles too.
 
 The densities of the $y$-resolved streams without the sum over the
 other wavenumber: the componentwise difference energy (`e_u`, `e_v`,
-`e_w`), the reference's (`r_*`) and every convective budget term
+`e_w`), the reference's (`r_*`) and every budget term
 (`P_U`, `P_r`, `T_ref`, `T_self`, `V`, `eps`, `Wp`; no sum of them) as
 $(y, k_z, k_x)$ cubes, one dnsjax tar per sample named by step,
 computed at full resolution, then folded in $y$ and $k_z$ and thinned

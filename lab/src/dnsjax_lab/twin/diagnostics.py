@@ -222,8 +222,8 @@ the conjugate-pair weight ``k_metric``: 1 at `$k_x = 0$`, 2 elsewhere)
 gives one production, one transfer, one viscous and one pressure term
 per `$(y, k)$` -- and the paper's (2.7)-(2.9) are `$k$`-set sums of
 them, so the 12 + 12 expansions of (2.11)-(2.16) have nothing left to
-say and are not reproduced.  :func:`ybudget_terms`, default
-(**convective**) form:
+say and are not reproduced.  :data:`CONVECTIVE_TERMS`, of the
+**convective** nonlinear term:
 
 - ``P_U``: production against the reference mean profile,
   `$-\sigma_k \mathrm{Re}\{\Delta\hat u_i^* \Delta\hat v\}\,
@@ -274,61 +274,8 @@ What it adds instead is the pressure -- one factored Poisson operator
 held for the run, plus its two homogeneous columns.  Pressure is the
 one term the volume-averaged budget omits for free and a localized
 one cannot; :mod:`dnsjax_lab.twin.pressure` has the whole argument, and
-its "Cost" section the footprint.
-
-Two budget forms
-----------------
-``twin.rotational_ybudget`` swaps the nonlinear term for the
-**rotational** one the solver integrates
-(:mod:`dnsjax.rhs`).  Off by default.  The two forms differ by
-`$\nabla\phi$` with `$\phi = \mathbf{u}^{(1)}\!\cdot\Delta\mathbf{u}
-+ |\Delta\mathbf{u}|^2/2$`; contracted with
-`$\Delta\hat{\mathbf{u}}^*$` and reduced by continuity that is
-`$\partial_y\mathrm{Re}\{\hat\phi\,\Delta\hat v^*\}$`, a wall-normal
-flux -- so the **volume totals agree** (continuously; discretely up
-to the same integration-by-parts residual, measured as ``N_tot``),
-while the *densities* move between production, transfer and ``Wp``.
-
-Under it, :func:`ybudget_terms` becomes ``P_U, P_r, T_vort, T_self,
-V, eps, Wp, P_lift``:
-
-- ``T_vort`` / ``T_self`` are `$\Delta\hat{\mathbf{u}}^*\cdot(\Delta
-  \mathbf{u}\times\mathbf{b})$`, and `$\mathbf{a}\cdot(\mathbf{a}
-  \times\mathbf{b}) = 0$` pointwise, so `$\sum_k T(y) = 0$` at every
-  `$y$` **exactly** -- at any resolution, on any grid, needing
-  neither continuity nor no-slip.  That is a different statement from
-  the convective one above, not a repaired version of it: the
-  turbulent transport has moved, and not as a block -- its
-  `$\Delta v$` half into ``Wp``, which is now the work of the
-  Bernoulli pressure, and its `$\mathbf{u}^{(1)}$` half into the
-  production.
-- ``P_U`` carries the lift-up production, but its density is
-  `$U^{(1)}_i\partial_y\langle\Delta u_i\Delta v\rangle$` rather than
-  the classical `$-\langle\Delta u_i\Delta v\rangle\partial_yU^{(1)}
-  _i$`; the two share a `$y$`-integral and differ by the flux
-  `$\partial_y(U^{(1)}_iR_i)$`, `$R_i$` the `$u$`-`$v$` co-spectrum.
-  ``P_U`` alone is also not Galilean-invariant -- a shift of
-  `$\mathbf{U}^{(1)}$` moves density between it and ``Wp``, cancelling
-  mode by mode.
-- ``P_lift`` is therefore stored as well: it **is** the convective
-  ``P_U``, unchanged, sitting outside the sum the other seven make.
-  It is the frame-invariant production density, it is unrecoverable
-  from anything else stored (`$R_i$` is a cross-spectrum and only the
-  diagonal energies are written), and its `$k$`-sum still reproduces
-  the three ``P_*(*,rU)`` columns exactly.
-
-What the form buys: those two exact identities, and
-`$\hat{\mathcal{N}}$` becoming the solver's own RHS difference -- so
-the recovered pressure is the Bernoulli pressure the influence matrix
-closes on, and the whole term is *checkable* against the solver
-instead of argued (``lab/tests/test_twin_unit.py``).  It is also
-cheaper: 21 field transforms against 33, and a lower measured peak
-(Design notes: "Memory").  What it costs: ``P_r``, ``T_vort`` and
-``T_self`` no longer map onto the paper's terms at all, so
-`$\sum_k\int(P_U + P_r)$` is ``P_tot + T_tot`` up to truncation
-rather than ``P_tot`` exactly, and the fluctuation half of the
-production has no convective counterpart in the stream.  That is why
-the convective form is the default.
+its "Cost" section the footprint.  Why the nonlinear term is formed
+convectively: Design notes, "The rotational budget form (rejected)".
 
 Reference halves and 3-D cubes
 ------------------------------
@@ -344,11 +291,10 @@ member recorded before the split goes on.
 The cubes keep the third axis that the `$(y, k)$` streams sum over:
 the same per-mode densities, computed at full resolution, then folded
 and subsampled (:func:`cube_selection`, :func:`_cube_replicated`).
-The budget cube, convective only, shares the 2-D budget's density
-pass when both are due.  The folds, the thinning, what each entry
-means and the file layout: :mod:`dnsjax_lab.twin.cubes`;
-``lab/tests/test_twin_unit.py`` pins the full-sampling sums against
-the matching marginals.
+The budget cube shares the 2-D budget's density pass when both are
+due.  The folds, the thinning, what each entry means and the file
+layout: :mod:`dnsjax_lab.twin.cubes`; ``lab/tests/test_twin_unit.py``
+pins the full-sampling sums against the matching marginals.
 
 Frame invariance
 ----------------
@@ -363,24 +309,13 @@ is `$\mathrm{i}a\,\Delta\hat{\mathbf{u}}$` with real `$a$`, whose
 contraction against `$\Delta\hat{\mathbf{u}}^*$` is purely
 imaginary and so contributes exactly zero *per mode* -- the same
 mechanism that removes :func:`_convective_sources`' two
-``mean_advect`` terms from the densities, and
-`$\Delta\mathbf{u}\times\boldsymbol{\Omega}^{(1)}$` from
-:func:`_rotational_sources`'.
+``mean_advect`` terms from the densities.
 
-A moving frame is **not** the Galilean redefinition of "Two budget
-forms" above: ``phys.u_grid`` leaves the stored field and
-`$\mathbf{U}^{(1)}$` untouched, so it moves nothing between ``P_U``
-and ``Wp``.
-
-The **pressure** is the exception, and it is why both source builders
-add the frame term to `$\hat{\mathcal N}$` explicitly rather than
-relying on the argument above.  The `$U^{(1)}$` profile does *not*
-enter every term through `$\partial_y$`: ``mean_advect`` reads the
-profile itself.  (Rotationally the requirement is sharper still:
-`$\hat{\mathcal N}$` has to equal the solver's own RHS difference
-term for term, the frame term included, and the profiles read are
-the lab-frame ones ``get_nonlin`` uses rather than the shifted
-``base_flow_adv_padded``; see ``_base.pad_base_flow``.)  The error
+The **pressure** is the exception, and it is why
+:func:`_convective_sources` adds the frame term to
+`$\hat{\mathcal N}$` explicitly rather than relying on the argument
+above.  The `$U^{(1)}$` profile does *not* enter every term through
+`$\partial_y$`: ``mean_advect`` reads the profile itself.  The error
 from omitting it in `$\widehat{\nabla\cdot\mathcal N}$` would be
 `$\mathrm{i}k_x U_{grid}\,\nabla\!\cdot\!\Delta\mathbf{u}$` and
 in the wall closure `$\mathrm{i}k_x U_{grid}(D_1\Delta\hat
@@ -464,7 +399,7 @@ stencils (the CPU default; as dense GEMMs,
 field):
 
 - :func:`twin_budget` (three-bin): 44 / 37;
-- :func:`twin_ybudget`: 33 / 26 convective, 29 / 24 rotational;
+- :func:`twin_ybudget`: 33 / 26;
 - :func:`difference_pressure` (the ``lowres_delta/`` pressure): 16 /
   17, its single-pass source and the solve;
 - for scale, the time step itself: 22 / 20 iterative-CN, 24 / 22
@@ -544,6 +479,34 @@ gradient sets one at a time, the reference's consumer `$q_p$` between them: 6 +
 together -- so an optimization barrier holds it there.  The program's measured
 peak is about twice the live-field count ("Memory" above).
 
+**The rotational budget form (rejected).**  Formed rotationally, the
+difference field's nonlinear term is
+`$\mathbf{u}^{(1)}\times\Delta\boldsymbol{\omega} + \Delta\mathbf{u}
+\times\boldsymbol{\omega}^{(1)} + \Delta\mathbf{u}\times\Delta
+\boldsymbol{\omega}$`, which differs from the convective one by
+`$\nabla\phi$`, `$\phi = \mathbf{u}^{(1)}\!\cdot\Delta\mathbf{u} +
+|\Delta\mathbf{u}|^2/2$`: contracted with `$\Delta\hat{\mathbf{u}}^*$`
+and reduced by continuity, a wall-normal flux.  The volume totals
+agree (discretely up to the integration-by-parts residual of
+``T_tot``), while the densities move between production, transfer
+and ``Wp``, which becomes the work of the Bernoulli pressure.  Its
+transfer terms are `$\Delta\hat{\mathbf{u}}^*\cdot(\Delta\mathbf{u}
+\times\mathbf{b})$`, so `$\sum_k T(y) = 0$` at every `$y$` exactly, on
+any state and grid, and it costs 21 field transforms against 33,
+peaking at 29 / 24 padded physical components against 33 / 26
+(measured as in "Memory").  Against that, its ``P_r`` and transfer
+densities map onto none of the reference paper's terms; its
+mean-gradient production density,
+`$U^{(1)}_i\partial_y\langle\Delta u_i\Delta v\rangle$`, is not
+Galilean-invariant, so the classical
+`$-\langle\Delta u_i\Delta v\rangle\partial_y U^{(1)}_i$` has to be
+stored beside it; and its pressure-work flux residual (``pi_flux`` in
+``lab/tests/test_twin_budget.py``) is a couple of decades larger, the
+Bernoulli pressure being the rougher field.  Its nonlinear term is
+the difference of the two members' solver right-hand sides only
+while the solver forms its base-flow coupling in the same rotational
+form.
+
 **The dissipation defect, measured.**  At ``fd_order = 8`` (its size
 for a decaying wall-normal spectrum and for content at half the grid
 scale: :func:`~dnsjax.geometries.wall_bounded._base.get_pert_enstrophy`)
@@ -581,7 +544,6 @@ from dnsjax.geometries.wall_bounded.cartesian import (
     DRIVING_KEY_N,
     DRIVING_KEY_S,
     Fourier,
-    _curl_fn,
     fourier,
     mean_driving_from_profile,
 )
@@ -1416,12 +1378,9 @@ def twin_spectra3d(
 
 # ── Wall-normal-resolved spectral budget ─────────────────────────────
 
-#: ``twin_ybudget`` term names, in stored order, one set per budget
-#: form: the **convective** set, the default, and the **rotational**
-#: set of ``twin.rotational_ybudget`` (module docstring,
-#: "Spectral budget" and "Two budget forms").  In both, ``V`` is the
-#: viscous term in the operator form, matching ``twin_budget``'s
-#: ``eps_*``.
+#: ``twin_ybudget`` term names, in stored order (module docstring,
+#: "Spectral budget").  ``V`` is the viscous term in the operator form,
+#: matching ``twin_budget``'s ``eps_*``.
 CONVECTIVE_TERMS: tuple[str, ...] = (
     "P_U",
     "P_r",
@@ -1432,94 +1391,30 @@ CONVECTIVE_TERMS: tuple[str, ...] = (
     "Wp",
 )
 
-#: The rotational set.  ``P_lift`` is the convective ``P_U`` carried
-#: unchanged, and sits **outside** the sum the other seven make.
-ROTATIONAL_TERMS: tuple[str, ...] = (
-    "P_U",
-    "P_r",
-    "T_vort",
-    "T_self",
-    "V",
-    "eps",
-    "Wp",
-    "P_lift",
-)
-
-
-def ybudget_terms(rotational: bool) -> tuple[str, ...]:
-    """The stored term names for the selected budget form."""
-    return ROTATIONAL_TERMS if rotational else CONVECTIVE_TERMS
-
 
 class _Sources(NamedTuple):
     r"""The products the budget and the pressure share.
 
-    Built once per sample by :func:`_difference_sources`, whose field
+    Built once per sample by :func:`_convective_sources`, whose field
     transforms are the budget's whole cost, so the pressure rides on
     them rather than repeating them.
 
-    *advective* and *trailing* are the form-specific operands, each
-    already signed so that its density is ``work(b)`` -- the leading
-    terms of :func:`ybudget_terms` and (rotational only) the ones
-    stored after ``Wp``.  Everything else is form-independent.
+    *advective* holds the operands of the four advective terms that
+    lead :data:`CONVECTIVE_TERMS`, each already signed so that its
+    density is ``work(b)``.
     """
 
     delta: Array
     advective: tuple[Array, ...]
-    trailing: tuple[Array, ...]
     n_hat: Array  # the full nonlinear term, as it enters d_t(Du)
     div_n: Array  # its discrete divergence
     prof_dU: Array  # (3, Ny) mean-mode difference profile
 
 
-def _cross(a: Array, b: Array) -> Array:
-    r"""`$\mathbf{a} \times \mathbf{b}$`, fused per component.
-
-    One ``jnp.array`` expression per output component (the
-    :func:`dnsjax.rhs._fused_nonlinear` shape), so no intermediate
-    concatenation or scatter kernel is emitted.  Either operand may be
-    a `$(3, N_y, 1, 1)$` profile broadcast over the Fourier axes; such
-    a product is mode-diagonal and therefore transform-free.
-
-    Deliberately not
-    :func:`~dnsjax.geometries.wall_bounded._base.base_flow_coupling`:
-    that helper returns the *sum* `$\mathbf{u}\times\nabla\times
-    \mathbf{U} + \mathbf{U}\times\boldsymbol{\omega}$` of two cross
-    products, and the budget needs them as separate terms.  Expressing
-    it through this one would split its single fused stack in two on
-    the solver's corrector path.
-    """
-    return jnp.array(
-        [
-            a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0],
-        ]
-    )
-
-
-def _difference_sources(
-    state1: Array,
-    state2: Array,
-    fourier_: Fourier,
-    flow_: object,
-    rotational: bool,
-) -> _Sources:
-    """Evaluate the difference field's nonlinear term, in either form.
-
-    *rotational* is resolved at trace time (it reaches here as a
-    ``static_argnames`` entry of :func:`_twin_ybudget_jit`), so only
-    the selected branch is ever traced.
-    """
-    if rotational:
-        return _rotational_sources(state1, state2, fourier_, flow_)
-    return _convective_sources(state1, state2, fourier_, flow_)
-
-
 def _convective_sources(
     state1: Array, state2: Array, fourier_: Fourier, flow_: object
 ) -> _Sources:
-    r"""The convective nonlinear term (the default form).
+    r"""The difference field's nonlinear term, in the convective form.
 
     Twenty-four ``spec_to_phys`` (the two advectors and the two
     gradient sets) and nine back, against the 69 of the three-bin
@@ -1634,120 +1529,14 @@ def _convective_sources(
         1j * kx * n_hat[0] + apply_y_matrix(d1, n_hat[1]) + 1j * kz * n_hat[2]
     )
     # Advection enters `$\partial_t\Delta\mathbf{u}$` with a minus, so
-    # the operands are handed over negated and ``work`` stays uniform
-    # across the two forms.  Sign flips are exact.
+    # the operands are handed over negated and every density is a plain
+    # ``work``.  Sign flips are exact.
     return _Sources(
         delta,
         (-q_pu, -q_p, -q_tr, -q_ts),
-        (),
         n_hat,
         div_n,
         prof_dU,
-    )
-
-
-def _rotational_sources(
-    state1: Array, state2: Array, fourier_: Fourier, flow_: object
-) -> _Sources:
-    r"""The rotational nonlinear term (``twin.rotational_ybudget``).
-
-    Both states carry the perturbation about the *same* base flow
-    `$\mathbf{U}_b$`, so differencing :mod:`dnsjax.rhs`'s rotational
-    form collapses to three terms in the *total* reference fields,
-
-    .. math::
-        \Delta\mathcal{N} = \mathbf{u}^{(1)}\times\Delta
-        \boldsymbol{\omega} + \Delta\mathbf{u}\times
-        \boldsymbol{\omega}^{(1)} + \Delta\mathbf{u}\times\Delta
-        \boldsymbol{\omega} ,
-
-    and splitting each reference field into its mean profile and its
-    fluctuation gives the five products below.  This is the term the
-    solver itself integrates, so ``n_hat`` equals
-    ``cartesian._get_rhs(state2) - _get_rhs(state1)`` to rounding --
-    a property the convective form cannot have, and the guard
-    ``lab/tests/test_twin_unit.py::test_nonlinear_matches_solver``.
-
-    **Two are mode-diagonal, hence transform-free.**  A `$k = 0$`
-    profile times a fluctuation cannot alias, so evaluating
-    `$\mathbf{U}^{(1)}\times\Delta\boldsymbol{\omega}$` and
-    `$\Delta\mathbf{u}\times\boldsymbol{\Omega}^{(1)}$` spectrally is
-    *equal*, not merely equivalent, to the padded physical-space form.
-    `$\overline{\boldsymbol{\omega}'^{(1)}} = \nabla\times\overline{
-    \mathbf{u}'^{(1)}}$` because the curl is mode-diagonal, so one
-    :func:`~dnsjax.geometries.wall_bounded._base.extract_mean_modes`
-    collective yields all three mean profiles -- the ``cartesian._l_bf``
-    precedent.
-
-    **`$\Delta\mathbf{u}\times\boldsymbol{\Omega}^{(1)}$` is kept in
-    `$\hat{\mathcal N}$` and dropped from the densities.**  Its
-    contraction is `$\mathrm{Re}\{\hat{\mathbf{a}}^*\cdot(\hat{
-    \mathbf{a}}\times\boldsymbol{\Omega})\} = \mathrm{Re}\{
-    \boldsymbol{\Omega}\cdot(\hat{\mathbf{a}}^*\times\hat{\mathbf{a}}
-    )\}$`, and `$\hat{\mathbf{a}}^*\times\hat{\mathbf{a}}$` is purely
-    imaginary, so it is exactly zero **per mode** for a real profile
-    -- the same imaginary-contraction omission the convective form
-    makes for its mean advectors.
-
-    **Cost: 21 field transforms against the convective 33** -- twelve
-    ``spec_to_phys`` (`$\Delta\mathbf{u}$`, `$\Delta\boldsymbol{
-    \omega}$`, `$\boldsymbol{\omega}_f^{(1)}$`, `$\mathbf{u}_f^{(1)}$`)
-    and nine back, one per product.  The statement order below keeps
-    at most **12** padded fields live, the product being formed
-    included (the convective order's is 18 by that count): the
-    two `$\Delta\mathbf{u}$` products are formed and retired first,
-    which lets `$\boldsymbol{\omega}_f^{(1)}$` and
-    `$\Delta\mathbf{u}$` go before `$\mathbf{u}_f^{(1)}$` arrives.
-    That is a count of live fields, not the program's peak, which its
-    one nine-field transform sets (Design notes: "Memory").
-    """
-    kx, kz = fourier_.kx, fourier_.kz
-    d1 = flow_.D1
-    m_mean, _, _ = component_masks(fourier_)
-
-    delta = state2 - state1
-    omega_d = _curl_fn(delta, fourier_, flow_)
-    omega_r = _curl_fn(state1, fourier_, flow_)
-
-    # One collective for the three mean modes (docstring).
-    mean_delta, mean_ref, mean_om = extract_mean_modes(delta, state1, omega_r)
-    prof_dU = mean_delta.real
-    prof_rU = mean_ref.real + flow_.base_flow[:, :, 0, 0]
-    prof_rom = mean_om.real + flow_.curl_base_flow[:, :, 0, 0]
-    ref_f = state1 * ~m_mean
-    omg_f = omega_r * ~m_mean
-
-    # Mode-diagonal, transform-free (docstring).
-    q_pu = _cross(prof_rU[:, :, None, None], omega_d)
-    q_om = _cross(delta, prof_rom[:, :, None, None])
-    dy_rU = jnp.einsum("ij,cj->ci", d1.dense, prof_rU)
-    q_lift = delta[1] * dy_rU[:, :, None, None]
-
-    def back(product: Array) -> Array:
-        r"""One padded physical product back to spectral."""
-        return chunked_transform(phys_to_spec, product)
-
-    phys = chunked_transform(
-        spec_to_phys, jnp.concatenate([delta, omega_d, omg_f], axis=0)
-    )
-    q_tv = back(_cross(phys[0:3], phys[6:9]))
-    q_ts = back(_cross(phys[0:3], phys[3:6]))
-    # `$\mathbf{u}_f^{(1)}$` last: by here `$\boldsymbol{\omega}_f^{(1)}$`
-    # and `$\Delta\mathbf{u}$` are dead, so the peak stays at 12.
-    q_pr = back(_cross(chunked_transform(spec_to_phys, ref_f), phys[3:6]))
-
-    n_hat = q_pu + q_pr + q_om + q_tv + q_ts
-    u_grid = derived_params.u_grid
-    if u_grid:
-        n_hat = n_hat + (1j * u_grid) * kx * delta
-    div_n = (
-        1j * kx * n_hat[0] + apply_y_matrix(d1, n_hat[1]) + 1j * kz * n_hat[2]
-    )
-    # The rotational term enters `$\partial_t\Delta\mathbf{u}$` with a
-    # plus; ``P_lift`` is the classical `$-\langle\ldots\rangle$` and
-    # is negated here for the same uniformity.
-    return _Sources(
-        delta, (q_pu, q_pr, q_tv, q_ts), (-q_lift,), n_hat, div_n, prof_dU
     )
 
 
@@ -1757,12 +1546,11 @@ def _ybudget_densities(
     fourier_: Fourier,
     flow_: object,
     pressure: DifferencePressure,
-    rotational: bool,
 ) -> Array:
     r"""The per-mode budget densities, stacked.
 
     Returns a real ``(n_terms, N_y, N_{k_z}, N_{k_x})`` array in
-    :func:`ybudget_terms` order, component-summed, each already
+    :data:`CONVECTIVE_TERMS` order, component-summed, each already
     carrying ``k_metric`` and divided by ``volume_fac`` -- so summing
     over `$(k_z, k_x)$` and integrating with ``y_weights`` gives the
     rate the corresponding scalar diagnostic reports.
@@ -1771,15 +1559,15 @@ def _ybudget_densities(
     vf = derived_params.volume_fac
     nu = 1.0 / params.phys.re
     d1, d2 = flow_.D1, flow_.D2
-    src = _difference_sources(state1, state2, fourier_, flow_, rotational)
+    src = _convective_sources(state1, state2, fourier_, flow_)
     delta = src.delta
 
     def work(b: Array) -> Array:
         r"""`$+\sigma_{k_x}\sum_i\mathrm{Re}\{\Delta\hat u_i^* b_i\}/V$`.
 
         The rate at which a term *b* of `$\partial_t\Delta\hat{
-        \mathbf{u}}$` feeds the modal energy.  Both source builders
-        hand over operands already signed for it, so this is the one
+        \mathbf{u}}$` feeds the modal energy.  The source builder
+        hands over operands already signed for it, so this is the one
         contraction the whole budget uses.
         """
         return jnp.sum((jnp.conj(delta) * b).real, axis=0) * (k_metric / vf)
@@ -1813,7 +1601,6 @@ def _ybudget_densities(
             visc,
             eps,
             wp,
-            *(work(b) for b in src.trailing),
         ]
     )
 
@@ -1847,7 +1634,7 @@ def _driving_density(prof_dU: Array, flow_: object) -> Array:
     members' driving is exactly the driving evaluated on
     `$\Delta\mathbf{U}$` -- hence
     :func:`~dnsjax.geometries.wall_bounded.cartesian.mean_driving_from_profile`
-    on ``prof_dU``, which :func:`_difference_sources` has already
+    on ``prof_dU``, which :func:`_convective_sources` has already
     extracted.  Calling ``mean_driving`` on each state instead costs two
     further ``extract_mean_mode`` collectives per sample, on top of the
     one already spent on the same two mean modes (separate
@@ -1869,7 +1656,7 @@ def _driving_density(prof_dU: Array, flow_: object) -> Array:
     return (dens / derived_params.volume_fac)[:, None, None]
 
 
-@partial(jit, static_argnames=("rotational", "x0", "marginals", "cube"))
+@partial(jit, static_argnames=("x0", "marginals", "cube"))
 def _twin_ybudget_jit(
     state1: Array,
     state2: Array,
@@ -1877,7 +1664,6 @@ def _twin_ybudget_jit(
     flow_: object,
     pressure: DifferencePressure,
     *,
-    rotational: bool,
     x0: bool,
     marginals: bool = True,
     cube: CubeSelection | None = None,
@@ -1885,38 +1671,29 @@ def _twin_ybudget_jit(
     r"""Wall-normal-resolved spectral budget (module docstring).
 
     Returns ``<term>_<suffix>`` for each name in
-    :func:`ybudget_terms` and each in :func:`marginal_suffixes`, the
+    :data:`CONVECTIVE_TERMS` and each in :func:`marginal_suffixes`, the
     marginals of :func:`_marginals_replicated`.  Every array is a
     `$y$`-density: integrate with ``flow.y_weights`` for the
     per-`$k$` rate, and sum over `$k$` for the corresponding
     volume-averaged rate.
 
-    *rotational* and *x0* are **static**.  *rotational* selects the
-    budget form, so only one of the two source builders is ever
-    traced, and the term list it names shapes the stream's records;
-    *x0* (``twin.x0_planes``) selects the suffix list, and with it off
-    the `$k_x = 0$` plane is never formed.
+    *x0* (``twin.x0_planes``) is **static**: it selects the suffix
+    list, and with it off the `$k_x = 0$` plane is never formed.
 
     *marginals* and *cube* select the outputs, both static: the 2-D
     marginals above, and under *cube* the 3-D budget cube ``cube``,
     `$(n_{terms}, n_y, n_{k_z}, n_{k_x})$` on that selection
     (:func:`_cube_replicated`).  A sample on which both streams are due
-    builds the densities -- the whole cost -- once.  The cube is
-    convective-only: ``[twin]`` validation refuses
-    ``twin.it_budget3d`` with ``twin.rotational_ybudget``.
+    builds the densities -- the whole cost -- once.
     """
-    stacked = _ybudget_densities(
-        state1, state2, fourier_, flow_, pressure, rotational
-    )
+    stacked = _ybudget_densities(state1, state2, fourier_, flow_, pressure)
     out: dict[str, Array] = {}
     if marginals:
         reduced = _marginals_replicated(stacked, x0=x0)
-        for i, name in enumerate(ybudget_terms(rotational)):
+        for i, name in enumerate(CONVECTIVE_TERMS):
             for suf, value in reduced.items():
                 out[f"{name}_{suf}"] = value[i]
     if cube is not None:
-        if rotational:
-            raise ValueError("the 3-D budget cube is convective-only")
         out["cube"] = _cube_replicated(stacked, cube)
     return out
 
@@ -1926,7 +1703,6 @@ def twin_ybudget(
     state2: Array,
     pressure: DifferencePressure,
     *,
-    rotational: bool = False,
     x0: bool = False,
     marginals: bool = True,
     cube: CubeSelection | None = None,
@@ -1938,7 +1714,6 @@ def twin_ybudget(
         fourier,
         flow,
         pressure,
-        rotational=rotational,
         x0=x0,
         marginals=marginals,
         cube=cube,
@@ -1979,19 +1754,17 @@ def difference_pressure(
     return _difference_pressure_jit(state1, state2, fourier, flow, pressure)
 
 
-@partial(jit, static_argnames=("rotational",))
+@jit
 def _twin_pressure_check_jit(
     state1: Array,
     state2: Array,
     fourier_: Fourier,
     flow_: object,
     pressure: DifferencePressure,
-    *,
-    rotational: bool,
 ) -> dict[str, Array]:
     r"""Residuals of the difference-pressure solve.
 
-    Built from the *same* :func:`_difference_sources` the budget uses,
+    Built from the *same* :func:`_convective_sources` the budget uses,
     so nothing here can drift from what ``Wp`` is computed from.
     Returns:
 
@@ -2010,13 +1783,12 @@ def _twin_pressure_check_jit(
     - ``n_hat``, ``div_n``, ``dy_dtv``: the nonlinear term, the
       Poisson source and `$\partial_y\,\partial_t\Delta\hat v$` --
       what the residuals above are measured *against*, returned so a
-      caller can normalize by them, and so ``n_hat`` can be pinned
-      against the solver's own RHS.  All **full-size**
+      caller can normalize by them.  All **full-size**
       `$(3, N_y, N_{k_z}, N_{k_x})$` / `$(N_y, N_{k_z}, N_{k_x})$`
       complex arrays -- this entry point is for tests, not for a
       cadenced stream.
     """
-    src = _difference_sources(state1, state2, fourier_, flow_, rotational)
+    src = _convective_sources(state1, state2, fourier_, flow_)
     delta = src.delta
     p_hat = pressure.solve(delta, src.div_n, src.n_hat[1], flow_, fourier_)
     lap = apply_y_matrix(flow_.D2, p_hat) - fourier_.k2 * p_hat
@@ -2045,13 +1817,7 @@ def _twin_pressure_check_jit(
 
 
 def twin_pressure_check(
-    state1: Array,
-    state2: Array,
-    pressure: DifferencePressure,
-    *,
-    rotational: bool = False,
+    state1: Array, state2: Array, pressure: DifferencePressure
 ) -> dict[str, Array]:
     """Wrapper around ``_twin_pressure_check_jit`` binding the singletons."""
-    return _twin_pressure_check_jit(
-        state1, state2, fourier, flow, pressure, rotational=rotational
-    )
+    return _twin_pressure_check_jit(state1, state2, fourier, flow, pressure)

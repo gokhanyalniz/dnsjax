@@ -94,7 +94,7 @@ What each case pins:
     hold, a spacetime map's carries it in the same place (the stored
     ``Wp``), so those panels add up to the ``sum``, which stays the
     stored one and is titled `$\partial_t E_\Delta$`; a contribution's
-    minus sign leads its title; and a rotational stream is refused.
+    minus sign leads its title; and a stream of other terms is refused.
 14. **The budget grid.** Three columns whatever ``--ncols`` says, at
     the panel size ``--width`` fits to ``--ncols`` columns, so a
     budget figure is wider than ``--width`` rather than
@@ -250,8 +250,8 @@ RE, RE_TAU = 4200.0, 178.6
 U_TAU = RE_TAU / RE
 NY, NKZ, NKX = 33, 6, 5
 LX, LZ, VOLUME_FAC = 4.0, 2.0, 2.0
-#: The default (convective) stream's stored terms, which the balance
-#: is built from (:func:`~dnsjax_lab.analysis.twin.yspectra.balance_term`).
+#: The stream's stored terms, which the balance is built from
+#: (:func:`~dnsjax_lab.analysis.twin.yspectra.balance_term`).
 TERMS = ("P_U", "P_r", "T_ref", "T_self", "V", "eps", "Wp")
 
 
@@ -1789,14 +1789,15 @@ def test_budget_is_the_balance() -> None:
     both = tsm.make_spacetime(series, "press_input", options=options).title
     assert both.startswith(r"$(\mathcal{I}_\Delta - \mathcal{T}")
 
-    rotational = ["P_U", "P_r", "T_vort", "T_self", "V", "eps", "Wp"]
-    meta = _meta("twin_ybudget", terms=[*rotational, "P_lift"])
+    # A stored term set without ``T_ref`` has no balance reading.
+    other = ["P_U", "P_r", "T_vort", "T_self", "V", "eps", "Wp", "P_lift"]
+    meta = _meta("twin_ybudget", terms=other)
     series = _series(
         "twin_ybudget",
         [_member(meta, _records(meta, "twin_ybudget", 2, seed=71))],
     )
-    _raises(lambda: series.terms, "rotational")
-    _raises(lambda: series.field("prod_x"), "rotational")
+    _raises(lambda: series.terms, "without ['T_ref']")
+    _raises(lambda: series.field("prod_x"), "without ['T_ref']")
 
 
 def test_budget_grid() -> None:

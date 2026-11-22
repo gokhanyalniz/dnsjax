@@ -32,10 +32,9 @@ shows at ``np0 > 1`` *and* ``np1 > 1``):
    production paths: stray knobs without ``e0``, ``step.adaptive``
    rejection (both via ``validate_parameters``), and the
    unsupported-system rejection (via ``validate_extensions``); a
-   reference cadence with ``spectra_ref`` off and a 3-D budget in the
-   rotational form are refused too, while a cadence of ``0`` on a layer
-   is "off": unset for the streams, kept for a reference cadence,
-   recorded unset in ``twin.json`` either way.
+   reference cadence with ``spectra_ref`` off is refused too, while a
+   cadence of ``0`` on a layer is "off": unset for the streams, kept for
+   a reference cadence, recorded unset in ``twin.json`` either way.
 7. The reference spectra split: asking the ``(k_z, k_x)`` and
    ``(y, k)`` samplers for one half returns exactly the values the
    combined call returns for it.
@@ -68,18 +67,15 @@ shows at ``np0 > 1`` *and* ``np1 > 1``):
     to ``E_d`` and give back the three-bin energies, per component too,
     with and without the plane (rtol 1e-13); and
     ``marginal_bin_counts`` refuses an odd ``res.nz``.
-12. The wall-normal-resolved budget of a solenoidal, no-slip pair, in
-    both forms: its `$\sum_k\int$` and `$k$`-set bins reproduce
-    ``twin_budget``'s production (``P_U + P_r`` convectively,
-    ``P_lift`` against the ``P_*(*,rU)`` columns rotationally) and
-    ``eps_*`` (rtol 1e-12, bins 1e-11); the rotational transfer terms
-    sum to zero over `$k$` at every `$y$` (``TRANSFER_TOL``) on two
-    different pairs, one neither solenoidal nor no-slip, the convective
-    ones to a flux above 1e-3 of their magnitude; the rotational
-    ``n_hat`` is the solver's own RHS difference (1e-12); and the
-    difference pressure meets its interior Poisson equation and, off
-    the mean mode, its imposed wall closure (1e-11 of their scales),
-    while the analytic Neumann condition stays unmet (above 1e-8).
+12. The wall-normal-resolved budget of a solenoidal, no-slip pair: its
+    `$\sum_k\int$` and `$k$`-set bins reproduce ``twin_budget``'s
+    production ``P_U + P_r`` and ``eps_*`` (rtol 1e-12, bins 1e-11);
+    its transfer terms sum over `$k$` to a flux above 1e-3 of their
+    magnitude, on that pair and on one neither solenoidal nor no-slip;
+    and the difference pressure meets its interior Poisson equation
+    and, off the mean mode, its imposed wall closure (1e-11 of their
+    scales), while the analytic Neumann condition stays unmet (above
+    1e-8).
 13. The seed's peak law (``dnsjax_lab.twin.driver``): the default
     smoothness peaks at `$\lambda^{*+} = 49.9$` at `$Re_\tau = 178.6$`,
     the inverse gives 0.0079 at `$Re_\tau = 500$` (the values its
@@ -563,9 +559,9 @@ def test_validate_hook() -> None:
     # The stream-shaping flags are on the same list: left on without
     # ``e0`` they configure nothing, and must say so rather than be
     # silently ignored.
-    twin_params.rotational_ybudget = True
-    _expect_value_error("rotational_ybudget", validate_parameters)
-    twin_params.rotational_ybudget = False
+    twin_params.x0_planes = True
+    _expect_value_error("x0_planes", validate_parameters)
+    twin_params.x0_planes = False
     # So is the supplied Re_tau, though it moves only a printed line.
     twin_params.re_tau = 180.0
     _expect_value_error("re_tau", validate_parameters)
@@ -585,12 +581,6 @@ def test_validate_hook() -> None:
     _expect_value_error("spectra_ref off", validate_parameters)
     twin_params.it_yspectra_ref = None
     twin_params.spectra_ref = True
-    # The 3-D budget is the convective form's alone.
-    twin_params.it_budget3d = 3
-    twin_params.rotational_ybudget = True
-    _expect_value_error("convective budget terms", validate_parameters)
-    twin_params.rotational_ybudget = False
-    twin_params.it_budget3d = None
     # A direct assignment bypasses the field's ``gt=0``.
     twin_params.re_tau = 0.0
     _expect_value_error("twin.re_tau must be > 0", validate_parameters)
@@ -729,7 +719,7 @@ def test_xz00_is_the_plane_column_exactly() -> None:
     pressure = DifferencePressure(td.flow, fourier)
     yb_full = td.twin_ybudget(state1, state2, pressure, x0=True)
     yb_lean = td.twin_ybudget(state1, state2, pressure)
-    terms = td.ybudget_terms(False)
+    terms = td.CONVECTIVE_TERMS
     for name in terms:
         assert_array_equal(
             np.asarray(yb_full[f"{name}_xz00"]),
@@ -858,19 +848,13 @@ def _solenoidal_pair(amp: float = 0.01):
     return s1, s1 + generate_random_state(amp, 0.4, 0.4, 0.14, 23, False)
 
 
-#: Relative floor for a sum that is exactly zero by pointwise
-#: algebra: float cancellation over the mode set only.
-TRANSFER_TOL = 1e-11
-
-
 def test_ybudget_sums() -> None:
     r"""`$\sum_k \int$` of the budget densities against ``twin_budget``.
 
-    The identities of item 12 of the module docstring, in both forms.
-    Which are algebraic, and why the transport terms are checked on
-    the wall-normal ladder of ``lab/tests/test_twin_budget.py``
-    instead: :mod:`dnsjax_lab.twin.diagnostics`, "Spectral budget" and
-    "Two budget forms".
+    The identities of item 12 of the module docstring.  Which are
+    algebraic, and why the transport terms are checked on the
+    wall-normal ladder of ``lab/tests/test_twin_budget.py`` instead:
+    :mod:`dnsjax_lab.twin.diagnostics`, "Spectral budget".
     """
     from dnsjax_lab.twin.pressure import DifferencePressure
 
@@ -878,92 +862,60 @@ def test_ybudget_sums() -> None:
     pressure = DifferencePressure(td.flow, fourier)
     bud = {k: float(v) for k, v in td.twin_budget(s1, s2).items()}
     w = np.asarray(td.flow.y_weights)
-    rows = [f"P_{b}({b},rU)" for b in ("dU", "du1", "du2")]
+    yb = {
+        k: np.asarray(v)
+        for k, v in td.twin_ybudget(s1, s2, pressure, x0=True).items()
+    }
 
-    for rot in (False, True):
-        yb = {
-            k: np.asarray(v)
-            for k, v in td.twin_ybudget(
-                s1, s2, pressure, rotational=rot, x0=True
-            ).items()
-        }
+    def total(name: str, marg: str) -> float:
+        return float(np.einsum("j,jk->", w, yb[f"{name}_{marg}"]))
 
-        def total(name: str, marg: str, yb=yb) -> float:
-            return float(np.einsum("j,jk->", w, yb[f"{name}_{marg}"]))
+    def bins(name: str) -> np.ndarray:
+        x0 = np.einsum("j,jk->k", w, yb[f"{name}_x0"])
+        x = np.einsum("j,jk->k", w, yb[f"{name}_x"])
+        return np.array([x0[0], x0[1:].sum(), (x - x0).sum()])
 
-        def bins(name: str, yb=yb) -> np.ndarray:
-            x0 = np.einsum("j,jk->k", w, yb[f"{name}_x0"])
-            x = np.einsum("j,jk->k", w, yb[f"{name}_x"])
-            return np.array([x0[0], x0[1:].sum(), (x - x0).sum()])
-
-        # Form-independent: V is the same array.
-        for marg in ("x", "z"):
-            assert_allclose(
-                -total("V", marg),
-                bud["eps_tot"],
-                rtol=1e-12,
-                err_msg=f"viscous term over the {marg} marginal (rot={rot})",
-            )
+    for marg in ("x", "z"):
         assert_allclose(
-            -bins("V"),
-            [bud[f"eps_{b}"] for b in ("dU", "du1", "du2")],
-            rtol=1e-11,
-            atol=1e-30,
+            -total("V", marg),
+            bud["eps_tot"],
+            rtol=1e-12,
+            err_msg=f"viscous term over the {marg} marginal",
         )
-
-        # Production: the whole of it convectively, the mean-gradient
-        # part of it (as P_lift) rotationally.
-        if rot:
-            for marg in ("x", "z"):
-                assert_allclose(
-                    total("P_lift", marg),
-                    sum(bud[r] for r in rows),
-                    rtol=1e-12,
-                    err_msg=f"P_lift over the {marg} marginal",
-                )
-            assert_allclose(
-                bins("P_lift"), [bud[r] for r in rows], rtol=1e-11, atol=1e-30
-            )
-        else:
-            for marg in ("x", "z"):
-                assert_allclose(
-                    total("P_U", marg) + total("P_r", marg),
-                    bud["P_tot"],
-                    rtol=1e-12,
-                    err_msg=f"P over the {marg} marginal",
-                )
-            assert_allclose(
-                bins("P_U") + bins("P_r"),
-                [
-                    sum(v for k, v in bud.items() if k.startswith(f"P_{b}("))
-                    for b in ("dU", "du1", "du2")
-                ],
-                rtol=1e-11,
-                atol=1e-30,
-            )
-    print("budget k-sums and k-set bins vs twin_budget, both forms: OK")
+    assert_allclose(
+        -bins("V"),
+        [bud[f"eps_{b}"] for b in ("dU", "du1", "du2")],
+        rtol=1e-11,
+        atol=1e-30,
+    )
+    for marg in ("x", "z"):
+        assert_allclose(
+            total("P_U", marg) + total("P_r", marg),
+            bud["P_tot"],
+            rtol=1e-12,
+            err_msg=f"P over the {marg} marginal",
+        )
+    assert_allclose(
+        bins("P_U") + bins("P_r"),
+        [
+            sum(v for k, v in bud.items() if k.startswith(f"P_{b}("))
+            for b in ("dU", "du1", "du2")
+        ],
+        rtol=1e-11,
+        atol=1e-30,
+    )
+    print("budget k-sums and k-set bins vs twin_budget: OK")
 
 
-def test_ybudget_transfer_split() -> None:
-    r"""What each form's transfer terms do to `$\sum_k T(y)$`.
+def test_ybudget_transfer_flux() -> None:
+    r"""The transfer terms' `$\sum_k T(y)$` is a flux, not zero.
 
-    The two forms differ here **physically**, not by an error
-    (:mod:`dnsjax_lab.twin.diagnostics`, "Spectral budget" and "Two
-    budget forms", where the turbulent transport goes in each), and
-    the test pins both sides of that so neither can drift:
-
-    - **rotational**: `$\sum_k T(y) = 0$` at every `$y$`, exactly: the
-      `$xz$`-mean of a pointwise-zero field (Parseval, exact because
-      the 3/2 rule represents the quadratic product).  It needs no
-      structural property of the states -- not
-      `$\nabla\cdot\Delta\mathbf{u} = 0$`, not no-slip, not
-      `$\Delta\boldsymbol{\omega} = \nabla\times\Delta\mathbf{u}$` --
-      so the discriminating axis is the state, not `$N_y$`, and two
-      widely different pairs are used.
-    - **convective**: `$\sum_k T(y)$` is the turbulent transport of
-      difference energy, a genuine wall-normal flux, zero only after
-      integrating in `$y$`.  Asserted **nonzero** here: a convective
-      build that produced zero would have lost that transport.
+    `$\sum_k T(y)$` is the turbulent transport of difference energy, a
+    genuine wall-normal flux, zero only after integrating in `$y$`
+    (:mod:`dnsjax_lab.twin.diagnostics`, "Spectral budget").  Asserted
+    **nonzero** on two widely different pairs, one neither solenoidal
+    nor no-slip: a build that produced zero would have lost that
+    transport.
     """
     from dnsjax_lab.twin.pressure import DifferencePressure
 
@@ -985,70 +937,18 @@ def test_ybudget_transfer_split() -> None:
             / max(np.abs(marg).sum(axis=-1).max(), 1e-300)
         )
 
-    worst = 0.0
     for label, (s1, s2) in pairs.items():
-        rot = {
-            k: np.asarray(v)
-            for k, v in td.twin_ybudget(
-                s1, s2, pressure, rotational=True
-            ).items()
-        }
-        for name in ("T_vort", "T_self"):
-            rel = net(rot, name)
-            worst = max(worst, rel)
-            assert rel < TRANSFER_TOL, (
-                f"{label}: max_y |sum_k {name}(y)| is {rel:.2e} of its "
-                f"own magnitude -- not a redistribution"
-            )
         con = {
             k: np.asarray(v)
-            for k, v in td.twin_ybudget(
-                s1, s2, pressure, rotational=False
-            ).items()
+            for k, v in td.twin_ybudget(s1, s2, pressure).items()
         }
         flux = max(net(con, "T_ref"), net(con, "T_self"))
         assert flux > 1e-3, (
-            f"{label}: the convective transfer terms sum to "
-            f"{flux:.2e} of their magnitude over k -- the turbulent "
-            f"transport of difference energy has gone missing"
+            f"{label}: the transfer terms sum to {flux:.2e} of their "
+            f"magnitude over k -- the turbulent transport of difference "
+            f"energy has gone missing"
         )
-    print(
-        f"transfer split: rotational redistributes exactly ({worst:.1e}), "
-        "convective carries the transport flux: OK"
-    )
-
-
-def test_nonlinear_matches_solver() -> None:
-    r"""The rotational ``n_hat`` **is** the solver's own term.
-
-    Under ``twin.rotational_ybudget`` the diagnostic's Poisson source
-    is the difference of what ``cartesian._get_rhs`` forms on each
-    state (:func:`diagnostics._rotational_sources`, which says why the
-    two agree exactly), so it is pinned against the solver rather than
-    argued: the sign and all five terms of the mean/fluctuation split
-    at once.  Not the moving-frame term: plane-Couette's ``u_grid`` is
-    0, so neither side adds one here.  The partner is deliberately
-    large, so the difference of the two RHS evaluations is not
-    cancellation-dominated.
-    """
-    from dnsjax_lab.twin.pressure import DifferencePressure
-
-    from dnsjax.geometries.wall_bounded.cartesian import _get_rhs
-
-    s1, s2 = _solenoidal_pair(amp=0.5)
-    pressure = DifferencePressure(td.flow, fourier)
-    got = np.asarray(
-        td.twin_pressure_check(s1, s2, pressure, rotational=True)["n_hat"]
-    )
-    r1 = np.asarray(_get_rhs(s1, fourier, td.flow))
-    r2 = np.asarray(_get_rhs(s2, fourier, td.flow))
-    scale = max(np.abs(r1).max(), np.abs(r2).max())
-    err = np.abs(got - (r2 - r1)).max() / scale
-    assert err < 1e-12, (
-        f"n_hat departs from the solver's own RHS difference by "
-        f"{err:.2e} relative"
-    )
-    print(f"rotational n_hat == solver RHS difference ({err:.1e}): OK")
+    print("transfer terms carry the transport flux: OK")
 
 
 def test_pressure_solve() -> None:
@@ -1300,8 +1200,7 @@ if __name__ == "__main__":
     test_yspectra_fold_is_two_sided()
     test_yspectra_partition()
     test_ybudget_sums()
-    test_ybudget_transfer_split()
-    test_nonlinear_matches_solver()
+    test_ybudget_transfer_flux()
     test_pressure_solve()
     test_validate_hook()
     test_reference_split()

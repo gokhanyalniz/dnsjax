@@ -34,18 +34,9 @@ The source
     - (\Delta\mathbf{u}\cdot\nabla)\mathbf{u}^{(1)}
     - (\Delta\mathbf{u}\cdot\nabla)\Delta\mathbf{u} ,
 
-in the **convective** form by default
+in the **convective** form
 (:func:`dnsjax_lab.twin.diagnostics._convective_sources`), which makes
 `$\Delta\hat p$` the difference of the two members' static pressures.
-Under ``twin.rotational_ybudget`` it is instead the rotational term the
-solver itself integrates
-(:func:`dnsjax_lab.twin.diagnostics._rotational_sources`), and
-`$\Delta\hat p$` comes back as the difference of the two members'
-**Bernoulli** pressures,
-`$\Delta p + \mathbf{u}^{(1)}\!\cdot\Delta\mathbf{u} +
-|\Delta\mathbf{u}|^2/2$`.  The two differ by a gradient, so the total
-work is unchanged; the `$y$`-density is not
-(:mod:`dnsjax_lab.twin.diagnostics`, "Two budget forms").
 
 The mean mode
 -------------
@@ -65,7 +56,7 @@ pressure under either reduced-snapshot cadence): one extra factored
 operator the size of ``flow.Lk_op`` plus the two homogeneous columns
 (~12 % on top at ``fd_order = 8``) and ``M_inv``.  Per sample: one
 banded solve and a handful of `$D_1$` matvecs, against the 33 field
-transforms the budget itself costs (21 in the rotational form).
+transforms the budget itself costs.
 """
 
 from __future__ import annotations
@@ -109,9 +100,10 @@ class DifferencePressure(PoissonPressure):
             \mathrm{Re}\{\Delta\hat{u}_\alpha^*\,
             (\partial_\alpha \Delta p)^{\widehat{\ }}\} ,
 
-        stored as :func:`~dnsjax_lab.twin.diagnostics.ybudget_terms`'
-        ``Wp`` -- **not** the mean-mode driving, although at
-        `$(0,0)$` the two coincide (``diagnostics._driving_density``).
+        stored as the ``Wp`` of
+        :data:`~dnsjax_lab.twin.diagnostics.CONVECTIVE_TERMS` -- **not**
+        the mean-mode driving, although at `$(0,0)$` the two coincide
+        (``diagnostics._driving_density``).
 
         Evaluated **componentwise and summed**, not through the
         equivalent flux form `$-\sigma\,\partial_y
@@ -119,10 +111,7 @@ class DifferencePressure(PoissonPressure):
         only up to the discrete product-rule error, and this is the
         one that appears in `$\partial_t e$`.  The flux form is the
         *interpretation*, what makes `$\int W\,dy = 0$` at every
-        `$k$`, and comparing the two is a check, not a shortcut.  It
-        follows from continuity alone, so it holds for the Bernoulli
-        `$\Delta\hat p$` exactly as for the static one, of a larger
-        field and hence with a larger absolute residual (the
+        `$k$`, and comparing the two is a check, not a shortcut (the
         ``pi_flux`` column of ``lab/tests/test_twin_budget.py``).
 
         Returned as a `$y$`-density divided by ``volume_fac``, like
@@ -151,19 +140,14 @@ class DifferencePressure(PoissonPressure):
         ``res.ny``.  Shape ``(2, Nkz, Nkx)`` complex, walls
         ``[bottom, top]``.
 
-        `$\hat{\mathcal N}_y$` is carried unconditionally because it
-        is form-dependent.  The `$y$`-momentum equation at a wall,
-        where `$\partial_t\Delta\hat v = \Delta\hat v = 0$`, gives
+        The `$y$`-momentum equation at a wall, where
+        `$\partial_t\Delta\hat v = \Delta\hat v = 0$`, gives
         `$(\partial_y\Delta\hat p)|_w = \hat{\mathcal N}_y|_w +
-        Re^{-1}(D_2\Delta\hat v)|_w$`.  Convectively every term of
+        Re^{-1}(D_2\Delta\hat v)|_w$`.  Every term of the convective
         `$\mathcal{N}$` carries a velocity factor that no-slip kills,
-        so `$\hat{\mathcal N}_y|_w$` is machine-zero and subtracting
-        it is a no-op.  Rotationally it is `$(\mathbf{U}_w\cdot
-        \partial_y\Delta\mathbf{u}_\parallel)|_w$`, non-zero wherever
-        the wall moves (plane-Couette), and is exactly
-        `$\partial_y(\mathbf{u}^{(1)}\!\cdot\Delta\mathbf{u})|_w$`,
-        the Bernoulli part of `$\Delta\hat p$`, so subtracting it
-        leaves the same quantity in both forms.
+        so `$\hat{\mathcal N}_y|_w$` is machine-zero; it is subtracted
+        all the same, so the residual is the condition's for any
+        source.
         """
         d1 = flow_.D1_bnd
         d2v = apply_y_matrix(flow_.D2, delta[1]) / params.phys.re
