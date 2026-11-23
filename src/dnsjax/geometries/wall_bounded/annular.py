@@ -81,13 +81,15 @@ The geometry supports two driving modes via the same infrastructure:
 - **Shear-driven** (Taylor-Couette, or any other parameterization of
   the circular-Couette flow): the rotating walls set an azimuthal base
   flow `$U_\theta(r) = A_0 r + B_0/r$` and the perturbation
-  `$\mathbf{u}'$` is integrated.  The base coupling enters only through
-  the rotational-form nonlinear term (see ``rhs.py``) via ``base_flow``
-  and ``curl_base_flow`` -- no hand-coded coupling terms.
+  `$\mathbf{u}'$` is integrated.  The base coupling is the convective
+  one, read off ``base_flow`` and ``curl_base_flow`` and added
+  spectrally (:func:`_base_coupling`), beside the rotational
+  self-advection (see ``rhs.py``).
 - **Force-driven** (a flow a plugin builds): both walls are stationary
   and the **total** velocity is integrated
-  (``base_flow = curl_base_flow = 0``, so the rotational term computes
-  the full `$(\nabla\times\mathbf{u}) \times\mathbf{u}$`).  An
+  (``base_flow = curl_base_flow = 0``, and no base coupling is formed, so
+  the rotational term is the full
+  `$(\nabla\times\mathbf{u}) \times\mathbf{u}$`).  An
   azimuthally-/axially-uniform, radius-dependent azimuthal body force
   `$-\Pi_\theta$` is supplied through ``AnnularFlow.force_theta`` (a
   radial profile holding that force, zero by default) and added at the
@@ -223,6 +225,7 @@ from ._base import (
     apply_y_matrix,
     base_flow_coupling,
     build_wall_bounded_stepper,
+    convective_base_coupling,
     extract_mean_mode,
     extract_mean_modes,
     from_pm_basis,
@@ -230,12 +233,14 @@ from ._base import (
     get_inprod,  # noqa: F401 — re-exported
     get_norm,  # noqa: F401 — re-exported
     get_norm2,
+    has_base_profile,
     integrate_scalar,
     pad_base_flow,  # noqa: F401 — re-exported
     phys_to_spec,  # noqa: F401 — re-exported
     quadrature_weights,
     spec_to_phys,  # noqa: F401 — re-exported
     to_pm_basis,
+    zero_coupling,
 )
 
 #: Role aliases for the basis boundary (see ``cylindrical.py``).
@@ -681,6 +686,10 @@ class AnnularFlow:
     Subclasses must set ``base_flow`` and ``curl_base_flow`` *after*
     calling ``super().__post_init__()``, which builds the radial grid on
     `$[r_1, r_2]$`, the FD matrices, and all per-mode IMM operators.
+    The pair is a parallel profile, ``(3, N, 1, 1)`` with component 1
+    (radial) zero in both, which the convective base-flow coupling
+    assumes (:func:`._base.convective_base_coupling`); a total-field
+    flow sets both to zero.
 
     The velocity state is carried through the solver in decoupled form
     `$(u_z, u_+, u_-)$` with `$u_\pm = u_r \pm i\,u_\theta$`, and in
@@ -745,8 +754,6 @@ class AnnularFlow:
     force_theta: Array = field(init=False)
     base_flow: Array = field(init=False)
     curl_base_flow: Array = field(init=False)
-    base_flow_padded: Array = field(init=False)
-    curl_base_flow_padded: Array = field(init=False)
     base_flow_adv_padded: Array = field(init=False)
     D1: YMatrix = field(init=False)
     D2: YMatrix = field(init=False)
@@ -1265,45 +1272,75 @@ def _curl_fn(
     return jnp.array([omega_z, omega_r, omega_theta])
 
 
+def _base_coupling(
+    physical: Array, fourier_: Fourier, flow_: AnnularFlow
+) -> Array | None:
+    r"""The convective base-flow coupling on the physical triad.
+
+    As the pipe's :func:`._cylindrical_stepping._base_coupling`:
+    `$L(\mathbf{U}; \mathbf{u}')$` of
+    :func:`._base.convective_base_coupling` on `$(u_z, u_r, u_\theta)$`,
+    wavenumbers `$k_z$` and `$m/r$`, the metric term
+    `$2(U_\theta/r)u_\theta$` included; ``None`` for a total-field flow.
+    """
+    if not has_base_profile():
+        return None
+    inv_r = flow_.inv_r[:, None, None]
+    return convective_base_coupling(
+        physical,
+        flow_.base_flow,
+        flow_.curl_base_flow,
+        fourier_.kz,
+        fourier_.m * inv_r,
+        inv_r,
+    )
+
+
 def _l_bf(
     state: Array,
     fourier_: Fourier,
     flow_: AnnularFlow,
 ) -> Array:
-    r"""Linear base-flow coupling (FFT-free), in `$(u_z, u_+, u_-)$`.
+    r"""Linear coupling (FFT-free), in `$(u_z, u_+, u_-)$`.
 
     As the pipe's :func:`._cylindrical_stepping._l_bf`, with this
-    geometry's :func:`_curl_fn`.  For shear-driven Taylor-Couette
-    (rotating walls) the azimuthal base flow makes
-    `$U_\theta\,\partial_r u'$` stiff on the wall-clustered grid, which
-    is why the CN/AB2 scheme advances this term implicitly (a
-    force-driven flow's constant body force ``force_theta`` is not part
-    of this coupling; it rides in the explicit term).
+    geometry's :func:`_base_coupling` and :func:`_curl_fn`.  For
+    shear-driven Taylor-Couette (rotating walls) the azimuthal base flow
+    advects each azimuthal mode, `$-\mathrm{i}(m/r)U_\theta\,\mathbf{u}'$`,
+    and the CN/AB2 scheme advances this term implicitly so that the
+    advection's CFL does not bound the step (a force-driven flow's
+    constant body force ``force_theta`` is not part of this coupling; it
+    rides in the explicit term).
 
     For a force-driven flow (total field, ``base_flow = 0``) the
     mean-flow coupling that ``params.step.implicit_mean_coupling``
     (default on) folds in is the *only* coupling: without it ``_l_bf``
-    is identically zero in the default laboratory frame (a moving frame
-    adds its diagonal term), i.e. the entire evolving mean profile --
-    laminar included -- would ride the explicit AB2 term; with it the
-    mean-flow advection is implicit, as ``L_bf`` is for the
+    is zero in the default laboratory frame (a moving frame adds its
+    diagonal term), i.e. the entire evolving mean profile -- laminar
+    included -- would ride the explicit AB2 term; with it the mean-flow
+    advection is implicit, as the base-flow coupling is for the
     perturbation-form flows.
     """
     state_rthz = from_pm_basis(state)
-    omega = _curl_fn(state_rthz, fourier_, flow_)
-    base = flow_.base_flow
-    curl_base = flow_.curl_base_flow
+    linear = _base_coupling(state_rthz, fourier_, flow_)
     if params.step.implicit_mean_coupling:
         # One collective for the pair, as in ``cartesian._l_bf``.
+        omega = _curl_fn(state_rthz, fourier_, flow_)
         mean_u, mean_om = extract_mean_modes(state_rthz, omega)
-        base = base + mean_u[:, :, None, None]
-        curl_base = curl_base + mean_om[:, :, None, None]
-    l_bf = to_pm_basis(base_flow_coupling(state_rthz, omega, base, curl_base))
+        l_mf = base_flow_coupling(
+            state_rthz,
+            omega,
+            mean_u[:, :, None, None],
+            mean_om[:, :, None, None],
+        )
+        linear = l_mf if linear is None else linear + l_mf
+    out = None if linear is None else to_pm_basis(linear)
     # Moving frame: the convective frame term, as in the pipe's ``_l_bf``.
     u_grid = derived_params.u_grid
-    if u_grid == 0:
-        return l_bf
-    return l_bf + (1j * u_grid) * fourier_.kz * state
+    if u_grid != 0:
+        frame = (1j * u_grid) * fourier_.kz * state
+        out = frame if out is None else out + frame
+    return zero_coupling() if out is None else out
 
 
 # Per-direction CFL column names, matching the physical-space component
@@ -1322,21 +1359,22 @@ def _get_rhs_core(
     1. Convert `$(u_z, u_+, u_-) \to (u_z, u_r, u_\theta)$` -- the real
        FFTs need individually Hermitian-symmetric components, which
        `$u_\pm$` are not (see the ``cylindrical.py`` docstring).
-    2. Compute the rotational-form nonlinear term via
+    2. Compute the rotational self-advection via
        :func:`~dnsjax.rhs.get_nonlin` with the cylindrical curl (and the
-       optional physical-space *measure_fn*).  The base coupling enters
-       here through ``base_flow_padded`` / ``curl_base_flow_padded``.
-       For force-driven flows ``base_flow`` is zero, so this is
-       the full `$(\nabla\times\mathbf{u})\times\mathbf{u}$` of the
-       total field.
-    3. Add the mean-mode azimuthal body force ``flow_.force_theta`` to
+       optional physical-space *measure_fn*).  For force-driven flows
+       that is the full `$(\nabla\times\mathbf{u})\times\mathbf{u}$`
+       of the total field.
+    3. Add, spectrally, the convective base-flow coupling
+       (:func:`_base_coupling`; none for a force-driven flow) and the
+       mean-mode azimuthal body force ``flow_.force_theta`` to
        `$NL_\theta$` (zero for shear-driven Taylor-Couette).
     4. Convert `$(NL_z, NL_r, NL_\theta) \to (NL_z, NL_+, NL_-)$`.
     """
+    state_rthz = from_pm_basis(state)
     nonlin = get_nonlin(
-        from_pm_basis(state),
-        flow_.base_flow_padded,
-        flow_.curl_base_flow_padded,
+        state_rthz,
+        None,
+        None,
         spec_to_phys_2d,
         phys_to_spec_2d,
         lambda s: _curl_fn(s, fourier_, flow_),
@@ -1345,6 +1383,9 @@ def _get_rhs_core(
     if measure_fn is not None:
         nonlin, measurements = nonlin
 
+    base = _base_coupling(state_rthz, fourier_, flow_)
+    if base is not None:
+        nonlin = nonlin + base
     # Step 3: get_nonlin returns the +u x omega rotational term, so the
     # force enters the RHS with a + sign (and into NL_+/- via NL_theta).
     rhs = to_pm_basis(

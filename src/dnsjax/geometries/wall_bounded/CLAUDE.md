@@ -43,14 +43,18 @@ guard: `test_no_cross_geometry_import` in `lab/tests/`).
 
 ## Stepping and the influence matrix
 
-- `_l_bf` is the FFT-free linear base-flow coupling that cnab2 and the
-  split corrector keep implicit. The moving frame enters spectrally in
-  `_get_rhs_core` and `_l_bf`; never shift the cross-product velocity
-  (`pad_base_flow` says which field goes where).
-- Before suspecting the wall rows or the influence matrix of a
-  streamwise-independent spectrum that moves with the base profile,
-  read the `_base` Design notes, "The base-flow coupling's gradient
-  part": the coupling's product-rule gradient moves it.
+- `_l_bf` is the FFT-free linear coupling (base flow, moving frame,
+  per `step.implicit_mean_coupling` the mean flow) that cnab2 and the
+  split corrector keep implicit; `_get_rhs_core` adds the same base-flow
+  and frame terms spectrally beside `rhs.get_nonlin`'s self-advection.
+  Keep the frame term a line of its own, never folded into the profile
+  or the advective coefficient: a total-field flow forms no base-flow
+  coupling (`_base.has_base_profile`) but keeps its frame term.
+- The base-flow coupling is convective and pointwise in `y`, so a
+  streamwise-independent mode's spectrum does not move with the base
+  profile: one that does is a defect, not truncation (the `_base`
+  Design notes, "The base-flow coupling's form";
+  `lab/scripts/diagnostics/base_coupling_spectrum.py` measures it).
 - Each geometry's `_imm_iteration` and
   `Flow._derive_imm_homogeneous_data` dispatch on
   `Resolution.consistent_imm` between the default reconstruction

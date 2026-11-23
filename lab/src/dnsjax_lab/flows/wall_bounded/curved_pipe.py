@@ -48,11 +48,14 @@ Design notes
 enstrophy form, which equals the gradient form in the continuum;
 discretely the two differ by the finite-difference integration-by-parts
 residual.  Measured against ``pipe``'s own gradient-form `$D$` at
-`$\kappa = 0$` on the same stepped state, the gap is
-`$4.0\times10^{-4}$` relative at `$n_r = 24$`, `$3.5\times10^{-5}$` at
-40 and `$1.9\times10^{-6}$` at 64 (``fd_order`` 6), while every other
-reported quantity agrees with ``pipe`` to ten digits there: the gap is
-a usable under-resolution diagnostic.
+`$\kappa = 0$` after the same five steps from one initial condition
+(``lab/tests/test_curved_pipe.py``'s ``straight``, seed 7), the gap is
+`$4.0\times10^{-4}$` relative at `$n_r = 24$`, `$3.9\times10^{-5}$` at
+40 and `$1.7\times10^{-6}$` at 64 (``fd_order`` 6), while the energy,
+input and bulk velocity agree with ``pipe``'s to `$1.7\times10^{-7}$`,
+`$1.1\times10^{-7}$` and `$4.3\times10^{-9}$`, the two flows' own
+truncation-level difference (that test's docstring): the gap is a
+usable under-resolution diagnostic.
 
 **The driving inference's wall term.**  Read off the physical `$u_s$`
 instead of the carried `$w_s$`, the constant-flux driving inference

@@ -172,11 +172,14 @@ from ._base import (
     apply_y_matrix,
     base_flow_coupling,
     build_wall_bounded_stepper,
+    convective_base_coupling,
     extract_mean_mode,
     extract_mean_modes,
     from_pm_basis,
     get_norm2,
+    has_base_profile,
     to_pm_basis,
+    zero_coupling,
 )
 
 if TYPE_CHECKING:
@@ -317,51 +320,85 @@ def _curl_fn(
     return jnp.array([omega_z, omega_r, omega_theta])
 
 
+def _base_coupling(
+    physical: Array, fourier_: Fourier, flow_: CylindricalFlow
+) -> Array | None:
+    r"""The convective base-flow coupling on the physical triad.
+
+    `$L(\mathbf{U}; \mathbf{u}')$` of :func:`._base.convective_base_coupling`
+    on `$(u_z, u_r, u_\theta)$`, with the axial `$k_z$` and `$m/r$` as the
+    wavenumbers and the metric term `$2(U_\theta/r)u_\theta$` on the
+    radial component; ``None`` for a total-field flow, which has no
+    profile.  It is the straight geometry's coupling, so a flow with a
+    metric (``to_physical`` or ``metric_rhs`` set) must be total-field:
+    refused at trace time otherwise.
+    """
+    if not has_base_profile():
+        return None
+    if flow_.to_physical is not None or flow_.metric_rhs is not None:
+        raise ValueError(
+            "the base-flow coupling is the straight cylindrical "
+            "geometry's; a flow with a metric must evolve the total field "
+            "(FlowSpec.total_field)."
+        )
+    inv_r = flow_.inv_r[:, None, None]
+    return convective_base_coupling(
+        physical,
+        flow_.base_flow,
+        flow_.curl_base_flow,
+        fourier_.kz,
+        fourier_.m * inv_r,
+        inv_r,
+    )
+
+
 def _l_bf(
     state: Array,
     fourier_: Fourier,
     flow_: CylindricalFlow,
 ) -> Array:
-    r"""Linear base-flow coupling (FFT-free), in `$(u_z, u_+, u_-)$`.
+    r"""Linear coupling (FFT-free), in `$(u_z, u_+, u_-)$`.
 
     The Cartesian :func:`~.cartesian._l_bf` on the physical
-    `$(u_z, u_r, u_\theta)$` triad the cross products are defined on:
-    the state is converted as :func:`_get_rhs_core` converts it, and
-    only the two *linear* base-flow cross-product terms
-    (:func:`base_flow_coupling` of the radial base-flow profiles and the
-    spectral :func:`_curl_fn`) are evaluated -- no Fourier transform.
+    `$(u_z, u_r, u_\theta)$` triad: the state is converted as
+    :func:`_get_rhs_core` converts it, and the base-flow coupling
+    (:func:`_base_coupling`, the expression :func:`_get_rhs_core` adds),
+    the moving-frame term and, with ``params.step.implicit_mean_coupling``
+    (default on), the *instantaneous mean-flow* coupling
+    (:func:`base_flow_coupling` of the `$m = k_z = 0$` mean profiles of the
+    state and of the spectral :func:`_curl_fn`, the mean part of the
+    rotational self-advection) are evaluated -- no Fourier transform.
     That curl is the same subexpression ``get_rhs`` builds, so
     evaluating both at one state costs one curl (XLA CSE, see
-    ``_cnab2_lbf_core``).  As there, the CN/AB2 scheme makes this term,
-    with its stiff radial derivative on the wall-clustered grid,
-    implicit while the pure self-advection
-    `$\mathbf{u}' \times \boldsymbol{\omega}' =
-    \text{get\_rhs} - \text{\_l\_bf}$` stays explicit (``step_cnab2``
-    in :mod:`dnsjax.timestep`), and with
-    ``params.step.implicit_mean_coupling`` (default on) the
-    *instantaneous mean-flow* coupling is folded in, FFT-free, by adding
-    the `$m = k_z = 0$` mean profiles of the `$(u_z, u_r, u_\theta)$`
-    state and of `$\boldsymbol{\omega}'$` onto the base-flow profiles.
+    ``_cnab2_lbf_core``); with the mean coupling off there is no curl.
+    As there, the CN/AB2 scheme makes this term implicit while the
+    remainder `$\text{get\_rhs} - \text{\_l\_bf}$` stays explicit
+    (``step_cnab2`` in :mod:`dnsjax.timestep`).  A state carrying the
+    pass's trailing slots is read for its velocity only, and a flow with
+    nothing to form gets zeros.
     """
     state_rthz = from_pm_basis(state)
-
-    omega = _curl_fn(state_rthz, fourier_, flow_)
-    base = flow_.base_flow
-    curl_base = flow_.curl_base_flow
+    linear = _base_coupling(state_rthz, fourier_, flow_)
     if params.step.implicit_mean_coupling:
         # One collective for the pair, as in ``cartesian._l_bf``.
+        omega = _curl_fn(state_rthz, fourier_, flow_)
         mean_u, mean_om = extract_mean_modes(state_rthz, omega)
-        base = base + mean_u[:, :, None, None]
-        curl_base = curl_base + mean_om[:, :, None, None]
-    l_bf = to_pm_basis(base_flow_coupling(state_rthz, omega, base, curl_base))
+        l_mf = base_flow_coupling(
+            state_rthz,
+            omega,
+            mean_u[:, :, None, None],
+            mean_om[:, :, None, None],
+        )
+        linear = l_mf if linear is None else linear + l_mf
+    out = None if linear is None else to_pm_basis(linear)
     # Moving frame: the convective frame term (the same expression
-    # ``_get_rhs_core`` adds, diagonal in the solver basis) belongs
-    # to the linear coupling, so CN/AB2 integrates it implicitly.
-    # Velocity only: the carried slots have no RHS.
+    # ``_get_rhs_core`` adds, diagonal in the solver basis), on a line
+    # of its own.  Velocity only: the carried slots have no RHS.
     u_grid = derived_params.u_grid
-    if u_grid == 0:
-        return l_bf
-    return l_bf + (1j * u_grid) * fourier_.kz * state[:3]
+    if u_grid != 0:
+        frame = (1j * u_grid) * fourier_.kz * state[:3]
+        out = frame if out is None else out + frame
+    return zero_coupling() if out is None else out
 
 
 # Per-direction CFL column names, matching the physical-space
@@ -381,16 +418,18 @@ def _get_rhs_core(
        real FFTs (the ``cylindrical`` module docstring), so the
        physical-space fields (and the *measure_fn* CFL) are always
        the physical triad.
-    2. Compute the rotational-form nonlinear term via
+    2. Compute the rotational self-advection via
        :func:`~dnsjax.rhs.get_nonlin` with the cylindrical
-       curl (and the optional physical-space *measure_fn*).
+       curl (and the optional physical-space *measure_fn*), and add the
+       convective base-flow coupling spectrally (:func:`_base_coupling`).
     3. Convert `$(NL_z, NL_r, NL_\theta)
        \to (NL_z, NL_+, NL_-)$`.
     """
+    state_rthz = from_pm_basis(state)
     nonlin_rthz = get_nonlin(
-        from_pm_basis(state),
-        flow_.base_flow_padded,
-        flow_.curl_base_flow_padded,
+        state_rthz,
+        None,
+        None,
         spec_to_phys_2d,
         phys_to_spec_2d,
         lambda s: _curl_fn(s, fourier_, flow_),
@@ -402,7 +441,8 @@ def _get_rhs_core(
     if measure_fn is not None:
         nonlin_rthz, measurements = nonlin_rthz
 
-    rhs = to_pm_basis(nonlin_rthz)
+    base = _base_coupling(state_rthz, fourier_, flow_)
+    rhs = to_pm_basis(nonlin_rthz if base is None else nonlin_rthz + base)
     # Moving frame: convective-form frame term
     # `$+ i k_z U_{grid} \mathbf{u}'$` -- the axial derivative is
     # component-diagonal in the `$(u_z, u_+, u_-)$` basis, so it is

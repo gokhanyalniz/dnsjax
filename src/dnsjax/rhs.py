@@ -1,8 +1,10 @@
 r"""Perturbation nonlinear term (rotational form).
 
-The nonlinear term uses the *rotational form* of the
-perturbation Navier--Stokes equation around a base flow
-`$\mathbf{U}$`:
+:func:`get_nonlin` forms the self-advection of the perturbation
+`$\mathbf{u}'$` in the *rotational form*,
+`$\mathbf{u}' \times \boldsymbol{\omega}'$` with
+`$\boldsymbol{\omega}' = \nabla \times \mathbf{u}'$`, and, given a base
+flow `$\mathbf{U}$`, its two linear coupling terms in the same form:
 
 .. math::
 
@@ -10,19 +12,22 @@ perturbation Navier--Stokes equation around a base flow
     \mathbf{u}' \times \nabla \times \mathbf{U} +
     \mathbf{U} \times \boldsymbol{\omega}'
 
-where `$\mathbf{u}'$` is the perturbation velocity and
-`$\boldsymbol{\omega}' = \nabla \times \mathbf{u}'$`.
 The three terms arise from expanding
 `$(\mathbf{u}' + \mathbf{U}) \times \nabla \times
 (\mathbf{u}' + \mathbf{U})$` and subtracting the base-flow
 self-interaction `$\mathbf{U} \times \nabla \times \mathbf{U}
 = \nabla(|\mathbf{U}|^2/2)$`, which is a pure gradient
-absorbed by the pressure.  The two base-flow terms carry a gradient
-too, `$\nabla(\mathbf{U}\cdot\mathbf{u}')$`; on a wall-bounded grid its
-wall-normal part is formed by the finite-difference product rule, so
-it is a discrete gradient only to that rule's truncation error (the
+absorbed by the pressure.  The base-flow terms differ from the
+convective coupling `$-(\mathbf{U}\cdot\nabla)\mathbf{u}' -
+(\mathbf{u}'\cdot\nabla)\mathbf{U}$` by the gradient
+`$\nabla(\mathbf{U}\cdot\mathbf{u}')$`, which the triply-periodic
+family's Fourier `$y$` forms exactly, so its projection removes it.
+That family passes its base flow.  A wall-bounded geometry passes
+``None`` and adds the coupling itself, convectively and spectrally:
+there the wall-normal derivative is a finite difference, whose product
+rule leaves a defect the pressure elimination does not remove (the
 :mod:`dnsjax.geometries.wall_bounded._base` Design notes, "The
-base-flow coupling's gradient part").
+base-flow coupling's form").
 
 The transforms (``spec_to_phys``, ``phys_to_spec``) and the
 ``curl`` operator are provided as callables so that this module
@@ -46,14 +51,16 @@ from .fft import chunked_transform
 def _fused_nonlinear(
     u: Array,
     omega: Array,
-    U: Array,
-    curl_U: Array,
+    U: Array | None,
+    curl_U: Array | None,
 ) -> Array:
-    r"""Compute the three perturbation cross-product terms.
+    r"""Compute the perturbation cross-product terms.
 
     Fuses the three terms of `$\mathrm{NL}$` (module docstring) into a
     single ``jnp.array`` expression per output component, eliminating
-    intermediate concatenation and scatter kernels.
+    intermediate concatenation and scatter kernels; without a base
+    flow, the self-advection `$\mathbf{u}' \times \boldsymbol{\omega}'$`
+    alone.
 
     Parameters
     ----------
@@ -62,9 +69,11 @@ def _fused_nonlinear(
     omega:
         Perturbation vorticity in physical space, ``(3, ...)``.
     U:
-        Base-flow velocity in physical space, ``(3, ny, 1, 1)``.
+        Base-flow velocity in physical space, ``(3, ny, 1, 1)``, or
+        ``None`` (no base-flow terms).
     curl_U:
-        `$\nabla \times \mathbf{U}$`, ``(3, ny, 1, 1)``.
+        `$\nabla \times \mathbf{U}$`, ``(3, ny, 1, 1)``, or ``None``
+        with *U*.
 
     Returns
     -------
@@ -73,6 +82,12 @@ def _fused_nonlinear(
     """
     u0, u1, u2 = u[0], u[1], u[2]
     w0, w1, w2 = omega[0], omega[1], omega[2]
+    if (U is None) != (curl_U is None):
+        raise ValueError("base_flow and curl_base_flow: both or neither")
+    if U is None:
+        return jnp.array(
+            [u1 * w2 - u2 * w1, u2 * w0 - u0 * w2, u0 * w1 - u1 * w0]
+        )
     U0, U1, U2 = U[0], U[1], U[2]
     cU0, cU1, cU2 = curl_U[0], curl_U[1], curl_U[2]
 
@@ -87,8 +102,8 @@ def _fused_nonlinear(
 
 def get_nonlin(
     velocity_spec: Array,
-    base_flow: Array,
-    curl_base_flow: Array,
+    base_flow: Array | None,
+    curl_base_flow: Array | None,
     spec_to_phys_fn: Callable[[Array], Array],
     phys_to_spec_fn: Callable[[Array], Array],
     curl_fn: Callable[[Array], Array],
@@ -100,9 +115,11 @@ def get_nonlin(
 ) -> Array | tuple[Array, dict[str, Array]]:
     r"""Compute the perturbation nonlinear term in spectral space.
 
-    Evaluates the three cross-product contributions in physical
-    space on the dealiased (3/2-oversampled) grid and transforms
-    the result back to spectral space.
+    Evaluates the cross-product contributions in physical space on the
+    dealiased (3/2-oversampled) grid and transforms the result back to
+    spectral space: all three with a base flow, the self-advection alone
+    with ``None`` for both profiles (a wall-bounded geometry, which adds
+    its base-flow coupling spectrally; module docstring).
 
     Cost: 6 inverse FFTs (3 velocity + 3 vorticity components, plus
     any *extra_spec_fn* fields) + 3 forward FFTs (nonlinear term
@@ -129,13 +146,11 @@ def get_nonlin(
         Perturbation velocity in spectral space,
         shape ``(3, *spec_shape)``.
     base_flow:
-        Base-flow velocity `$\mathbf{U}$` in physical space,
-        shape ``(3, ny_phys, 1, 1)`` where ``ny_phys`` is
-        ``ny_padded`` (periodic) or ``ny + ny_y_pad``
-        (wall-bounded).
+        Base-flow velocity `$\mathbf{U}$` in physical space, shape
+        ``(3, ny_padded, 1, 1)``, or ``None`` for no base-flow terms.
     curl_base_flow:
-        `$\nabla \times \mathbf{U}$` in physical space,
-        same shape.
+        `$\nabla \times \mathbf{U}$` in physical space, the same
+        shape, or ``None`` with *base_flow*.
     spec_to_phys_fn:
         Inverse FFT (spectral -> physical), vmapped over
         components.

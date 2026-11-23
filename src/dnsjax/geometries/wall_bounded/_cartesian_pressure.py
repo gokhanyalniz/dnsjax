@@ -32,16 +32,16 @@ For a perturbation `$\mathbf{u}'$` about the laminar
     \mathcal{N} = -(\mathbf{u}\cdot\nabla)\mathbf{u}
     + (\mathbf{U}_b\cdot\nabla)\mathbf{U}_b ,
 
-whose pressure is the static one directly.  The rotational term the
-solver integrates (:mod:`dnsjax.rhs`) would instead return the
-Bernoulli head `$p' + \mathbf{U}_b\!\cdot\mathbf{u}' + |\mathbf{u}'|^2/2$`;
-the two differ by a gradient continuously and by the FD product-rule
-error discretely.  The convective form is the one used because its
-wall value is exact: every term of it carries a velocity factor that
-no-slip kills, so `$\hat{\mathcal{N}}_y|_w = 0$` -- which is what the
-mean mode's zero Neumann row below assumes.  The rotational
-`$\hat{\mathcal{N}}_y|_w$` is `$(\mathbf{U}_w\cdot\partial_y
-\mathbf{u}_\parallel)|_w$`, non-zero at plane Couette's moving walls.
+whose pressure is the static one directly.  The term the solver
+integrates, its rotational self-advection `$\mathbf{u}'\times
+\boldsymbol{\omega}'$` (:mod:`dnsjax.rhs`) beside the convective
+base-flow coupling, would instead return the head
+`$p' + |\mathbf{u}'|^2/2$`; the two differ by a gradient continuously
+and by the FD product-rule error discretely.  The convective form is
+the one used because its wall value is exact: every term of it carries
+a velocity factor that no-slip kills, so `$\hat{\mathcal{N}}_y|_w =
+0$` -- which is what the mean mode's zero Neumann row below assumes.
+The solver's own term vanishes there for the same reason.
 
 Wall closure: the IMM one, not the textbook one
 -----------------------------------------------

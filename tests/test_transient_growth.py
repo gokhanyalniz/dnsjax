@@ -45,20 +45,25 @@ profile-independent Squire and Stokes-roll one
 (:func:`_streamwise_independent_spectrum`).  The leading six are matched
 to ``TOL_NO_BASE`` without a base flow, which pins the viscous operator,
 its wall rows and the influence matrix, and to ``TOL_LAMINAR`` at the
-laminar profile, where the solver's base-flow coupling moves them by
-its product-rule gradient (the ``dnsjax.geometries.wall_bounded._base``
-Design notes, "The base-flow coupling's gradient part").
+laminar profile: the solver's convective base-flow coupling keeps the
+operator block-triangular there, so a spectrum that moved with the
+profile would be a defect of the coupling (the
+``dnsjax.geometries.wall_bounded._base`` Design notes, "The base-flow
+coupling's form").
 
-``--slow`` adds the Orszag (1971) plane-Poiseuille eigenvalue
-(``Re=1e4, alpha=1``): the extracted generator's leading eigenvalue,
-growth rate ``Re(lambda) = alpha c_i`` and phase speed
-``c_r = -Im(lambda)/alpha``, matched to ``TOL_ORSZAG_CI`` and
-``TOL_ORSZAG_CR`` relative.
+``--slow`` adds the same profile independence on the pipe, whose
+``(alpha, m) = (0, 1)`` leading six at the laminar profile must match
+those of a zero profile to ``TOL_PIPE_KX0``, and the Orszag (1971)
+plane-Poiseuille eigenvalue (``Re=1e4, alpha=1``): the extracted
+generator's leading eigenvalue, growth rate ``Re(lambda) = alpha c_i``
+and phase speed ``c_r = -Im(lambda)/alpha``, matched to
+``TOL_ORSZAG_CI`` and ``TOL_ORSZAG_CR`` relative.
 
 The lab's flows have their own cases, ``lab/tests/test_transient_growth.py``.
 
 Run: ``uv run python tests/test_transient_growth.py`` (``--fast`` skips
-the published values; ``--slow`` adds Orszag; ``--legacy-imm`` runs the
+the published values; ``--slow`` adds the pipe's profile independence
+and Orszag; ``--legacy-imm`` runs the
 CLI on ``res.consistent_imm = False``; ``--system`` / ``--worker``
 select one flow).
 """
@@ -404,17 +409,21 @@ _PP_ARGS = [
 
 #: Bounds of the spectrum checks (module docstring), relative.  The
 #: values are truncation errors, deterministic to rounding, measured
-#: under the default and the legacy ``res.consistent_imm`` scheme.
-#: Without a base flow, 1.34e-7 and 1.20e-7: a decade above the worse.
-#: At the laminar profile the base-flow coupling's product-rule leak
-#: (the ``dnsjax.geometries.wall_bounded._base`` Design notes, "The
-#: base-flow coupling's gradient part"), 1.99e-3 under both: a bound
-#: that growth of the leak trips.  Orszag's ``c_i``, 8.7e-6 and 2.4e-6,
-#: and ``c_r``, 4.2e-8 and 1.7e-7: a decade above the worse.
+#: under the default and the legacy ``res.consistent_imm`` scheme, and
+#: each bound is a decade above the worse.  Without a base flow,
+#: 1.34e-7 and 1.20e-7, and at the laminar profile the same: the
+#: convective coupling leaves the streamwise-independent spectrum the
+#: profile-free operator's, which a rotational one would move by
+#: 1.99e-3 (the ``dnsjax.geometries.wall_bounded._base`` Design notes,
+#: "The base-flow coupling's form").  The pipe's ``(alpha, m) = (0, 1)``
+#: leading six, laminar against a zero profile, 4.2e-9 and 7.4e-10
+#: (1.2e-4 rotationally).  Orszag's ``c_i``, 2.2e-6 and 4.5e-8, and
+#: ``c_r``, 6.8e-8 and 1.8e-8.
 TOL_NO_BASE = 2e-6
-TOL_LAMINAR = 3e-3
-TOL_ORSZAG_CI = 1e-4
-TOL_ORSZAG_CR = 2e-6
+TOL_LAMINAR = 2e-6
+TOL_PIPE_KX0 = 5e-8
+TOL_ORSZAG_CI = 3e-5
+TOL_ORSZAG_CR = 1e-6
 
 
 def _streamwise_independent_spectrum(
@@ -529,37 +538,38 @@ def _anchor_pc() -> None:
         close(float(z["t_opt"][0]), 117.0, 0.04, "t_opt")
 
 
+#: The pipe case: Schmid & Henningson's mode, and the profile
+#: independence of its spectrum at the same flags.
+_PIPE_ARGS = [
+    "--phys.system",
+    "pipe",
+    "--phys.re",
+    "3000",
+    "--res.nr",
+    "72",
+    "--res.nz",
+    "4",
+    "--res.ntheta",
+    "4",
+    "--res.fd_order",
+    "6",
+    "--geo.lz",
+    "12.566",
+    "--tg.modes",
+    "1,0",
+    "--tg.t_max",
+    "300",
+    "--tg.nt",
+    "60",
+]
+
+
 def _anchor_pipe() -> None:
     print("  pipe Re=3000, m=1 (Schmid & Henningson 1994, p. 217):")
     with tempfile.TemporaryDirectory() as d:
         p = Path(d)
         _write_laminar("pipe", p / "l.txt")
-        run_tg(
-            p / "l.txt",
-            p,
-            [
-                "--phys.system",
-                "pipe",
-                "--phys.re",
-                "3000",
-                "--res.nr",
-                "72",
-                "--res.nz",
-                "4",
-                "--res.ntheta",
-                "4",
-                "--res.fd_order",
-                "6",
-                "--geo.lz",
-                "12.566",
-                "--tg.modes",
-                "1,0",
-                "--tg.t_max",
-                "300",
-                "--tg.nt",
-                "60",
-            ],
-        )
+        run_tg(p / "l.txt", p, _PIPE_ARGS)
         z = load(p, "l")
         close(float(z["G_max"][0]), 649.0, 0.02, "G_max")
         close(float(z["t_opt"][0]), 147.0, 0.04, "t_opt")
@@ -723,6 +733,27 @@ def _test_wedge_equivalence() -> None:
     print(f"    G_max wedge {gw:.6f} == full circle {gf:.6f} (m=4)  OK")
 
 
+def _pipe_spectrum_without_base_flow() -> None:
+    """The pipe's ``(alpha, m) = (0, 1)`` spectrum at ``U = 0`` and laminar."""
+    print("  pipe (alpha, m) = (0, 1) spectrum, laminar against U = 0:")
+    with tempfile.TemporaryDirectory() as d:
+        p = Path(d)
+        _write_laminar("pipe", p / "l.txt")
+        # Zero at the wall, so it passes the wall-value check.
+        r = np.linspace(1.0, 1e-3, 401)
+        write_profile(p / "z.txt", r, np.zeros_like(r))
+        run_tg(p / "l.txt", p, _PIPE_ARGS)
+        run_tg(p / "z.txt", p, _PIPE_ARGS)
+        got = np.asarray(load(p, "l")["eigvals"][0][:6])
+        want = np.asarray(load(p, "z")["eigvals"][0][:6])
+    err = float(np.max(np.abs(got - want) / np.abs(want)))
+    assert err <= TOL_PIPE_KX0, (
+        f"pipe leading six move with the profile by {err:.2e} relative "
+        f"(> {TOL_PIPE_KX0:.0e})"
+    )
+    print(f"    leading six to {err:.2e} (bound {TOL_PIPE_KX0:.0e})  OK")
+
+
 def _anchor_orszag() -> None:
     """Orszag 1971 unstable OS eigenvalue (spectrum check)."""
     print("  Orszag PP Re=1e4 alpha=1 (leading eigenvalue):")
@@ -842,6 +873,8 @@ def main() -> None:
             print("[closed forms]", flush=True)
             _spectrum_without_base_flow()
         if args.slow:
+            if "pipe" in systems:
+                _pipe_spectrum_without_base_flow()
             _anchor_orszag()
 
     print("ALL PASSED")
