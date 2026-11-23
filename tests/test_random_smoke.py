@@ -312,17 +312,14 @@ SYSTEMS: list[dict] = [
         ],
     },
     {
-        # ny = 48, above the other Cartesian entries on purpose:
         # plane-Couette is a *moving-wall* flow (``U = y``, ``O(1)`` at
-        # the walls), so on the wall-clustered CGL grid the coupling
-        # ``U d(u')/dy`` is stiff and a naive explicit AB2 blows up at
-        # dt = 0.01 once ny >~ 40 (CFL << 1).  The implicit coupling
-        # (FFT-free corrector: ``_l_bf`` / ``step_cnab2``) reports a
-        # *real* corrector count and error, so ``tests/_smoke.py``'s
-        # criterion 3 (err < tol) is a genuine check.  Under cnab2 the
-        # default scheme's v-omega_y source projections act on the AB2/CN
-        # combination assembled from ``_l_bf`` and the carried nonlinear
-        # history.
+        # the walls), whose base-flow advection ``-i k_x U u'`` cnab2
+        # keeps implicit through the FFT-free corrector (``_l_bf`` /
+        # ``step_cnab2``), which reports a *real* corrector count and
+        # error, so ``tests/_smoke.py``'s criterion 3 (err < tol) is a
+        # genuine check.  Under cnab2 the default scheme's v-omega_y
+        # source projections act on the AB2/CN combination assembled
+        # from ``_l_bf`` and the carried nonlinear history.
         "name": "plane-couette-cnab2",
         "res": {"nx": 32, "ny": 48, "nz": 32},
         "args": [
@@ -486,11 +483,11 @@ SYSTEMS: list[dict] = [
     {
         # The annular ``_l_bf`` (three stacked Hk) build at ny = 48: the
         # inner-rotating, stationary-outer configuration is a
-        # *moving-wall* flow (``U_theta ~ O(1)`` at the inner wall), so
-        # ``U_theta d(u')/dr`` is stiff on the wall-clustered grid,
-        # exactly the stiffness the implicit coupling removes.  Under
-        # cnab2 the default scheme's lagged spin coupling reads a
-        # *carry*-derived iterate rather than a corrector one.
+        # *moving-wall* flow (``U_theta ~ O(1)`` at the inner wall),
+        # whose azimuthal advection ``-i (m/r) U_theta u'`` the implicit
+        # coupling takes off the explicit step.  Under cnab2 the
+        # default scheme's lagged spin coupling reads a *carry*-derived
+        # iterate rather than a corrector one.
         # NOTE: *strongly counter-rotating* Taylor-Couette
         # (re1=400/re2=-400) is deliberately **not** used here -- its
         # base flow is so non-normal that the explicit self-advection is

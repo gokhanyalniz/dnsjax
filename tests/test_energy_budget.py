@@ -326,8 +326,11 @@ def _check_held_bulks(label: str, flags: list[str], cols: dict) -> str | None:
 
 #: Wall-normal ladder for the applied-vs-inferred comparison, and the
 #: horizon it runs to.  Both matter: ``test_driving.py``'s table shows
-#: the wall-shear inference converging in ``ny`` *and* in ``t``.
-_APPLIED_NY = (33, 49, 65, 97)
+#: the wall-shear inference converging in ``ny`` *and* in ``t``.  The
+#: ladder starts at the resolved :data:`_PP_NY`: on a coarser grid the
+#: minimal channel does not reach the horizon (the
+#: ``_check_applied_vs_inferred`` docstring).
+_APPLIED_NY = (49, 65, 97)
 #: Run long enough for the driving to develop, and judge only the
 #: developed window: from a random IC the
 #: applied `$-\Pi$` is ~1e-6, so its work is ~0.2 % of ``I`` and a
@@ -336,10 +339,6 @@ _APPLIED_NY = (33, 49, 65, 97)
 #: test anything.
 _APPLIED_T = 60.0
 _APPLIED_FROM = 40.0
-#: Below this the wall-normal grid is too coarse for the budget to
-#: close at all (see the table): those rungs enter the two convergence
-#: checks only, not the closure or the cancellation one.
-_APPLIED_RESOLVED = 49
 
 
 def _pp_input_from_applied(cols: dict, re: float) -> np.ndarray:
@@ -389,19 +388,20 @@ def _check_applied_vs_inferred() -> str | None:
     ======  ==================  =================  ==============
     ``ny``  residual, ``I``     residual, applied  `$\Pi$` gap
     ======  ==================  =================  ==============
-    33      6.6e-1              6.5e-1             7.7e-1
-    49      3.7e-2              1.5e-1             2.3e-1
-    65      1.2e-2              2.3e-2             2.0e-2
-    97      3.0e-3              5.3e-3             9.3e-3
+    49      8.7e-3              2.0e-2             2.3e-2
+    65      3.0e-3              5.2e-3             3.2e-3
+    97      3.5e-4              9.3e-4             8.5e-4
     ======  ==================  =================  ==============
 
-    The `$\Pi$` gap **converges** (7.7e-1 to 9.3e-3): the wall-shear
+    The `$\Pi$` gap **converges** (2.3e-2 to 8.5e-4): the wall-shear
     inference and the applied force agree in the limit, as they must.
-    At ``ny = 33`` nothing closes at all -- that rung is here to show
-    what an under-resolved wall-normal grid looks like, not to pass.
+    The ladder starts at the resolved ``ny = 49``: at ``ny = 33`` the
+    minimal channel does not reach ``t = 60``, blowing up in each of
+    seeds 1 to 6 (the :mod:`dnsjax.geometries.wall_bounded._base`
+    Design notes, "The base-flow coupling's form").
 
     But the *inferred* `$\Pi$` closes the budget **better** than the
-    applied one at every resolved rung, although the applied force is
+    applied one at every rung, although the applied force is
     the exact input rate, because ``I - D`` is an incomplete discrete
     budget.  Writing
     `$I_{ws} = I_{app} - \tfrac23\,\mathrm{bulk}(\bar N_s)$`, the true
@@ -410,18 +410,18 @@ def _check_applied_vs_inferred() -> str | None:
     continuously -- whose dominant part is
     `$-U_b\,\mathrm{bulk}(\bar N_s)$` with `$U_b = 2/3$` held.  The two
     truncation errors are *the same quantity*, so they cancel.  (Check
-    at ``ny = 49``: the residuals differ by 1.1e-1 of a 1.2e-3 scale,
-    i.e. 1.4e-4, against `$\tfrac23\times$` the 2.3e-1 gap on a
-    `$\Pi$` of 1e-3, i.e. 1.6e-4.)
+    at ``ny = 49``: the residuals differ by 1.1e-2 of a 1.7e-3 scale,
+    i.e. 1.9e-5, against `$\tfrac23\times$` the 2.3e-2 gap on a
+    `$\Pi$` of 1.5e-3, i.e. 2.3e-5.)
 
     So **do not** "fix" ``get_stats`` to report the applied column:
     that would make ``I`` a better estimate of the physical input rate
     and a worse partner for ``D`` in the discrete budget.  The applied
     column stays the right answer to "what force is being applied".
 
-    Asserts the two convergences, that the ``I`` column closes for
-    ``ny >= _APPLIED_RESOLVED``, and that the cancellation above still
-    holds (the inferred residual stays the smaller).
+    Asserts the two convergences, that the ``I`` column closes at every
+    rung, and that the cancellation above still holds (the inferred
+    residual stays the smaller).
     """
     re = 3000.0
     rows: list[tuple[int, float, float, float]] = []
@@ -487,14 +487,12 @@ def _check_applied_vs_inferred() -> str | None:
         trail = " -> ".join(f"{v:.2e}" for v in infs)
         return f"applied-vs-inferred: I-column residual not falling ({trail})"
     for ny, rel_inf, _rel_app, _gap in rows:
-        if ny >= _APPLIED_RESOLVED and rel_inf >= BUDGET_TOL:
+        if rel_inf >= BUDGET_TOL:
             return (
                 f"applied-vs-inferred: the I column fails to close at "
                 f"ny={ny} ({rel_inf:.2e})"
             )
-    worse = [
-        r[0] for r in rows if r[0] >= _APPLIED_RESOLVED and not r[1] < r[2]
-    ]
+    worse = [r[0] for r in rows if not r[1] < r[2]]
     if worse:
         return (
             "applied-vs-inferred: the applied column closed better at "

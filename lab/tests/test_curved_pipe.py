@@ -58,13 +58,33 @@ geometry singletons, `$\kappa$` among them, are captured at import.
     subprocess each, compared at the end).
 
 ``straight``
-    `$\kappa = 0$` must reproduce ``pipe``.  Five nonlinear steps from
-    the same random initial condition, comparing the **total** field
-    (this flow's state against ``pipe``'s perturbation plus its base
-    flow) and the reported diagnostics.  It exercises the whole path --
-    RHS, influence matrix, driving, both basis crossings -- and is the
-    one check that would catch a curvature term that is wrong in a way
-    that does not vanish with `$\kappa$`.
+    `$\kappa = 0$` must reproduce ``pipe`` to truncation.  Five
+    nonlinear steps from the same random initial condition, comparing
+    the **total** field (this flow's state against ``pipe``'s
+    perturbation plus its base flow) and the reported diagnostics.  It
+    exercises the whole path -- RHS, influence matrix, driving, both
+    basis crossings -- and is the one check that would catch a
+    curvature term that is wrong in a way that does not vanish with
+    `$\kappa$`.  The two are not one discrete flow: ``pipe`` forms its
+    base-flow coupling convectively, this flow inside the rotational
+    product of its total field, and the two forms differ by the
+    finite-difference product-rule defect of the coupling's gradient
+    part (the :mod:`dnsjax.geometries.wall_bounded._base` Design notes,
+    "The base-flow coupling's form"), which vanishes with the radial
+    spacing.  So the comparison runs at the two ``nr`` of
+    :data:`STRAIGHT_NR`: the difference must stay below its bound at
+    the first and fall by :data:`STRAIGHT_FALL` or more by the second,
+    which a curvature term that does not vanish with `$\kappa$` would
+    not do.  Measured over seeds 3, 5, 7, 11 and 13 at ``nr = 24``, the
+    field differs by `$1.6\times10^{-5}$` to `$2.7\times10^{-5}$`
+    relative and the diagnostics by `$8.3\times10^{-8}$` to
+    `$1.1\times10^{-6}$`, falling 4.5 to 15 times and 10 to 50 times by
+    ``nr = 48``; on seed 7, the test's, the field difference runs
+    `$2.0\times10^{-5}$`, `$1.9\times10^{-6}$` and `$3.1\times10^{-7}$`
+    at ``nr`` 24, 48 and 96.  The bounds sit a decade above the largest
+    difference, the fall threshold below the smallest fall.  With the
+    rotational base-flow coupling (rejected) the two agree to
+    `$10^{-15}$`.
 
 ``continuity``
     The stepped state satisfies the **toroidal** discrete divergence.
@@ -111,6 +131,14 @@ KAPPA = 0.037  # the shipped default
 #: Largest RHS gap, relative, between the curvature-padded grid and the
 #: reference grid of the dealiasing comparison.
 DEALIAS_TOL = 1e-13
+#: Radial resolutions of the straight-limit comparison, the bounds on its
+#: relative field and diagnostics differences at the first, and the
+#: factor both must fall by at the second (the module docstring's
+#: ``straight``).
+STRAIGHT_NR = (24, 48)
+STRAIGHT_TOL = 3e-4
+STRAIGHT_STATS_TOL = 1e-5
+STRAIGHT_FALL = 2.0
 
 
 # ── reference: Webster & Humphrey (2)-(5) vs the rotational form ──
@@ -408,12 +436,14 @@ def _steps(module, state, n: int):
     return state, float(err), int(nc)
 
 
-def _check_straight(_kappa: float, out: str = "", system: str = "") -> str:
-    """One half of the kappa = 0 comparison; writes its total field."""
+def _check_straight(
+    _kappa: float, out: str = "", system: str = "", nr: int = 24
+) -> str:
+    """One half of the kappa = 0 comparison at ``nr``; writes its field."""
     import numpy as np
     from jax import numpy as jnp
 
-    _configure(0.0, system=system)
+    _configure(0.0, system=system, res={"ny": nr})
     import importlib
 
     from dnsjax.flows.registry import spec_for
@@ -672,7 +702,7 @@ WORKERS = {
     "reference": lambda a: _check_reference(),
     "metric": lambda a: _check_metric(a.kappa),
     "defect": lambda a: _check_defect(a.kappa),
-    "straight": lambda a: _check_straight(a.kappa, a.out, a.system),
+    "straight": lambda a: _check_straight(a.kappa, a.out, a.system, a.nr),
     "initial": lambda a: _check_initial(a.kappa),
     "continuity": lambda a: _check_continuity(a.kappa, a.tol),
     "dealias": lambda a: _check_dealias(a.kappa, a.variant, a.out),
@@ -692,8 +722,15 @@ CASES: list[tuple[str, str, list[str]]] = [
     ("continuity @ 1e-6", "continuity", ["--tol", "1e-6"]),
     ("continuity @ 1e-9", "continuity", ["--tol", "1e-9"]),
     ("continuity @ 1e-12", "continuity", ["--tol", "1e-12"]),
-    ("straight limit: pipe", "straight", ["--system", "pipe"]),
-    ("straight limit: curved-pipe", "straight", ["--system", "curved-pipe"]),
+    *(
+        (
+            f"straight limit: {s}, nr {n}",
+            "straight",
+            ["--system", s, "--nr", str(n)],
+        )
+        for n in STRAIGHT_NR
+        for s in ("pipe", "curved-pipe")
+    ),
     ("applied vs inferred driving", "driving", []),
     ("Dean structure", "dean", []),
 ]
@@ -717,7 +754,8 @@ def main(only: str | None, kappa: float) -> int:
                 *extra,
             ]
             if check in ("straight", "dealias"):
-                args += ["--out", f"{tmp}/{check}-{extra[1]}.npy"]
+                name = "-".join(extra[1::2])
+                args += ["--out", f"{tmp}/{check}-{name}.npy"]
             proc = subprocess.run(args, capture_output=True, text=True)
             tail = (proc.stdout + proc.stderr).strip().splitlines()
             note = tail[-1] if tail else "(no output)"
@@ -727,27 +765,45 @@ def main(only: str | None, kappa: float) -> int:
                 continue
             print(f"  PASS  {label}: {note}")
             passed += 1
-        # the straight-limit comparison needs both halves
-        both = [f"{tmp}/straight-pipe.npy", f"{tmp}/straight-curved-pipe.npy"]
-        if all(Path(p).exists() for p in both):
-            import numpy as np
+        # the straight-limit comparison needs both halves at both nr
+        import numpy as np
 
+        diff = {}
+        for n in STRAIGHT_NR:
+            both = [
+                f"{tmp}/straight-{s}-{n}.npy" for s in ("pipe", "curved-pipe")
+            ]
+            if not all(Path(p).exists() for p in both):
+                break
             a, b = (np.load(p) for p in both)
             ja, jb = (json.loads(Path(p + ".json").read_text()) for p in both)
-            rel = float(np.abs(a - b).max() / np.abs(a).max())
-            stat = max(
-                abs(ja[k] - jb[k]) / max(abs(ja[k]), 1e-30)
-                for k in ("E", "I", "Ub")
+            diff[n] = (
+                float(np.abs(a - b).max() / np.abs(a).max()),
+                max(
+                    abs(ja[k] - jb[k]) / max(abs(ja[k]), 1e-30)
+                    for k in ("E", "I", "Ub")
+                ),
             )
-            ok = rel < 1e-12 and stat < 1e-9
+        if len(diff) == len(STRAIGHT_NR):
+            (rel, stat), (rel2, stat2) = (diff[n] for n in STRAIGHT_NR)
+            ok = (
+                rel < STRAIGHT_TOL
+                and stat < STRAIGHT_STATS_TOL
+                and rel > STRAIGHT_FALL * rel2
+                and stat > STRAIGHT_FALL * stat2
+            )
+            note = (
+                f"{rel:.2e} -> {rel2:.2e} relative, diagnostics "
+                f"{stat:.1e} -> {stat2:.1e} (nr {STRAIGHT_NR[0]} -> "
+                f"{STRAIGHT_NR[1]})"
+            )
             print(
                 f"  {'PASS' if ok else 'FAIL'}  straight limit: "
-                f"|pipe - curved(kappa=0)| = {rel:.2e} relative, "
-                f"diagnostics agree to {stat:.1e}"
+                f"|pipe - curved(kappa=0)| = {note}"
             )
             passed += ok
             if not ok:
-                failures.append(("straight limit", f"{rel:.2e} / {stat:.1e}"))
+                failures.append(("straight limit", note))
         # the dealiasing comparison needs all three grids
         grids = {v: Path(f"{tmp}/dealias-{v}.npy") for v in _DEALIAS_GRIDS}
         if all(p.exists() for p in grids.values()):
@@ -780,6 +836,7 @@ if __name__ == "__main__":
     parser.add_argument("--system", default="curved-pipe")
     parser.add_argument("--out", default="")
     parser.add_argument("--variant", default="on")
+    parser.add_argument("--nr", type=int, default=24)
     args = parser.parse_args()
     if args.worker:
         print(WORKERS[args.worker](args))

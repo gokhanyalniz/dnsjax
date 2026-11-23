@@ -1001,7 +1001,11 @@ class CylindricalFlow:
     calling ``super().__post_init__()``, which builds the radial grid
     (half-CGL or rigged-CGL by default, per the resolved
     ``geo.grid_type``), the parity-reduced FD matrices, and all
-    per-mode IMM operators.
+    per-mode IMM operators.  The pair is a parallel profile,
+    ``(3, N, 1, 1)`` with component 1 (radial) zero in both, which the
+    convective base-flow coupling assumes
+    (:func:`._base.convective_base_coupling`); a total-field flow sets
+    both to zero.
 
     The velocity state is carried through the solver in the decoupled
     form `$(u_z, u_+, u_-)$`, `$u_\pm = u_r \pm i\,u_\theta$`, and in
@@ -1089,8 +1093,6 @@ class CylindricalFlow:
     cfl_inv_spacing: Array = field(init=False)
     base_flow: Array = field(init=False)
     curl_base_flow: Array = field(init=False)
-    base_flow_padded: Array = field(init=False)
-    curl_base_flow_padded: Array = field(init=False)
     base_flow_adv_padded: Array = field(init=False)
     D1_pos: YMatrix = field(init=False)
     D1_ghost: Array = field(init=False)

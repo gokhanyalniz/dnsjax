@@ -8,8 +8,21 @@ subprocess smoke tests cannot check directly:
 - **Split exactness**: the FFT-free base-flow coupling equals the
   base-flow part of the full nonlinear RHS to machine precision
   (``SPLIT_RTOL``), ``get_rhs(u) - l_bf(u) == get_rhs(u; U = 0)``
-  (checked with ``step.implicit_mean_coupling`` off) -- the explicit
-  AB2 forcing is the pure self-advection `$u' \times \omega'$`.
+  (checked with ``step.implicit_mean_coupling`` off, the zero profile
+  through ``frozen_profile_flow``) -- the explicit AB2 forcing is the
+  pure self-advection `$u' \times \omega'$`.
+- **The coupling's form** (per base-flow system, mean coupling off):
+  the convective ``l_bf`` plus the discrete gradient of
+  `$q = \mathbf{U}\cdot\mathbf{u}'$` and the product-rule defect
+  `$\delta\,\hat{\mathbf{e}}_1$`, both built from the geometry's own
+  `$D_1$` (the pipe's parity-reduced one included), equals the
+  rotational coupling to ``SPLIT_RTOL``
+  (:func:`_cnab2.check_coupling_identity`); and a streamwise velocity
+  on the streamwise-independent modes alone gets an exactly zero
+  wall-normal coupling (plane Couette, the pipe:
+  :func:`_cnab2.check_streamwise_independent`).  Both fail on a
+  rotational coupling.  A total-field flow's profile pair is
+  identically zero, so forming no base-flow coupling for it is exact.
 - **Mean-flow coupling reference**: with ``implicit_mean_coupling`` on
   (the default), ``l_bf`` gains exactly `$L_{mf} = \mathbf{u}
   \times \bar{\boldsymbol{\omega}} + \bar{\mathbf{u}} \times

@@ -34,11 +34,13 @@ The plane-Poiseuille mode's spectrum is also checked against closed
 forms. At $\alpha = 0$ a parallel profile enters the linear operator
 only through lift-up, so its eigenvalues are those of the Squire modes
 and the Stokes rolls, whatever the profile. The leading six are
-matched to $2 \times 10^{-6}$ with the base flow removed. With it they
-are held within $3 \times 10^{-3}$: the solver's base-flow coupling
-forms the gradient $\partial_y(\mathbf{U}\cdot\mathbf{u}')$ by the
-finite-difference product rule, which moves them (the Design notes of
-`dnsjax.geometries.wall_bounded._base`).
+matched to $2 \times 10^{-6}$, with the base flow as without it: the
+solver's convective base-flow coupling keeps that structure on the
+discrete operator (the Design notes of
+`dnsjax.geometries.wall_bounded._base`). Under `--slow` the pipe's mode
+$\alpha = 0$, $m = 1$ is held to the same profile independence, its
+leading six at the laminar profile within $5 \times 10^{-8}$ of those
+without a profile.
 
 Reynolds-number and length-scale conventions are chosen so the numbers
 are directly comparable without rescaling; where they are not obvious

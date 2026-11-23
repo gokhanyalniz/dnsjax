@@ -107,9 +107,16 @@ benchmarks and diagnostics are fixed on purpose.
   partial-tile path.
 - `diagnostics/gds_probe.py`: cluster diagnostic for the snapshot GDS
   path (`--cpu-smoke`).
-- `diagnostics/base_coupling_spectrum.py`: the base-flow coupling's
-  product-rule leak at streamwise-independent modes, per system,
-  against the `U = 0` spectrum and two alternative couplings.
+- `diagnostics/base_coupling_spectrum.py`: a streamwise-independent
+  mode's spectrum against the `U = 0` one, per system, under the
+  solver's convective base-flow coupling and the rotational and
+  exact-gradient forms built beside it.
+- `diagnostics/base_coupling_energy.py`: JAX-free energy bookkeeping
+  and operator norms of the two base-flow coupling forms.
+- `diagnostics/mean_mode_residual.py`: JAX-free bulk residual of the
+  self-advection's mean streamwise term on Cartesian snapshots (the
+  closure defect of `D1` against the quadrature), beside plane
+  Poiseuille's applied-minus-wall-shear driving gap.
 - `diagnostics/snapshot_holes.py`: JAX-free, metadata-only scan of an
   archive for the holes of writes that never landed; run it on the
   filesystem the run wrote, since a copy without holes always passes.

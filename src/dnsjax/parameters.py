@@ -138,9 +138,9 @@ divergence, legacy -> default:
 ==============  ===================  ===================
 flow            ``ny = 25``          ``ny = 97``
 ==============  ===================  ===================
-plane-couette   4.5e-2 -> 2.9e-16    1.1e-3 -> 1.6e-15
-taylor-couette  6.4e-2 -> 5.6e-16    5.7e-4 -> 1.9e-15
-pipe            2.8e-2 -> 1.1e-15    1.5e-5 -> 8.2e-15
+plane-couette   2.4e-2 -> 2.7e-16    3.3e-4 -> 1.8e-15
+taylor-couette  6.8e-2 -> 5.0e-16    5.6e-4 -> 2.1e-15
+pipe            1.3e-2 -> 1.2e-15    1.3e-5 -> 9.4e-15
 ==============  ===================  ===================
 
 Round-off everywhere, following no `$h^p$` law at all (the mild growth
@@ -151,31 +151,37 @@ at every ``--ny``.  These replace the operator-identity route's floors
 (4.2e-14 Cartesian, 8.0e-6 annular, 5.6e-5 pipe), each set by a
 commutator that route could not remove.  The wall-bounded *temporal*
 order is restored too: from a relaxed state, plane-Couette
-iterative-CN self-convergence goes from ``1.4e-2`` (``dt = 0.01``) at
-order ~0.5-0.8 on the legacy path to ``6.3e-6`` at order 2 on the
+iterative-CN self-convergence goes from ``1.3e-2`` (``dt = 0.01``) at
+order ~0.4-0.7 on the legacy path to ``6.3e-6`` at order 2 on the
 default, and Taylor-Couette and the pipe likewise (the divergence
 residual was the dominant projection-splitting error), pinned by
 ``tests/test_temporal_order.py``.
 
 *Price.*  Exact continuity is bought by *not* imposing the tangential
 momentum combination, so what continuity gains, that equation loses.
-Measured end to end on the Cartesian pair -- the same random IC
-stepped once by each scheme, differenced in the Helmholtz norm
-`$\max|\tilde H \delta|/\max|\tilde H u|$` -- the two answers differ by
-``2.4e-3`` (``ny = 25``) / ``3.2e-5`` (``ny = 97``) in the tangential
-pair and ``8.9e-3`` / ``1.8e-5`` in `$v$`: truncation-level, refining
-at roughly third to fourth order, with **no plateau** (the signature
-that would mean a formulation error rather than a truncation one).
-The ``CHI-MOM`` figure ``tests/test_imm_continuity.py`` prints
-(``4.5e-2`` / ``1.6e-3``) is a cruder upper bound on the same
-quantity.  Nothing reads the residual back -- the difference from the
-rejected projection below -- so it neither accumulates nor re-excites;
-the stepped energy budget in fact closes *tighter* on the default
-(``2.8e-3`` against the legacy path's ``5.1e-3``,
-``tests/test_energy_budget.py``), as it must when pressure does no
-work on an exactly solenoidal field.  There is no operator price (same
-`$D_1$`, same direct-fit `$D_2$`, same band) and operator storage
-*drops*; against that, `$L(Lv)$` is applied in the explicit half, and
+The two schemes' answers from one random IC differ at truncation
+level and converge under refinement with **no plateau** (the signature
+that would mean a formulation error rather than a truncation one).  The
+``CHI-MOM`` figure ``tests/test_imm_continuity.py`` prints, an upper
+bound on that difference in momentum units, is ``1.6e-2`` at
+``ny = 25`` and ``3.3e-4`` at ``ny = 97``.  Nothing reads the residual
+back -- the difference from the rejected projection below -- so it
+neither accumulates nor re-excites.  The stepped energy budget closes
+as tight or tighter on the default (``tests/test_energy_budget.py``:
+plane Couette ``2.6e-3`` against the legacy path's ``4.1e-3``, plane
+Poiseuille ``3.6e-4`` against ``6.2e-4``, Taylor-Couette and the pipe
+within 4 %).  Per Cartesian mode the pressure's discrete work is
+
+.. math::
+    \langle \mathbf{u}, G_h p\rangle = -\langle \nabla_h\cdot
+    \mathbf{u}, p\rangle + \mathrm{Re}\, v^H \left(W D_1 + D_1^T W
+    \right) p ,
+
+so on an exactly solenoidal field only the closure defect of `$D_1$`
+against the quadrature weights `$W$` is left (the cylindrical forms
+carry the radial weights).  There is no operator price (same `$D_1$`,
+same direct-fit `$D_2$`, same band) and operator storage *drops*;
+against that, `$L(Lv)$` is applied in the explicit half, and
 the reconstruction's `$1/k^2$` (`$1/(k_z^2 + m^2/r^2)$` in the
 cylindrical geometries) amplifies the gravest mode by `$1/k_{\min}$`
 (`$O(1-10)$` for typical boxes).
@@ -1357,9 +1363,9 @@ class TimeStepping(BaseModel):
       Stable well past the advective CFL; costs ``2 + num_corrector``
       RHS/FFT evaluations per step.
 
-      Wall-bounded split corrector (``split_corrector``, opt-in).  In
-      the rotational perturbation form the iterated RHS contains the
-      *linear* coupling -- ``L_bf``, the frame term, and (per
+      Wall-bounded split corrector (``split_corrector``, opt-in).  The
+      iterated RHS contains the *linear* coupling -- the base-flow
+      coupling ``L_bf``, the frame term, and (per
       ``implicit_mean_coupling``) ``L_mf`` -- i.e. exactly the FFT-free
       ``_l_bf`` the CN/AB2 scheme makes implicit.  The split corrector
       iterates that part FFT-free: each outer (FFT) iteration freezes
@@ -1396,31 +1402,28 @@ class TimeStepping(BaseModel):
       advective-CFL-limited -- a net win (~3x fewer FFTs) on
       CFL-limited (turbulent) runs.
 
-      Wall-bounded caveat and coupling corrector.  In the rotational
-      perturbation form the nonlinear term includes the *linear*
-      base-flow coupling ``L_bf = u' x curl(U) + U x omega'``, whose
-      ``U d(u')/dy`` piece is a wall-normal derivative.  On the
-      wall-clustered CGL grid (``dy ~ 1/N^2`` near the wall) treating
-      ``L_bf`` explicitly gives it a Chebyshev-type CFL ``dt <~ 1/N^2``
-      -- far below the advective limit and *amplitude-independent* -- so
-      a naive explicit-AB2 cnab2 blows up at CFL << 1 for moving-wall
-      flows (plane-Couette, Taylor-Couette, where ``U ~ O(1)`` at the
-      wall).  To restore the advective limit, wall-bounded cnab2 makes
-      only the *self-advection* ``u' x omega'`` explicit (AB2) and
-      treats ``L_bf`` implicitly (Crank-Nicolson) via an **FFT-free**
+      Wall-bounded caveat and coupling corrector.  The nonlinear term
+      includes the *linear* base-flow coupling, formed convectively,
+      ``L_bf = -(U . grad) u' - (u' . grad) U``: the base flow's
+      advection ``-i (k . U) u'`` of every Fourier mode, plus lift-up.
+      Explicit, its advective CFL would bound ``dt`` whatever the
+      fluctuation amplitude, so wall-bounded cnab2 makes only the
+      *self-advection* ``u' x omega'`` explicit (AB2) and treats
+      ``L_bf`` implicitly (Crank-Nicolson) via an **FFT-free**
       fixed-point corrector (re-evaluating only the matrix-free
       ``L_bf``), so ``corrector_tolerance`` /
-      ``max_corrector_iterations`` **do** apply here.  A step whose
-      coupling corrector fails to converge (its Picard rate reaches 1 --
-      only at ``dt`` well past the advective limit, e.g. plane-Couette
-      ``dt >~ 0.2``) automatically falls back to a full ``iterative-cn``
-      step (a stdout diagnostic is printed).
+      ``max_corrector_iterations`` **do** apply here.  That corrector is
+      a Picard iteration on the same advection, the moving-frame term
+      included: it contracts while ``c dt |k . (U - U_grid)|`` stays
+      below about 1 at the resolved wavenumbers, a base-flow CFL near
+      0.7 (measured: the ``dnsjax.timestep`` Design notes, "The cnab2
+      fallback").  A step whose coupling corrector fails to converge
+      automatically falls back to a full ``iterative-cn`` step (a
+      stdout diagnostic is printed).
 
       The residual ``dt`` bound is then the ordinary explicit
-      self-advection CFL of the *fluctuations* on the clustered grid
-      (stationary-wall flows -- Poiseuille, the pipe -- are bounded
-      only by this, their ``L_bf`` being mild as ``U -> 0`` at the
-      wall).  Where it binds is geometry-specific.  For the **pipe** it
+      self-advection CFL of the *fluctuations* on the clustered grid.
+      Where it binds is geometry-specific.  For the **pipe** it
       is the *near-axis azimuthal* advection at the innermost radial
       node ``r_0 ~ pi/(2 ny)`` of the rigged-CGL grid,
       ``CFL_th = dt |u_th(r_0)| nz/(2 pi r_0)``: linear in ``nz`` and in
@@ -1446,13 +1449,12 @@ class TimeStepping(BaseModel):
       corrector and the split iterative-cn one -- every FFT-free
       corrector reads ``_l_bf``) additionally folds the coupling with
       the *instantaneous mean flow* --
-      ``L_mf = u' x curl(mean u') + (mean u') x omega'``, the same
-      cross-product structure as ``L_bf`` with the time-varying mean
-      profile ``extract_mean_mode(u')`` in place of ``U`` -- into the
+      ``L_mf = u' x curl(mean u') + (mean u') x omega'``, the coupling
+      to the time-varying mean profile ``extract_mean_mode(u')`` in the
+      rotational form of the self-advection it is part of -- into the
       implicit coupling term, still FFT-free (the mean mode is a
-      ``psum``; each geometry ``_l_bf`` adds the mean profiles onto the
-      base-flow profiles, the coupling being linear in the profile
-      pair).  The explicit AB2 remainder is then the pure
+      ``psum``; each geometry's ``_l_bf`` adds it to the base-flow
+      coupling).  The explicit AB2 remainder is then the pure
       fluctuation-fluctuation advection: the mean-flow *distortion*
       (streaks; for a total-field flow the entire evolving mean
       profile, whose ``L_bf`` is otherwise zero) no longer rides the

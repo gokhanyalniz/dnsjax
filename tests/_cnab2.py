@@ -11,7 +11,6 @@ rest of the worker's claims and brings its split check as the case's
 
 from __future__ import annotations
 
-import copy
 import importlib
 import os
 import sys
@@ -27,7 +26,8 @@ AMP, SMOOTH, SEED = 0.1, 0.4, 1
 # The wall-normal pair of the random IC, at the model defaults
 # (``init.random_wall_smoothness`` / ``random_wall_confinement``).
 WALL_SMOOTH, WALL_CONF = 0.4, 0.14
-# Machine-precision bound for the split, relative to max|rhs|.
+# Machine-precision bound for the split, relative to max|rhs|, and for
+# the coupling identity, relative to its rotational side.
 SPLIT_RTOL = 5e-13
 
 
@@ -82,6 +82,129 @@ def configure(system: str, case: dict) -> None:
     )
     padded_res.set_padded_resolution(params)
     configure_jax_platform(platform_from_argv())
+
+
+# ── the base-flow coupling's form ────────────────────────────────
+
+
+def _physical(state, cylindrical: bool):
+    """The physical triad of a solver-basis velocity (its first slots)."""
+    from dnsjax.geometries.wall_bounded._base import from_pm_basis
+
+    return from_pm_basis(state) if cylindrical else state
+
+
+def check_coupling_identity(gmod, spec, state, l_bf, fourier_, flow_):
+    r"""The convective coupling is the rotational one less its gradient.
+
+    *l_bf* is ``_l_bf(state)`` with ``step.implicit_mean_coupling`` off:
+    the convective coupling `$L$` plus the moving-frame term.  With
+    `$q = \mathbf{U}\cdot\mathbf{u}'$`, the discrete gradient
+    `$G q = (\mathrm{i}k_0 q, D_1 q, \mathrm{i}k_2 q)$` and the product-rule
+    defect `$\delta = U_0' u_0 + U_0 D_1 u_0 + U_2' u_2 + U_2 D_1 u_2 -
+    D_1 q$`, the rotational coupling `$\mathbf{u}'\times\mathbf{c} +
+    \mathbf{U}\times\boldsymbol{\omega}_h$` (the geometry's own curl
+    `$\boldsymbol{\omega}_h$`) is `$L + G q + \delta\,\hat{\mathbf{e}}_1$`
+    as algebra, for any profile pair, so they must agree to rounding.
+    Every `$D_1$` is the geometry's, the pipe's parity-reduced one with
+    each field's parity, and `$U_0' = -c_2$`, `$U_2' = c_0 - U_2/r$` in the
+    cylindrical triad (`$c_0$` alone in the Cartesian one): the check pins
+    the curvature algebra and every sign of the convective form.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from dnsjax.geometries.wall_bounded._base import (
+        apply_y_matrix,
+        base_flow_coupling,
+    )
+    from dnsjax.parameters import derived_params
+
+    cylindrical = spec.geometry != "cartesian"
+    u = _physical(state, cylindrical)
+    lin = _physical(jnp.asarray(l_bf), cylindrical)
+    U, c = flow_.base_flow, flow_.curl_base_flow
+    if cylindrical:
+        inv_r = flow_.inv_r[:, None, None]
+        k0, k2 = fourier_.kz, fourier_.m * inv_r
+        dU2 = c[0] - U[2] * inv_r
+    else:
+        k0, k2 = fourier_.kx, fourier_.kz
+        dU2 = c[0]
+    dU0 = -c[2]
+    if spec.geometry == "cylindrical":
+        from dnsjax.geometries.wall_bounded._cylindrical_stepping import (
+            _parity_y_matvec,
+        )
+
+        even = fourier_.m_is_even * 2 - 1  # (-1)^m: u_z and q
+
+        def d1(x, sign):
+            return _parity_y_matvec(flow_.D1_pos, flow_.D1_ghost, x, sign)
+
+        sign0, sign2 = even, -even
+    else:
+
+        def d1(x, sign):
+            return apply_y_matrix(flow_.D1, x)
+
+        sign0 = sign2 = None
+    q = U[0] * u[0] + U[2] * u[2]
+    delta = (
+        dU0 * u[0]
+        + U[0] * d1(u[0], sign0)
+        + dU2 * u[2]
+        + U[2] * d1(u[2], sign2)
+        - d1(q, sign0)
+    )
+    lhs = lin + jnp.array([1j * k0 * q, d1(q, sign0) + delta, 1j * k2 * q])
+    rot = base_flow_coupling(u, gmod._curl_fn(u, fourier_, flow_), U, c)
+    u_grid = derived_params.u_grid
+    if u_grid != 0:
+        rot = rot + (1j * u_grid) * k0 * u
+    scale = float(np.max(np.abs(np.asarray(rot))))
+    assert np.isfinite(scale) and scale > 0
+    diff = float(np.max(np.abs(np.asarray(lhs - rot))))
+    assert diff <= SPLIT_RTOL * scale, (
+        f"{spec.system}: L + G q + delta e_1 != rotational coupling "
+        f"(max diff {diff:.3e}, scale {scale:.3e})"
+    )
+    print(
+        f"{spec.system}: L + G q + delta e_1 == rotational coupling to "
+        f"{diff / scale:.2e}"
+    )
+
+
+def check_streamwise_independent(spec, state, l_bf_fn, fourier_, flow_):
+    r"""A streamwise velocity alone, off every streamwise wavenumber.
+
+    At `$k_x = 0$` (the pipe's axial `$k_z = 0$`) a parallel profile
+    enters the continuum coupling only through lift-up, so a field
+    `$(u', 0, 0)$` there feels no wall-normal coupling at all.  The
+    convective form makes that exact discretely -- its wall-normal
+    component is `$-\mathrm{i}a\,v'$` -- where the rotational one leaves
+    the product-rule defect `$\delta$` there.  *l_bf_fn* is ``_l_bf``
+    with ``step.implicit_mean_coupling`` off.
+    """
+    import jax.numpy as jnp
+    import numpy as np
+
+    from dnsjax.geometries.wall_bounded._base import to_pm_basis
+
+    cylindrical = spec.geometry != "cartesian"
+    u = _physical(state, cylindrical)
+    # Component 0 is the streamwise (axial) one in both families, and
+    # the last spectral axis carries its wavenumber.
+    streak = jnp.zeros_like(u).at[0, :, :, 0].set(u[0, :, :, 0])
+    assert float(np.max(np.abs(np.asarray(streak)))) > 0
+    solver = to_pm_basis(streak) if cylindrical else streak
+    wall = _physical(l_bf_fn(solver, fourier_, flow_), cylindrical)[1]
+    peak = float(np.max(np.abs(np.asarray(wall))))
+    assert peak == 0.0, (
+        f"{spec.system}: a streamwise-independent streamwise field has a "
+        f"wall-normal coupling of {peak:.3e} (exactly zero expected)"
+    )
+    print(f"{spec.system}: streamwise-independent streak: no v coupling")
 
 
 # ── jaxpr FFT-count traversal ────────────────────────────────────
@@ -256,26 +379,43 @@ def worker(system: str, case: dict) -> None:
             print(f"{system}: mean of curl == curl of mean (D1 reference)")
 
         if spec.total_field:
-            # Total-field flow: base_flow = 0 => without the mean
-            # coupling l_bf is identically 0; with it, l_bf == L_mf.
+            # Total-field flow: no profile, so no base-flow coupling is
+            # formed (``_base.has_base_profile``), which is right only
+            # while its profile pair is zero; without the mean coupling
+            # l_bf is identically 0, with it l_bf == L_mf.
+            for name in ("base_flow", "curl_base_flow"):
+                peak = float(np.max(np.abs(np.asarray(getattr(flow_, name)))))
+                assert peak == 0.0, (
+                    f"{system}: total-field {name} != 0 (max {peak:.3e})"
+                )
             assert np.max(np.abs(l_bf)) == 0.0, (
                 f"{system}: l_bf != 0 (max {np.max(np.abs(l_bf)):.3e})"
             )
-            print(f"{system}: l_bf == 0 exactly (total-field, L_mf off)")
+            print(f"{system}: zero profile pair; l_bf == 0 exactly (L_mf off)")
         else:
-            # Zero-base-flow reference: the same ``_get_rhs`` on a
-            # shallow flow copy with zeroed ``base_flow_padded`` /
-            # ``curl_base_flow_padded`` (identical transforms, so the
-            # difference isolates exactly the coupling terms), and the
-            # moving-frame speed zeroed too (pipe / plane-Poiseuille
-            # default to the bulk frame), so the reference is the pure
-            # self-advection u' x omega' and the check covers the frame
-            # term's rhs/l_bf cancellation.
-            flow0 = copy.copy(flow_)
-            flow0.base_flow_padded = jnp.zeros_like(flow_.base_flow_padded)
-            flow0.curl_base_flow_padded = jnp.zeros_like(
-                flow_.curl_base_flow_padded
+            from dnsjax.geometries.wall_bounded._base import (
+                frozen_profile_flow,
             )
+
+            check_coupling_identity(gmod, spec, state, l_bf, fourier_, flow_)
+            if spec.geometry != "annular":
+                params.step.implicit_mean_coupling = False
+                try:
+                    check_streamwise_independent(
+                        spec, state, gmod._l_bf, fourier_, flow_
+                    )
+                finally:
+                    params.step.implicit_mean_coupling = True
+
+            # Zero-base-flow reference: the same ``_get_rhs`` on a
+            # shallow flow copy with a zero profile pair (identical
+            # transforms, so the difference isolates exactly the
+            # coupling terms), and the moving-frame speed zeroed too
+            # (pipe / plane-Poiseuille default to the bulk frame), so
+            # the reference is the pure self-advection u' x omega' and
+            # the check covers the frame term's rhs/l_bf cancellation.
+            zeros = jnp.zeros_like(flow_.base_flow)
+            flow0 = frozen_profile_flow(flow_, zeros, zeros)
             u_grid = derived_params.u_grid
             derived_params.u_grid = 0
             try:

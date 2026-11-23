@@ -146,6 +146,7 @@ from ._base import (
     apply_y_matrix,
     base_flow_coupling,
     build_wall_bounded_stepper,
+    convective_base_coupling,
     extract_mean_mode,
     extract_mean_modes,
     frozen_profile_flow,  # noqa: F401 — re-exported
@@ -153,11 +154,13 @@ from ._base import (
     get_norm,  # noqa: F401 — re-exported
     get_norm2,
     get_pert_enstrophy,  # noqa: F401 — re-exported
+    has_base_profile,
     integrate_scalar,  # noqa: F401 — re-exported
     pad_base_flow,  # noqa: F401 — re-exported
     phys_to_spec,  # noqa: F401 — re-exported
     quadrature_weights,
     spec_to_phys,  # noqa: F401 — re-exported
+    zero_coupling,
 )
 
 
@@ -492,7 +495,10 @@ class CartesianFlow:
     calling ``super().__post_init__()``, which builds the wall-normal
     grid (``ys``; CGL by default), its quadrature weights
     (``y_weights``), the finite-difference matrices, and all per-mode
-    IMM operators.
+    IMM operators.  The pair is a parallel profile, ``(3, N, 1, 1)``
+    with component 1 zero in both, which the convective base-flow
+    coupling assumes (:func:`._base.convective_base_coupling`); a
+    total-field flow sets both to zero.
 
     Attributes
     ----------
@@ -533,8 +539,6 @@ class CartesianFlow:
     cfl_inv_spacing: Array = field(init=False)
     base_flow: Array = field(init=False)
     curl_base_flow: Array = field(init=False)
-    base_flow_padded: Array = field(init=False)
-    curl_base_flow_padded: Array = field(init=False)
     base_flow_adv_padded: Array = field(init=False)
     D1: YMatrix = field(init=False)
     D2: YMatrix = field(init=False)
@@ -1088,68 +1092,80 @@ def _curl_fn(
     return jnp.array([omega_x, omega_y, omega_z])
 
 
+def _linear_coupling(
+    state: Array, fourier_: Fourier, flow_: CartesianFlow
+) -> Array | None:
+    r"""The base-flow coupling and the moving-frame term, spectral.
+
+    `$L(\mathbf{U}; \mathbf{u}') = -\mathrm{i}(k_x U_x + k_z U_z)
+    \mathbf{u}' + v'\,(c_z, 0, -c_x)$`
+    (:func:`._base.convective_base_coupling`), for a flow with a base
+    profile, plus the frame term `$+ i k_x U_{grid} \mathbf{u}'$` in a
+    moving frame (``derived_params.u_grid``): mode-diagonal, FFT-free and
+    free of wall-normal derivatives.  The two terms :func:`_get_rhs_core`
+    and :func:`_l_bf` share, the frame term on a line of its own so that
+    it survives for a flow without a profile.  ``None`` when neither
+    applies.
+    """
+    out = None
+    if has_base_profile():
+        out = convective_base_coupling(
+            state,
+            flow_.base_flow,
+            flow_.curl_base_flow,
+            fourier_.kx,
+            fourier_.kz,
+        )
+    u_grid = derived_params.u_grid
+    if u_grid != 0:
+        frame = (1j * u_grid) * fourier_.kx * state
+        out = frame if out is None else out + frame
+    return out
+
+
 def _l_bf(
     state: Array,
     fourier_: Fourier,
     flow_: CartesianFlow,
 ) -> Array:
-    r"""The linear base-flow coupling, FFT-free.
+    r"""The linear coupling, FFT-free.
 
-    `$\mathbf{u}' \times \nabla\times\mathbf{U} + \mathbf{U} \times
-    \boldsymbol{\omega}'$` (:func:`._base.base_flow_coupling`), evaluated
-    entirely in spectral space: the base flow `$\mathbf{U}$` and its curl
-    are `$y$`-only profiles (``flow.base_flow`` /
-    ``flow.curl_base_flow``, shape ``(3, Ny, 1, 1)``), so multiplying by
-    them is a wall-normal-pointwise multiply that does not mix the
-    `$(k_x, k_z)$` modes -- no Fourier transform (and, since they are
-    `$k_x = k_z = 0$`, no dealiasing either, so this equals the
-    corresponding physical-space terms inside :func:`get_nonlin`
-    exactly).  `$\boldsymbol{\omega}' = \nabla\times\mathbf{u}'$` reuses
-    :func:`_curl_fn` (also FFT-free).
-
-    The CN/AB2 scheme (``step.scheme == "cnab2"``) advances this
-    *linear* term implicitly (Crank-Nicolson) while the pure
-    self-advection `$\mathbf{u}' \times \boldsymbol{\omega}' =
-    \text{get\_rhs} - L_{bf}$` stays explicit (Adams-Bashforth) --
-    the base-flow coupling carries the stiff wall-normal derivative
-    `$U\,\partial_y u'$` that would otherwise impose a `$1/N^2$`
-    time-step limit on the wall-clustered grid.  See the
-    ``step_cnab2`` docstring in :mod:`dnsjax.timestep`.
-
-    In a moving frame (``derived_params.u_grid``) the convective
-    frame term `$+ i k_x U_{grid} \mathbf{u}'$` -- the same
-    expression ``_get_rhs_core`` adds -- is included here, so CN/AB2
-    integrates it implicitly and the explicit split stays the pure
-    self-advection.
-
-    With ``params.step.implicit_mean_coupling`` (default on) the
+    The base-flow coupling and the moving-frame term
+    (:func:`_linear_coupling`), the same expressions :func:`_get_rhs_core`
+    adds, and with ``params.step.implicit_mean_coupling`` (default on) the
     *instantaneous mean-flow* coupling `$L_{mf} = \mathbf{u}' \times
     \nabla\times\bar{\mathbf{u}}' + \bar{\mathbf{u}}' \times
-    \boldsymbol{\omega}'$` is folded in by adding the mean profiles
-    onto the base-flow profiles (the coupling is linear in the
-    profile pair).  `$\bar{\mathbf{u}}' =$` ``extract_mean_mode(u')``
-    is a ``psum`` (FFT-free), and `$\nabla\times\bar{\mathbf{u}}' =
+    \boldsymbol{\omega}'$` (:func:`._base.base_flow_coupling`), the mean
+    part of the rotational self-advection that
+    :func:`~dnsjax.rhs.get_nonlin` forms in physical space.
+    `$\bar{\mathbf{u}}' =$` ``extract_mean_mode(u')`` is a ``psum``
+    (FFT-free), and `$\nabla\times\bar{\mathbf{u}}' =
     \overline{\boldsymbol{\omega}}'$` because the curl is linear and
-    mode-diagonal -- no extra derivative needed.  See the
-    ``TimeStepping`` docstring in :mod:`dnsjax.parameters` for the
-    split-consistency argument.
+    mode-diagonal, so the mean coupling costs one :func:`_curl_fn` and one
+    collective; with it off, ``_l_bf`` forms neither.
+
+    The CN/AB2 scheme (``step.scheme == "cnab2"``) and the split
+    corrector advance this *linear* term implicitly (Crank-Nicolson)
+    while the explicit remainder `$\text{get\_rhs} - L_{bf}$` is the
+    self-advection less its mean part (``step_cnab2`` in
+    :mod:`dnsjax.timestep`): implicit, neither the base flow's advective
+    CFL `$|k_x U_x + k_z U_z|\,\Delta t$` nor the mean flow's bounds the
+    step.  See the ``TimeStepping`` docstring in :mod:`dnsjax.parameters`
+    for the split-consistency argument.  A flow with nothing to form
+    (no profile, mean coupling off, laboratory frame) gets zeros.
     """
-    omega = _curl_fn(state, fourier_, flow_)
-    base = flow_.base_flow
-    curl_base = flow_.curl_base_flow
+    out = _linear_coupling(state, fourier_, flow_)
     if params.step.implicit_mean_coupling:
         # One collective for the pair: this runs once per corrector
         # iteration under cnab2 / the split corrector, and the psum is
         # latency-bound (:func:`extract_mean_modes`).
+        omega = _curl_fn(state, fourier_, flow_)
         mean_u, mean_om = extract_mean_modes(state, omega)
-        base = base + mean_u[:, :, None, None]
-        curl_base = curl_base + mean_om[:, :, None, None]
-    l_bf = base_flow_coupling(state, omega, base, curl_base)
-    # Moving frame: the convective-form frame term (docstring).
-    u_grid = derived_params.u_grid
-    if u_grid == 0:
-        return l_bf
-    return l_bf + (1j * u_grid) * fourier_.kx * state
+        l_mf = base_flow_coupling(
+            state, omega, mean_u[:, :, None, None], mean_om[:, :, None, None]
+        )
+        out = l_mf if out is None else out + l_mf
+    return zero_coupling() if out is None else out
 
 
 # Per-direction CFL column names, matching the physical-space
@@ -1165,29 +1181,30 @@ def _get_rhs_core(
 ) -> Array | tuple[Array, dict[str, Array]]:
     r"""Evaluate non-linear RHS terms (optionally measured).
 
-    In a moving frame (``derived_params.u_grid`` `$= U_{grid} \ne
-    0$`) the convective-form frame term `$+ i k_x U_{grid}
-    \mathbf{u}'$` is added spectrally -- mode-diagonal and
+    The rotational self-advection `$\mathbf{u}' \times
+    \boldsymbol{\omega}'$` (:func:`~dnsjax.rhs.get_nonlin`, on the padded
+    physical grid) plus, spectrally, the convective base-flow coupling
+    and the moving-frame term `$+ i k_x U_{grid} \mathbf{u}'$`
+    (:func:`_linear_coupling`): mode-diagonal, and the frame term
     divergence-free, so the pressure projection is untouched (see
     :func:`~dnsjax.geometries.wall_bounded._base.pad_base_flow`).
     """
     rhs = get_nonlin(
         state,
-        flow_.base_flow_padded,
-        flow_.curl_base_flow_padded,
+        None,
+        None,
         spec_to_phys_2d,
         phys_to_spec_2d,
         lambda s: _curl_fn(s, fourier_, flow_),
         measure_fn,
     )
-    u_grid = derived_params.u_grid
-    if u_grid == 0:
+    linear = _linear_coupling(state, fourier_, flow_)
+    if linear is None:
         return rhs
-    frame = (1j * u_grid) * fourier_.kx * state
     if measure_fn is None:
-        return rhs + frame
+        return rhs + linear
     nonlin, measurements = rhs
-    return nonlin + frame, measurements
+    return nonlin + linear, measurements
 
 
 def _get_rhs(

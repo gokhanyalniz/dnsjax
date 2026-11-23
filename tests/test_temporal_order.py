@@ -32,7 +32,7 @@ in-process on 1 forced CPU device (no ``mpirun``), one subprocess per
   the default is second order (every slope at least
   ``DEFAULT_ORDER_MIN``), and that it strictly improves both the error
   size and its decay rate over the legacy primitive path (measured at
-  ``dt = 0.01``: legacy 1.4e-2 at orders 0.54 / 0.76 -> default
+  ``dt = 0.01``: legacy 1.3e-2 at orders 0.44 / 0.72 -> default
   6.3e-6 at 2.02 / 2.08).  Only the legacy path falls short of order
   2 -- its projection splitting sets its order -- which is why the
   study above compares schemes rather than dts.
@@ -43,7 +43,7 @@ in-process on 1 forced CPU device (no ``mpirun``), one subprocess per
   `$\Phi^n$` wall rows recomputed from the carried `$u_\pm$` state.
   Both are order-preserving only if the corrector converges to the
   fully coupled scheme, which is what this study pins (measured:
-  legacy 4.3e-2 at 0.43 / 0.65 -> default 4.5e-6 at 2.02 / 2.07).
+  legacy 4.5e-2 at 0.39 / 0.64 -> default 4.5e-6 at 2.02 / 2.07).
 - **pipe, ``res.consistent_imm`` contrast**: the third and last
   default mechanism -- the spin quad `$(\Phi_\pm, \omega_\pm)$` over
   the existing `$H_{k\pm}$` families, with the recovery coupling
@@ -53,7 +53,7 @@ in-process on 1 forced CPU device (no ``mpirun``), one subprocess per
   neither study above implies its order: re-deriving the difference
   halves from the velocity every step would hold it at first order
   at this resolution (the ``_cylindrical_stepping`` Design notes).
-  Measured: legacy 1.1e-2 at 0.87 / 0.97 -> default 4.1e-5 at
+  Measured: legacy 6.3e-3 at 0.63 / 0.81 -> default 4.1e-5 at
   2.02 / 2.07.
 
 Every wall-bounded run first **relaxes** the random IC: 0.05 time
@@ -63,7 +63,7 @@ tangential velocity satisfies the *discrete* constraints only to
 truncation, and the first steps project that mismatch out -- an
 `$O(\Delta t)$` global error of the IC, not of the scheme.  Started
 from the raw IC, the default formulation measures order ~1.2 here
-(3.6e-5 at ``dt = 0.01``), an error of the IC and not a projection
+(5.2e-5 at ``dt = 0.01``), an error of the IC and not a projection
 splitting; from the relaxed IC it is second order in all three
 geometries, and only the legacy path's genuine splitting error keeps
 it below.
@@ -113,7 +113,7 @@ shows up directly here.
   Hk/IMM rebuild, and iterative-CN under mid-run ``set_dt``.  The
   change count must stay fixed because the wall-bounded IMM
   projection-splitting error -- the schemes' *shared*, dominant
-  absolute error on the legacy path both proxies run (1.4e-2 at
+  absolute error on the legacy path both proxies run (1.3e-2 at
   ``dt = 0.01``, the contrast study's legacy row; the periodic
   projection is algebraically exact and has no analogue) --
   decorrelates between the schemes by `$O(\Delta t^2)$` per dt

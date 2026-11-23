@@ -75,17 +75,16 @@ PIPE_STEPS = 10
 # bounds are pinned at (module docstring).  Measured, seed 7:
 #
 #     ny    plane-couette legacy / default  taylor-couette legacy / default
-#     25    4.48e-02 / 2.91e-16             6.39e-02 / 5.62e-16
-#     97    1.11e-03 / 1.63e-15             5.66e-04 / 1.92e-15
+#     25    2.44e-02 / 2.72e-16             6.78e-02 / 4.97e-16
+#     97    3.27e-04 / 1.79e-15             5.62e-04 / 2.14e-15
 #
-# and, on the pipe's rolls IC (PIPE_STEPS steps), 2.84e-02 / 1.08e-15
-# at ny = 25 and 1.51e-05 / 8.24e-15 at ny = 97.
+# and, on the pipe's rolls IC (PIPE_STEPS steps), 1.25e-02 / 1.17e-15
+# at ny = 25 and 1.27e-05 / 9.42e-15 at ny = 97.
 #
 # The legacy residual **falls** with resolution in every geometry
-# (~40x over 25 -> 97 on plane-couette, at each of seeds
-# 7/11/23; ~110x on taylor-couette and ~1900x on the pipe).  Every
-# default one stays at round-off (the mild ny growth is the longer
-# `$D_1$` dot product).
+# (~75x over 25 -> 97 on plane-couette, ~120x on taylor-couette and
+# ~1000x on the pipe).  Every default one stays at round-off (the mild
+# ny growth is the longer `$D_1$` dot product).
 #
 # The legacy numbers depend on the IC's wall-normal smoothness:
 # ``random_field.wall_normal_filter`` keeps grid-white Nyquist
@@ -270,16 +269,14 @@ def _worker(system: str, consistent_imm: bool, ny: int) -> None:
         #   `$\max|\tilde H \delta| / \max|\tilde H u|$` with
         #   `$\delta = (i k_x, i k_z)\,Q/k^2$`, i.e. this step's own
         #   divergence residual expressed in momentum units
-        #   (4.5e-2 at ny = 25 -> 1.6e-3 at ny = 97).  It is only a
+        #   (1.6e-2 at ny = 25 -> 3.3e-4 at ny = 97).  It is only a
         #   bound because it assumes all of Q lands in the tangential
-        #   pair at fixed v; differencing the two schemes' stepped
-        #   states directly gives 2.4e-3 / 3.2e-5, ~20x smaller.  Why
-        #   the residual is harmless (truncation-level, refining, read
-        #   back by no solve): the ``parameters`` Design notes
-        #   ("Consistent influence matrix", *Price*); a post-hoc
-        #   projection relocating the same residual *while* the solve
-        #   still imposes chi-momentum is unstable (the
-        #   ``_imm_iteration`` docs).
+        #   pair at fixed v.  Why the residual is harmless
+        #   (truncation-level, refining, read back by no solve): the
+        #   ``parameters`` Design notes ("Consistent influence
+        #   matrix", *Price*); a post-hoc projection relocating the
+        #   same residual *while* the solve still imposes chi-momentum
+        #   is unstable (the ``_imm_iteration`` docs).
         #
         # Interior rows and the k = 0 plane excluded, like the
         # divergence measure.

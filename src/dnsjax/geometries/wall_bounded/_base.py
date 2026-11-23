@@ -67,9 +67,18 @@ hence projection-neutral and non-stiff.  The rotational split
 \mathbf{u}')$` (rejected) makes an explicit `$c\,\partial_y u'$` half
 of it, which is wall-stiff and unstable.
 
-**The base-flow coupling's gradient part.**  In the continuum
-:func:`base_flow_coupling` is the convective coupling plus a gradient
-the pressure absorbs,
+**The base-flow coupling's form.**  Each geometry adds the linear
+coupling to the base profile spectrally, in the convective form of
+:func:`convective_base_coupling`, beside the rotational self-advection
+`$\mathbf{u}'\times\boldsymbol{\omega}'$` of :func:`dnsjax.rhs.get_nonlin`;
+the mean-flow part of ``_l_bf`` (``step.implicit_mean_coupling``) stays
+rotational (:func:`base_flow_coupling`), the mean part of that
+self-advection.  A trajectory stored before 2026-11-22, or a digit
+quoted from one, carries the rotational coupling below and differs
+from the convective one's at truncation level.
+
+In the continuum the rotational coupling is the convective one plus a
+gradient the pressure absorbs,
 
 .. math::
     \mathbf{u}' \times \nabla\times\mathbf{U} + \mathbf{U} \times
@@ -79,8 +88,8 @@ the pressure absorbs,
 
 Its wall-normal component forms `$\partial_y q$` by the product rule,
 from the curl's `$D_1\mathbf{u}'$` and the profile's `$D_1\mathbf{U}$`.
-For the Cartesian `$\mathbf{U} = (U_x, 0, U_z)(y)$` the coupling is
-then the convective one plus the discrete gradient
+For the Cartesian `$\mathbf{U} = (U_x, 0, U_z)(y)$` the rotational
+coupling is then the convective one plus the discrete gradient
 `$(i k_x q, D_1 q, i k_z q)$` plus `$(0, \delta, 0)$`, with
 
 .. math::
@@ -88,52 +97,177 @@ then the convective one plus the discrete gradient
     - D_1 (U_x u + U_z w) ,
 
 the finite-difference product-rule defect, `$O(h^p)$` on a smooth
-field.  The pressure elimination removes the discrete gradient and
-nothing more (the `$v$`-`$\omega_y$` sources annihilate
-`$(i k_x q, D_1 q, i k_z q)$` for any `$q$`, and so does the primitive
-scheme's Poisson solve), so `$\delta$` stays in the dynamics as a
-`$u' \to v'$` coupling: the default step's `$\varphi$` source carries
-`$-k^2 \delta$`.  The cylindrical and annular couplings form their
-`$\partial_r q$` the same way.
+field; the cylindrical `$\delta_r$` takes `$(U_z, U_\theta)$` and
+`$(u_z, u_\theta)$` for the two pairs, with
+`$U_\theta' = (\nabla\times\mathbf{U})_z - U_\theta/r$` (the identity in
+all three geometries: ``tests/_cnab2.py``).  The pressure elimination
+removes the discrete gradient and nothing more (the `$v$`-`$\omega_y$`
+sources annihilate `$(i k_x q, D_1 q, i k_z q)$` for any `$q$`), so with
+the rotational coupling `$\delta$` would stay in the dynamics as a
+`$u' \to v'$` coupling: the default step's `$\varphi$` source would
+carry `$-k^2 \delta$`.
 
-At a streamwise-independent mode it can dominate the spatial error.
-The continuum operator there is block-triangular, the profile entering
-only through lift-up, `$-v' U'$`, so its spectrum does not depend on
-`$\mathbf{U}$`: in a plane channel, the Squire modes
-`$-(k^2 + (n\pi/2)^2)/Re$` and the Stokes rolls.  `$\delta$` closes
-the loop from `$u'$` back to `$v'$`, and with an `$O(1)$` lift-up
-across an `$O(1/Re)$` streak-roll eigenvalue gap, the eigenvalues move
-by about `$Re$` times the defect.  Measured through the
-transient-growth driver, which extracts the solver's own linear step
-(a zero profile file against the laminar one): the leading six
-eigenvalues' relative departure from the same step's at
-`$\mathbf{U} = 0$` (on the first row those match the closed forms to
-`$1.3\times10^{-7}$`):
+*Spectrum.*  At a streamwise-independent mode the continuum operator is
+block-triangular, the profile entering only through lift-up,
+`$-v' U'$`, so its spectrum does not depend on `$\mathbf{U}$`: in a
+plane channel, the Squire modes `$-(k^2 + (n\pi/2)^2)/Re$` and the
+Stokes rolls.  The convective coupling keeps that structure discretely.
+The rotational one's `$\delta$` closes the loop from `$u'$` back to
+`$v'$`, and with an `$O(1)$` lift-up across an `$O(1/Re)$` streak-roll
+eigenvalue gap, the eigenvalues move by about `$Re$` times the defect.
+Measured through the transient-growth driver, which extracts the
+solver's own linear step (a zero profile file against the laminar one;
+``lab/scripts/diagnostics/base_coupling_spectrum.py``, which builds the
+rotational coupling beside the solver's): the leading six eigenvalues'
+relative departure from the same step's at `$\mathbf{U} = 0$` (on the
+first row those match the closed forms to `$1.3\times10^{-7}$`):
 
-================  ==============  =========  ======================
-flow, `$Re$`      mode            ny / p     departure
-================  ==============  =========  ======================
-Poiseuille, 1000  `$(0, 2.05)$`   80 / 6     7.7e-6 to 2.0e-3
-Poiseuille, 1000  `$(0, 2.05)$`   383 / 8    2.4e-11 to 6.6e-10
-Couette, 1000     `$(0, 1.6)$`    80 / 6     9.0e-6 to 3.1e-4
-pipe, 3000        `$(0, 1)$`      72 / 6     8.6e-7 to 1.2e-4
-================  ==============  =========  ======================
+================  =========  =======  ==================  ==================
+flow, `$Re$`      mode       ny / p   rotational          convective
+================  =========  =======  ==================  ==================
+Poiseuille, 1000  (0, 2.05)  80 / 6   7.7e-6 to 2.0e-3    7.4e-11 to 6.2e-10
+Poiseuille, 1000  (0, 2.05)  383 / 8  2.4e-11 to 6.6e-10  9.7e-11 to 7.5e-10
+Couette, 1000     (0, 1.6)   80 / 6   9.0e-6 to 3.1e-4    1.5e-11 to 3.1e-10
+pipe, 3000        (0, 1)     72 / 6   8.6e-7 to 1.2e-4    1.1e-10 to 4.8e-10
+================  =========  =======  ==================  ==================
 
-(``ny / p``: ``res.ny`` or ``res.nr``, and ``res.fd_order``; the
-mode is `$(k_x, k_z)$`, or the pipe's `$(\alpha, m)$`).  The first row
-is the same at ``tg.dt`` 0.001, 0.01 and 0.1 and under both
-``res.consistent_imm`` formulations.  Forming the wall-normal gradient
-part as `$D_1 q$` removes the departure: `$2.6\times10^{-10}$` on the
-first row (`$2.4\times10^{-7}$` on the primitive scheme).  Under the
-default scheme that coupling and the convective one give the same
-propagator, to `$7\times10^{-20}$`, and against the solver's coupling
-they move `$G_{\max}$` by `$1.0\times10^{-4}$` on the first row, by
+(``ny / p``: ``res.ny`` or ``res.nr``, and ``res.fd_order``; the mode
+is `$(k_x, k_z)$`, or the pipe's `$(\alpha, m)$`; the default scheme,
+at ``tg.dt = 0.01``).  The convective column is the eigensolver's
+floor, which the rotational coupling reaches only at the second row's
+resolution.  The first row's rotational departure is the same at
+``tg.dt`` 0.001 and 0.1, where the convective floor moves to
+`$1.0\times10^{-9}$` and `$2.2\times10^{-11}$`.  Under the legacy
+``res.consistent_imm = False`` scheme the first, third and fourth rows
+reach the same rotational maxima and sit at the floor convectively
+(`$9.0\times10^{-13}$` to `$1.7\times10^{-9}$` over the three); at the
+second row's resolution its driver finds no clean rank gap, with either
+coupling.  The convective coupling also brings the two schemes'
+`$G_{\max}$` together: `$1.7\times10^{-8}$`, `$3.4\times10^{-9}$` and
+`$6.5\times10^{-6}$` apart on the first, third and fourth rows, against
+`$2.8\times10^{-7}$`, `$4.5\times10^{-8}$` and `$2.5\times10^{-4}$`
+rotationally.  Against the convective coupling the rotational one moves
+`$G_{\max}$` by `$1.05\times10^{-4}$` on the first row, by
 `$1.1\times10^{-9}$` on the second, and by `$1.2\times10^{-4}$` at the
 Butler-Farrell plane-Couette mode `$(k_x, k_z) = (0.035, 1.6)$`, whose
-leading six they move by up to `$10^{-2}$`.  At Orszag's
-plane-Poiseuille mode (`$Re = 10^4$`, `$k_x = 1$`, ``ny = 160``,
-``fd_order = 8``) their growth rate agrees with the solver's to
-`$10^{-5}$`.
+leading six it moves by up to `$1.0\times10^{-2}$` (both under either
+scheme); at Orszag's plane-Poiseuille mode (`$Re = 10^4$`,
+`$k_x = 1$`, ``ny = 160``, ``fd_order = 8``) the leading eigenvalues
+agree to `$1.5\times10^{-7}$` (`$1.9\times10^{-7}$` on the legacy
+scheme).
+
+*Energy.*  Per mode, with `$\langle f, g\rangle = \sum_j W_j\,
+\mathrm{Re}(f_j^* g_j)$`, the rotational coupling's work on
+`$\mathbf{u}'$` is `$P_{RO} + D_q + D_\delta$`: the Reynolds-Orr
+production `$P_{RO} = -\langle u', U' v'\rangle$`, the work `$D_q$` of the
+gradient `$G q$` the pressure elimination removes and the work `$D_\delta$`
+of the defect.  With the self-advection's mean-mode work on the base
+flow it sums to zero, the rotational form's pointwise
+`$(\mathbf{U} + \mathbf{u}')\cdot\mathrm{NL} = 0$`.  The convective
+coupling's advective part is exactly skew, so its work is `$P_{RO}$`
+exactly.  With `$G q$` removed, the advective terms' total-energy defect
+is `$-D_q$` rotationally and `$-(D_q + D_\delta)$` convectively: the same
+order.  Medians over 12 seeds at ``ny = 65``, relative to `$|P_{RO}|$`,
+on random solenoidal fields of Chebyshev degree ``coef + 3``
+(``lab/scripts/diagnostics/base_coupling_energy.py``; the three
+identities hold to `$1.1\times10^{-13}$` of `$|P_{RO}|$` or better):
+
+==========  ===  =====  ===========  ======================
+flow        p    coef   `$|D_q|$`    `$|D_q + D_\delta|$`
+==========  ===  =====  ===========  ======================
+Poiseuille  6    6      5.6e-5       5.9e-5
+Poiseuille  6    10     8.7e-4       1.1e-3
+Poiseuille  8    6      1.9e-6       2.1e-7
+Poiseuille  8    10     6.9e-5       6.1e-5
+Couette     6    6      1.5e-5       9.8e-6
+Couette     6    10     1.9e-4       1.3e-4
+Couette     8    6      4.7e-7       2.5e-8
+Couette     8    10     2.1e-5       8.5e-6
+==========  ===  =====  ===========  ======================
+
+The ratio of the two medians runs from 0.79 to 18.6.  So on resolved
+fields the convective coupling keeps total-energy conservation at the
+order it had and makes the Reynolds-Orr balance exact.
+
+*Stiffness.*  The rotational coupling's `$\mathbf{U}\times
+\boldsymbol{\omega}'$` carries `$U D_1\mathbf{u}'$`, whose `$W$`-weighted
+norm grows as `$N^2$` where the wall moves: plane Couette,
+``fd_order = 8``, 1187, 4847 and 19490 at ``ny`` 65, 129 and 257, on
+the interior rows and columns
+(``lab/scripts/diagnostics/base_coupling_energy.py``), against 38,
+69 and 140 for plane Poiseuille.  The defect operator is bounded,
+`$\|\delta\| \approx 16\max|U'|$` at ``fd_order = 8`` and
+`$8\max|U'|$` at 6, at every ``ny`` and for both profiles.  The
+convective coupling takes no wall-normal derivative of `$\mathbf{u}'$`
+at all.  What bounds the implicit coupling's corrector is the
+advection both forms share once the pressure elimination has removed
+the gradient: the two need the same iterations at every ``dt`` of the
+:mod:`dnsjax.timestep` Design notes' measurement ("The cnab2
+fallback"), the limit included.
+
+*Under-resolution.*  On a wall-normal grid too coarse for the flow the
+two forms part ways.  Plane Poiseuille at `$Re = 3000$` in the minimal
+channel of ``tests/test_energy_budget.py`` (`$L_x = 2$`,
+`$L_z = 0.8$`, ``nx = nz = 16``, ``fd_order = 8``, constant bulk
+velocity, a random IC of amplitude 0.2, ``dt = 0.01``), run to
+`$t = 60$` under the default scheme: at ``ny = 33`` the convective
+coupling blows up in each of seeds 1 to 6, between `$t = 13.7$` and
+`$31.8$`, where the rotational one reaches `$t = 60$` in all six with
+the dissipation at most 17 times the laminar one; at ``ny = 49`` the
+convective coupling reaches it in all six, at most 10.5 times.  The
+cause is spatial: on seed 1 the cnab2 scheme fails the same way (at
+`$t = 31.8$`), and halving ``dt`` moves the failure only to
+`$t = 34.8$`.  The force that holds the bulk drifts to the wrong sign
+first, and its gap to the wall-shear estimate of
+:mod:`dnsjax.flows.wall_bounded.plane_poiseuille` is the bulk of the
+self-advection's mean-mode streamwise term, which under the solver's
+exact discrete continuity is
+
+.. math::
+    b = -\frac{1}{\sum_j W_j}\,\mathrm{Re}\sum_{\mathbf{k} \neq 0}
+    v_{\mathbf{k}}^{H} \left(W D_1 + D_1^{T} W\right) u_{\mathbf{k}}
+    \qquad (W = \mathrm{diag}\,W_j) ,
+
+zero for a summation-by-parts pair, which `$D_1$` and the
+Clenshaw-Curtis weights are not.  On seed 1, every 2.5 time units,
+`$b$` matches the gap to within 2 % convectively and to `$4\times
+10^{-5}$` rotationally; rotationally it changes sign and stays within
+`$1.5\times10^{-3}$`, convectively it keeps its sign and grows from
+`$1.4\times10^{-3}$` at `$t = 5$` to `$4.0\times10^{-2}$` at
+`$t = 30$` (``lab/scripts/diagnostics/mean_mode_residual.py``).
+Under the default scheme the pressure elimination removes the gradient
+part exactly (above), so `$\delta$` is the only dynamical difference
+between the two forms there: the rotational coupling's survival on
+that grid rests on its defect.  The residual `$b$` is the
+self-advection's, under either coupling.
+
+Rejected:
+
+- the rotational coupling (above);
+- the exact-gradient rotational form, the rotational coupling with its
+  wall-normal gradient part formed as `$D_1 q$`, which removes the
+  departure as well (`$6.6\times10^{-11}$` to `$2.6\times10^{-10}$` on
+  the first row): under the default scheme it is the same propagator as
+  the convective coupling (to `$4.1\times10^{-18}$` there), at the cost
+  of a `$D_1$`, and the legacy Poisson solve does not cancel its head
+  `$\mathbf{U}\cdot\mathbf{u}'$` exactly -- the right-hand side
+  `$(D_1 D_1 - k^2) q$` against the operator `$D_2 - k^2$` -- which
+  leaves `$4.9\times10^{-9}$` to `$2.4\times10^{-7}$` on the first
+  row;
+- a convective mean part of ``_l_bf``: it would free ``_l_bf`` of its
+  curl but put `$\delta(\bar{\mathbf{u}}'; \cdot)$`, of norm about
+  `$16\max|\partial_y\bar{\mathbf{u}}'|$` at ``fd_order = 8``, into
+  the explicit AB2 term, which is expected to restrict ``dt``
+  (unmeasured);
+- splitting the instantaneous mean out of the physical product, the
+  convective coupling to `$\mathbf{U} + \bar{\mathbf{u}}'$` in
+  ``get_rhs``: it would remove the same defect about a turbulent mean
+  and for the total-field flows, but needs a collective per RHS, changes
+  the triad the rotational form conserves pointwise, and cannot be
+  formed for the curved pipe.  The self-advection
+  `$\mathbf{u}'\times\boldsymbol{\omega}'$` therefore keeps
+  `$\delta(\bar{\mathbf{u}}'; \cdot)$`, the defect about the
+  instantaneous mean profile.
 """
 
 import copy
@@ -147,6 +281,7 @@ from jax import numpy as jnp
 from jax.sharding import PartitionSpec as P
 
 from ...fd import positive_quadrature, stencil_decomposition
+from ...flows.registry import total_field_systems
 from ...operators import phys_to_spec_2d, spec_to_phys_2d
 from ...parameters import derived_params, params
 from ...sharding import register_dataclass_pytree, sharding
@@ -371,16 +506,105 @@ def apply_y_matrix(
     return jnp.einsum("ij, cjzx -> cizx", mat, field)
 
 
-# ── Base-flow coupling (FFT-free, for the CN/AB2 scheme) ─────────
+# ── Linear coupling to a profile (FFT-free) ─────────────────────
+
+
+def has_base_profile() -> bool:
+    r"""Whether the configured flow evolves a perturbation about a profile.
+
+    ``False`` for a total-field flow (``FlowSpec.total_field``, collected
+    in :data:`dnsjax.flows.registry.total_field_systems`), whose
+    ``base_flow`` and ``curl_base_flow`` are zero, so that it forms no
+    base-flow coupling at all.  A trace-time Python ``bool`` read off the
+    configuration, never a flow field: a field would be a traced pytree
+    leaf.
+    """
+    return params.phys.system not in total_field_systems
+
+
+def convective_base_coupling(
+    u: Array,
+    base_flow: Array,
+    curl_base_flow: Array,
+    k0: Array,
+    k2: Array,
+    inv_r: Array | None = None,
+) -> Array:
+    r"""The linear base-flow coupling in the convective form.
+
+    `$L(\mathbf{U}; \mathbf{u}') = -(\mathbf{U}\cdot\nabla)\mathbf{u}'
+    - (\mathbf{u}'\cdot\nabla)\mathbf{U}$` for a parallel profile
+    `$\mathbf{U} = (U_0, 0, U_2)$`, a function of the wall-normal (or
+    radial) coordinate alone, in the geometry's triad with the
+    wall-normal direction second -- Cartesian `$(x, y, z)$`, cylindrical
+    `$(z, r, \theta)$`:
+
+    .. math::
+        L = -\mathrm{i}a\,\mathbf{u}' + u_1\,(c_2,\ 0,\ -c_0)
+            \;\bigl[+\,2\,(U_2/r)\,u_2\,\hat{\mathbf{e}}_1\bigr],
+        \qquad a = k_0 U_0 + k_2 U_2 ,
+
+    `$\mathbf{c} = \nabla\times\mathbf{U}$` (*curl_base_flow*), the
+    bracket the cylindrical metric term (with *inv_r*).  Per Fourier mode
+    it is pointwise in `$y$`: no transform, no wall-normal derivative of
+    `$\mathbf{u}'$`, and so no product-rule defect (module docstring,
+    Design notes: "The base-flow coupling's form").  Its contract is the
+    parallel profile: `$U_1 = c_1 = 0$`, which every base flow and every
+    ``frozen_profile_flow`` builder delivers, and which this reads
+    nowhere.
+
+    Parameters
+    ----------
+    u:
+        Spectral perturbation in the physical triad, ``(3, N, ...)``.
+    base_flow, curl_base_flow:
+        `$\mathbf{U}$` and `$\nabla\times\mathbf{U}$`, ``(3, N, 1, 1)``,
+        on the spectral (unpadded) wall-normal grid.
+    k0, k2:
+        The wavenumbers along components 0 and 2, broadcastable against
+        a component of *u*: Cartesian `$k_x$`, `$k_z$`; cylindrical the
+        axial `$k_z$` and `$m/r$`.  Arguments, since ``fourier.kz``
+        names a different axis in the two families.
+    inv_r:
+        `$1/r$`, ``(N, 1, 1)``, for the cylindrical metric term; ``None``
+        in the Cartesian family.
+
+    Returns
+    -------
+    :
+        `$L$`, ``(3, N, ...)``, built as one ``jnp.array`` of three
+        full-field expressions (its sharding is the field's).
+    """
+    U0, U2 = base_flow[0], base_flow[2]
+    c0, c2 = curl_base_flow[0], curl_base_flow[2]
+    adv = -1j * (k0 * U0 + k2 * U2)
+    radial = adv * u[1]
+    if inv_r is not None:
+        radial = radial + (2.0 * U2 * inv_r) * u[2]
+    return jnp.array([adv * u[0] + u[1] * c2, radial, adv * u[2] - u[1] * c0])
+
+
+def zero_coupling() -> Array:
+    """A zero three-component spectral field, as :func:`init_state`'s.
+
+    What a geometry's ``_l_bf`` returns when it has no term to form (a
+    total-field flow with the mean-flow coupling off, in the laboratory
+    frame): allocated on the mesh, never broadcast from a host value.
+    """
+    return jnp.zeros(
+        shape=(3, *sharding.spec_shape),
+        dtype=sharding.complex_type,
+        out_sharding=sharding.spec_vector_shard,
+    )
 
 
 def base_flow_coupling(
     u: Array, omega: Array, base_flow: Array, curl_base_flow: Array
 ) -> Array:
-    r"""The linear base-flow coupling of the rotational form.
+    r"""The linear coupling to a profile in the rotational form.
 
     `$\mathbf{u}' \times \nabla\times\mathbf{U} + \mathbf{U} \times
-    \boldsymbol{\omega}'$`: the two base-flow cross-product terms of the
+    \boldsymbol{\omega}'$`: the two linear cross-product terms of the
     rotational nonlinear form (:mod:`dnsjax.rhs`), as a component-wise
     expression in a local orthonormal basis -- Cartesian `$(x, y, z)$` or the
     cylindrical `$(z, r, \theta)$` triad (both right-handed, so the standard
@@ -388,14 +612,15 @@ def base_flow_coupling(
     representation; *base_flow* / *curl_base_flow* are the wall-normal (or
     radial) profiles `$(3, N, 1, 1)$`, broadcast over the Fourier axes.
     Evaluated with `$\boldsymbol{\omega}'$` already in hand (spectral curl),
-    this needs **no Fourier transform** -- used by the CN/AB2 scheme to make
-    the (stiff) base-flow coupling implicit; see ``step_cnab2`` in
-    :mod:`dnsjax.timestep` and each geometry's ``_l_bf``.  Its gradient
-    part, `$\nabla(\mathbf{U}\cdot\mathbf{u}')$` in the continuum, is a
-    discrete gradient only to the finite-difference product-rule error,
-    which moves the spectrum of a streamwise-independent mode with the
-    profile (module docstring, Design notes: "The base-flow coupling's
-    gradient part").
+    this needs **no Fourier transform**.  Each geometry's ``_l_bf`` uses it
+    for the instantaneous mean-flow coupling
+    (``step.implicit_mean_coupling``), the mean profile in place of
+    `$\mathbf{U}$`, the mean part of the solver's rotational
+    self-advection.  The base-flow coupling is the convective one,
+    :func:`convective_base_coupling`: this form's gradient part,
+    `$\nabla(\mathbf{U}\cdot\mathbf{u}')$` in the continuum, is a discrete
+    gradient only to the finite-difference product-rule error (module
+    docstring, Design notes: "The base-flow coupling's form").
     """
     u0, u1, u2 = u[0], u[1], u[2]
     w0, w1, w2 = omega[0], omega[1], omega[2]
@@ -455,32 +680,24 @@ def from_pm_basis(state: Array) -> Array:
 
 
 def pad_base_flow(flow: object) -> None:
-    r"""Precompute the y-padded base flows used by the RHS path.
+    r"""Precompute the y-padded advecting profile of the CFL diagnostic.
 
-    Sets ``flow.base_flow_padded``, ``flow.curl_base_flow_padded``,
-    and ``flow.base_flow_adv_padded``: zero-padded along the
-    wall-normal axis by ``sharding.ny_y_pad`` rows (matching the
-    physical-space fields of :mod:`dnsjax.fft`), so the RHS path
-    needs no per-call ``jnp.pad``.  When no padding is needed
-    the fields alias the originals (no extra memory; the padded
-    profiles are tiny ``(3, ny + pad, 1, 1)`` arrays otherwise).
-
-    ``base_flow_adv_padded`` is the base velocity *as seen in the
+    Sets ``flow.base_flow_adv_padded``, the base velocity *as seen in the
     moving frame of reference*, `$\mathbf{U} - U_{grid}\,
-    \hat{\mathbf{e}}_0$` (``derived_params.u_grid``; component 0 is
-    the grid-translation direction -- streamwise `$x$` for
-    Cartesian, axial `$z$` for cylindrical / annular).  It is read
-    **only** by the CFL diagnostic
+    \hat{\mathbf{e}}_0$` (``derived_params.u_grid``; component 0 is the
+    grid-translation direction -- streamwise `$x$` for Cartesian, axial
+    `$z$` for cylindrical / annular), zero-padded along the wall-normal
+    axis by ``sharding.ny_y_pad`` rows to match the physical-space fields
+    of :mod:`dnsjax.fft`, so the CFL needs no per-call ``jnp.pad``.  When
+    no padding is needed and `$U_{grid} = 0$` it aliases ``base_flow``.
+    It is read **only** by the CFL diagnostic
     (:func:`dnsjax.measurements.get_cfl` via each geometry's
-    ``_get_rhs_measured``), so the reported CFL is the
-    frame-relative advection.  The rotational cross product
-    (:func:`dnsjax.rhs.get_nonlin`) keeps the laboratory-frame
-    ``base_flow_padded``: the frame term is applied in *convective*
-    form, `$+ i k_0 U_{grid} \mathbf{u}'$`, added spectrally in each
-    geometry's ``_get_rhs_core`` / ``_l_bf`` (Design notes: "The moving
-    frame's convective form").  When
-    `$U_{grid} = 0$` the field aliases ``base_flow_padded``
-    (byte-identical to the frame-free behaviour).
+    ``_get_rhs_measured``), so the reported CFL is the frame-relative
+    advection.  The base-flow coupling reads the unpadded laboratory-frame
+    ``base_flow`` / ``curl_base_flow`` spectrally, and the frame term is
+    its own convective term, `$+ i k_0 U_{grid} \mathbf{u}'$`, added in
+    each geometry's ``_get_rhs_core`` / ``_l_bf`` (Design notes: "The
+    moving frame's convective form").
 
     Called by each flow subclass at the end of its
     ``__post_init__``, after ``base_flow`` is set.
@@ -493,16 +710,8 @@ def pad_base_flow(flow: object) -> None:
     )
     if sharding.ny_y_pad:
         ypad = ((0, 0), (0, sharding.ny_y_pad), (0, 0), (0, 0))
-        flow.base_flow_padded = jnp.pad(flow.base_flow, ypad)
-        flow.curl_base_flow_padded = jnp.pad(flow.curl_base_flow, ypad)
-        flow.base_flow_adv_padded = (
-            flow.base_flow_padded
-            if u_grid == 0
-            else jnp.pad(base_flow_adv, ypad)
-        )
+        flow.base_flow_adv_padded = jnp.pad(base_flow_adv, ypad)
     else:
-        flow.base_flow_padded = flow.base_flow
-        flow.curl_base_flow_padded = flow.curl_base_flow
         flow.base_flow_adv_padded = base_flow_adv
 
 
@@ -513,13 +722,15 @@ def frozen_profile_flow(
 
     Linearize the solver around an arbitrary wall-normal *total*
     profile `$\mathbf{U}(y)$` by swapping the base flow that the linear
-    coupling `$L_{bf} = \mathbf{u}' \times \nabla\times\mathbf{U} +
-    \mathbf{U} \times \boldsymbol{\omega}'$` reads
-    (:func:`base_flow_coupling`, each geometry's ``_l_bf``).  Only
-    ``base_flow`` / ``curl_base_flow`` (and their padded aliases,
-    refreshed by :func:`pad_base_flow`) depend on the profile; the
-    viscous `$H_k$`, pressure `$L_k$` and influence-matrix operators
-    are profile-independent, so the returned shallow copy shares them.
+    coupling `$L(\mathbf{U}; \mathbf{u}') =
+    -(\mathbf{U}\cdot\nabla)\mathbf{u}' -
+    (\mathbf{u}'\cdot\nabla)\mathbf{U}$` reads
+    (:func:`convective_base_coupling`, each geometry's ``_get_rhs_core``
+    and ``_l_bf``).  Only ``base_flow`` / ``curl_base_flow`` (and the
+    CFL's padded profile, refreshed by :func:`pad_base_flow`) depend on
+    the profile; the viscous `$H_k$`, pressure `$L_k$` and
+    influence-matrix operators are profile-independent, so the returned
+    shallow copy shares them.
 
     Used by :mod:`dnsjax.analysis.transient_growth`; each wall-bounded
     flow module wraps it in a ``frozen_profile_flow(profile)`` builder
@@ -824,11 +1035,7 @@ def init_state() -> Array:
     are dispatched in ``__main__``; this is called only for the
     laminar start (the perturbation about the base flow is zero).
     """
-    return jnp.zeros(
-        shape=(3, *sharding.spec_shape),
-        dtype=sharding.complex_type,
-        out_sharding=sharding.spec_vector_shard,
-    )
+    return zero_coupling()
 
 
 # ── Stepper factory ─────────────────────────────────────────────
@@ -885,10 +1092,13 @@ def build_wall_bounded_stepper(
         physical-space measurements; see
         :mod:`dnsjax.measurements`).
     l_bf_fn:
-        FFT-free linear base-flow coupling ``state -> L_bf`` (see the
-        geometry ``_l_bf``), treated implicitly by the CN/AB2 scheme
-        so its stiff wall-normal derivative does not force a tiny
-        time step.  Passed through to :func:`~dnsjax.timestep.make_stepper`.
+        FFT-free linear coupling ``state -> L_bf`` (the geometry's
+        ``_l_bf``: the base-flow coupling, the moving-frame term and,
+        under ``step.implicit_mean_coupling``, the instantaneous
+        mean-flow coupling), treated implicitly by the CN/AB2 scheme so
+        that neither the base flow's nor the mean flow's advective CFL
+        bounds the time step.  Passed through to
+        :func:`~dnsjax.timestep.make_stepper`.
     dt_leaves_fn:
         The geometry's pure ``(dt, fourier, flow) -> {name: leaf}``
         rebuild of every ``dt``-dependent flow leaf (each geometry's

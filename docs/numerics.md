@@ -22,20 +22,32 @@ equations,
 ```
 
 Every flow here evolves the **perturbation** $\mathbf{u}'$ about an analytical
-laminar profile $\mathbf{U}$, using the **rotational form** of the nonlinear
-term,
+laminar profile $\mathbf{U}$, with the self-advection in the **rotational
+form** and, in the wall-bounded flows, the linear coupling to the profile in
+the **convective form**:
 
 ```math
-\mathrm{NL} = \mathbf{u}' \times \boldsymbol{\omega}' +
-  \mathbf{u}' \times (\nabla \times \mathbf{U}) +
-  \mathbf{U} \times \boldsymbol{\omega}',
-\qquad \boldsymbol{\omega}' = \nabla \times \mathbf{u}',
+\mathrm{NL} = \mathbf{u}' \times \boldsymbol{\omega}'
+  - (\mathbf{U} \cdot \nabla)\mathbf{u}'
+  - (\mathbf{u}' \cdot \nabla)\mathbf{U},
+\qquad \boldsymbol{\omega}' = \nabla \times \mathbf{u}' .
 ```
 
-in which the base-flow self-interaction is a pure gradient absorbed by the
-pressure. A force-driven flow, without such a profile, integrates the
-**total** field with a mean-mode body force instead
-(`FlowSpec.total_field`).
+The profile is parallel, so its self-interaction vanishes, and per Fourier
+mode the coupling is pointwise in the wall-normal coordinate: it takes no
+wall-normal derivative of $\mathbf{u}'$. Its rotational form,
+
+```math
+\mathbf{u}' \times (\nabla \times \mathbf{U}) +
+  \mathbf{U} \times \boldsymbol{\omega}',
+```
+
+differs from it by the gradient $\nabla(\mathbf{U}\cdot\mathbf{u}')$, which
+a finite-difference wall-normal derivative forms only up to its product-rule
+error, an error the pressure does not remove. The triply-periodic flows,
+whose Fourier $y$ forms that gradient exactly, take the coupling in the
+rotational form. A force-driven flow, without such a profile, integrates the
+**total** field with a mean-mode body force instead (`FlowSpec.total_field`).
 
 ## Spatial discretization
 
@@ -80,9 +92,10 @@ same influence-matrix implicit solve:
   Adams–Bashforth nonlinear term, costing a **single** FFT evaluation per
   step, a half to a third of what `iterative-cn` needs, at the price of an
   advective-CFL step restriction; it pays on turbulent runs whose step
-  is CFL-limited anyway. The wall-bounded systems keep the wall-stiff
-  coupling implicit through an FFT-free corrector whose implicit solves
-  remain, so there the step time falls by less than the FFT count; a
+  is CFL-limited anyway. The wall-bounded systems keep the coupling to
+  the base flow implicit through an FFT-free corrector, so that the base
+  flow's advection sets no explicit step limit; its implicit solves
+  remain, so there the step time falls by less than the FFT count, and a
   step whose corrector fails to contract falls back to one full
   `iterative-cn` step.
 
@@ -96,8 +109,8 @@ above about $4(c - \tfrac12)$ per step at any resolution, with a
 first-order error term below the second-order one at any practical step
 (the temporal-order test holds it to the trapezoidal rule's accuracy).
 An **opt-in split corrector** (`split_corrector`, off by default)
-iterates the wall-stiff linear coupling FFT-free between full
-right-hand-side refreshes; it helps only when the step is pushed near the
+iterates the linear coupling FFT-free between full right-hand-side
+refreshes; it helps only when the step is pushed near the
 corrector iteration cap and is otherwise slower. A related
 `implicit_mean_coupling` (on by default) folds the instantaneous
 mean-flow coupling into the implicit term of the two FFT-free

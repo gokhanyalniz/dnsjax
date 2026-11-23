@@ -35,22 +35,23 @@ Four checks, in increasing strength:
   resolution: they differ by the mean-mode bulk of the discrete
   nonlinear term, a wall-normal truncation residual the continuum
   identity assumes away.  Measured for plane-Poiseuille at
-  ``nx = nz = 16``, ``dt = 0.005``, smooth random IC:
+  ``nx = nz = 16``, ``dt = 0.005``, from the check's own smooth random
+  IC (seed 5):
 
   ===========  =========  =============
   fixed t=0.1  ny         relative gap
   ===========  =========  =============
-               33         6.5
-               65         0.14
-               129        0.040
+               33         14
+               65         0.23
+               129        0.029
   ===========  =========  =============
 
   ===========  =========  =============
   fixed ny=65  t          relative gap
   ===========  =========  =============
-               0.1        0.14
-               0.5        0.031
-               2.0        0.0035
+               0.1        0.23
+               0.5        0.12
+               2.0        6.6e-4
   ===========  =========  =============
 
   -- converging on both axes, so the check runs at a resolved ``ny``

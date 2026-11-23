@@ -46,12 +46,18 @@ the base self-interaction is a pure gradient absorbed by the pressure
 *non-solution* profile introduces **no extra terms** in the Jacobian:
 the base residual is a constant forcing that does not enter the linear
 operator.  The generator is therefore the solver's own discrete
-operator, its spatial error included.  One part of that error breaks
-a continuum property: the coupling forms its gradient part by the
-finite-difference product rule (the
+operator, its spatial error included.  The coupling is the convective
+one, pointwise in `$y$` per mode (the
 :mod:`dnsjax.geometries.wall_bounded._base` Design notes, "The
-base-flow coupling's gradient part"), so the spectrum of a
-streamwise-independent mode depends on the profile (step 7).
+base-flow coupling's form"), so it keeps the continuum's structure at
+a streamwise-independent mode, the profile entering through lift-up
+alone: that mode's spectrum is the profile-free operator's (step 7).
+A frozen non-laminar profile is coupled convectively too, while the
+solver's own rotational self-advection couples the fluctuations to a
+mean distortion `$\bar{\mathbf{u}}'$` rotationally: the generator about
+`$\mathbf{U} + \bar{\mathbf{u}}'$` differs from the solver's
+linearization about the same total profile by the product-rule defect
+about `$\bar{\mathbf{u}}'$`.
 
 Mathematical formulation
 ------------------------
@@ -184,13 +190,12 @@ The pipeline per mode is:
    eigenvalues are also stored, accurate only inside the resolved
    window `$|\lambda| \lesssim 1/\Delta t$` (beyond it the probe
    compresses `$\mu \to 0$`).  Inside it they carry the solver's
-   spatial error, which at a streamwise-independent mode the
-   base-flow coupling's product-rule gradient can dominate: on plane
-   Poiseuille, `$Re = 1000$`, `$(k_x, k_z) = (0, 2.05)$`, the leading
-   six are off their closed forms by up to `$2\times10^{-3}$` at
-   `$N_y = 80$`, ``fd_order = 6`` (`$1.3\times10^{-7}$` without the
-   base flow), and by at most `$10^{-9}$` at `$N_y = 383$`,
-   ``fd_order = 8``.
+   spatial error: on plane Poiseuille, `$Re = 1000$`, `$(k_x, k_z) =
+   (0, 2.05)$`, the leading six are off their closed forms by
+   `$1.3\times10^{-7}$` at `$N_y = 80$`, ``fd_order = 6``, with the
+   laminar profile as without it, since a streamwise-independent
+   mode's spectrum does not depend on the profile
+   (``tests/test_transient_growth.py``).
    Numerical abscissa
    `$\lambda_{\max}\big((\tilde{\mathcal{A}} +
    \tilde{\mathcal{A}}^{H})/2\big)$` with `$\tilde{\mathcal{A}} =
@@ -241,12 +246,13 @@ failure mode below is guarded per mode with an explicit error.
     operator but has no continuum counterpart.  It shows up as an
     early, mesh-dependent `$G$` spike that decays long before the
     physical optimum; as a property of `$\mathcal{A}_{\mathrm{res}}$`
-    itself, no post-processing can subtract it.  Measured (a quasi-Keplerian
-    Taylor-Couette flow, `$Re_i = 10^4$`, `$m = 4$`, `$N_y = 128$`), the
-    numerical abscissa falls `$+162 \to +82 \to +57$` for
-    `$\Delta t = 0.003 \to 0.01 \to 0.03$`, and the rank gap *widens*
-    over the same range
-    (`$1.3\times10^{3} \to 1.4\times10^{3} \to 3.7\times10^{3}$`).
+    itself, no post-processing can subtract it.  How much the window
+    admits depends on the scheme: at `$N_y = 128$` on the
+    quasi-Keplerian case of the Design notes ("The near-wall artefact,
+    by scheme"), the legacy path's numerical abscissa falls
+    `$+11.5 \to +0.09 \to +0.09$` for
+    `$\Delta t = 0.003 \to 0.01 \to 0.03$`, while the default scheme's
+    stays near `$+2.3$`.
 
   The fix for a contaminated `$G_{\max}$` is therefore **`$N_y$`, not
   `$\Delta t$`** (the convergence recipe below).
@@ -268,8 +274,9 @@ failure mode below is guarded per mode with an explicit error.
   that the cutoff landed between them.  On a "no clean rank gap"
   failure inspect the printed tail, then move ``--tg.rank_tol`` into
   the observed gap; lower ``--tg.rank_gap_min`` only if the true cliff
-  is that shallow.  ``--tg.dt`` also moves the gap, and *raising* it
-  widened the cliff in the case measured under ``--tg.dt`` above, so
+  is that shallow.  ``--tg.dt`` also moves the gap, in no fixed
+  direction (on the case of the Design notes, raising it widened the
+  legacy path's cliff and moved the default scheme's both ways), so
   "reduce it to lift the physical floor" is unreliable: read the
   printed tail rather than assuming a direction.
 - ``--tg.t_max`` (default `$0.25\,Re$`): covers the classic optima,
@@ -318,38 +325,31 @@ failure mode below is guarded per mode with an explicit error.
 Converging `$N_y$` (do this before trusting `$G_{\max}$`)
 ---------------------------------------------------------
 The physical `$G(t)$` converges *fast* in `$N_y$`; the near-wall
-artefact (``--tg.dt`` above) converges *slowly*, so **`$N_y$` is set by
-the artefact, not by the physics**.  Measured on a quasi-Keplerian
-Taylor-Couette flow, `$Re_i = 10^4$`, `$m = 4$`, `$\Delta t = 10^{-2}$`
-(`$G_{\max} = 13.04$` at `$t_{\mathrm{opt}} = 27$`):
-
-===========  =====================  ===================  ==============
-`$N_y$`      `$G$` at `$t \ge 4$`   early spike          `$\omega_
-                                                         {\mathrm{num}}$`
-===========  =====================  ===================  ==============
-64           5 digits correct       `$G \approx 10^{2}$`  `$+516$`
-128          5 digits correct       `$G \approx 8$`       `$+82$`
-===========  =====================  ===================  ==============
-
-So `$N_y = 64$` already resolves the physical curve, yet reports
-`$G_{\max} \sim 10^{2}$` at `$t \approx 2$`: the optimum is the
-artefact.  `$N_y = 128$` pushes the spike under the physical peak and
-the reported optimum becomes the physical one.
+artefact (``--tg.dt`` above) need not converge at all, and where it
+reaches the physical peak **`$N_y$` is set by the artefact, not by the
+physics**.  How far it reaches depends on the scheme (the Design notes,
+"The near-wall artefact, by scheme"): on a quasi-Keplerian
+Taylor-Couette case with a physical `$G_{\max} = 13.04$`, the default
+scheme's artefact stays an early bump, below 1.4 where sampled, at
+every `$N_y$` measured, and `$N_y = 64$` already gives `$G_{\max}$` to
+`$10^{-4}$`; on the legacy path the early spike reaches 20.7 at
+`$N_y = 64$`, and the true optimum there is the artefact.
 
 Recipe: raise `$N_y$` until (a) `$G_{\max}$` and `$t_{\mathrm{opt}}$`
 stop moving, and (b) `$t_{\mathrm{opt}}$` is **not** in the early
-transient.  A streamwise-independent mode's spectrum needs more: it
-converges like the base-flow coupling's product-rule gradient
-(step 7), whose effect grows with `$Re$`, while `$G_{\max}$` feels it
-far less (`$10^{-4}$` relative at the resolution step 7 quotes).  The
-sharpest single indicator is the **numerical abscissa**: it is
-`$O(1)$` for the continuum (a Reynolds-Orr production bound) but
-mesh-dependent while the near-wall modes are unresolved, so a value
-orders above the physical shear rate means the early `$G$` is
+transient.  A streamwise-independent mode's spectrum carries no
+error of the coupling, only the profile-free operator's (step 7).  The
+sharpest single indicator is the **numerical abscissa**: the continuum
+bounds it by the profile's largest strain rate (the Reynolds-Orr
+production bound), so a value above that bound means the early `$G$` is
 artefact-dominated -- regardless of how clean the `$G_{\max}$` looks.
+It does not say how far the artefact reaches: the default scheme's grows
+with `$N_y$` on the case above while `$G_{\max}$` stays converged.
 Sampling `$G(t)$` densely at small `$t$` (small ``--tg.t_max``, large
 ``--tg.nt``) exposes the spike directly; a coarse `$t$` grid can *step
-over* it and report a plausible-looking optimum.
+over* it and report a plausible-looking optimum, as a 61-point grid to
+`$t = 60$` does on the legacy path at `$N_y = 64$`, reporting
+`$G_{\max} = 13.04$`.
 
 Cost & memory: the propagator build of step 1 plus a host SVD +
 eigensolve per mode; the propagator set is held on the host at
@@ -373,6 +373,58 @@ outputs.  ``--tg.export_snapshot "i2,i3"`` writes the chosen
 mode's optimal perturbation as a standard dnsjax snapshot (with the
 `$k=0$`-plane conjugate partner filled in for a real physical field) to
 seed a DNS run.  The eigenvectors of `$\mathcal{A}$` are not stored.
+
+Design notes
+------------
+**The near-wall artefact, by scheme.**  Measured on a quasi-Keplerian
+Taylor-Couette flow, `$\eta = 0.71$`, `$Re_i = 10^4$` and
+`$Re_o = 7968.5$` (`$R_\Omega = -1.2$`), at `$m = 4$`, `$k_z = 0$` and
+``fd_order = 8``, with ``--tg.dt 0.01`` unless stated: `$G(t)$` on 61
+times to `$t = 60$`, and on 81 to `$t = 4$` for the early peak.  The
+optimum is `$G_{\max} = 13.042$` at `$t_{\mathrm{opt}} = 27.14$` in every
+row, and the profile `$U_\theta = a_0 r + b_0/r$` has the largest strain
+rate `$b_0/r_i^2 = 0.358$`, which bounds the continuum's numerical
+abscissa `$\omega$`:
+
+=======  =======  ==================  ==================  ========
+`$N_y$`  scheme   `$G$`, `$t \ge 4$`  early peak          `$\omega$`
+=======  =======  ==================  ==================  ========
+64       default  5.1e-4              1.38 at t = 0.45    +0.60
+128      default  2.1e-6              1.36 at t = 0.10    +2.37
+256      default  reference           1.08 at t = 0.05    +7.59
+64       legacy   5.3e-5              20.65 at t = 0.34   +16.8
+128      legacy   2.4e-7              none                +0.093
+=======  =======  ==================  ==================  ========
+
+(`$G$`: the largest relative departure from the reference curve over
+`$t \ge 4$`; early peak: the first local maximum of the samples on
+`$[0, 4]$`, every 0.05, "none" where `$G$` rises to `$t = 4$`.)  At
+`$N_y = 256$` the legacy path finds
+no clean rank gap at the default tolerances (a singular-value ratio of
+2.1 at the cutoff).  Against ``--tg.dt`` at `$N_y = 128$`,
+`$\omega$` and the rank gap:
+
+===============  ==================  ==================
+``--tg.dt``      default             legacy
+===============  ==================  ==================
+0.003            +2.37, 1.7e10       +11.5, 8.7e3
+0.01             +2.37, 1.2e10       +0.093, 1.9e4
+0.03             +2.22, 1.6e10       +0.093, 4.2e4
+===============  ==================  ==================
+
+Every `$\omega$` but the legacy path's at `$N_y = 128$` from
+``--tg.dt 0.01`` up exceeds the bound, so it measures the discrete
+operator's near-wall growth, not the flow's.  Under the default scheme
+that growth rises with `$N_y$` while the bump it drives stays below 1.4
+and `$G_{\max}$` converges; on the legacy path the spike exceeds the
+physical peak at `$N_y = 64$` and is gone at 128, where the window keeps
+it out from ``--tg.dt 0.01`` up.  The default scheme's `$G$` and
+`$\omega$` are the same under the rotational base-flow coupling to four
+digits; the legacy path's are not: the rotational coupling (rejected:
+the :mod:`dnsjax.geometries.wall_bounded._base` Design notes, "The
+base-flow coupling's form") gave it `$\omega = +81.7$` and an early
+peak of 10.3 at `$t = 0.05$` at `$N_y = 128$`, and a step that does not
+converge at `$N_y = 64$` at this ``--tg.dt``.
 """
 
 from __future__ import annotations
