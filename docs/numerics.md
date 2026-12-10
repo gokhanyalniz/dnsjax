@@ -33,8 +33,11 @@ the **convective form**:
 \qquad \boldsymbol{\omega}' = \nabla \times \mathbf{u}' .
 ```
 
-The profile is parallel, so its self-interaction vanishes, and per Fourier
-mode the coupling is pointwise in the wall-normal coordinate: it takes no
+The profile is parallel, so its self-advection
+$(\mathbf{U} \cdot \nabla)\mathbf{U}$ is a gradient the pressure absorbs:
+zero for a straight profile, the centripetal
+$-(U_\theta^2/r)\hat{\mathbf{e}}_r$ for an azimuthal one. Per Fourier mode
+the coupling is pointwise in the wall-normal coordinate: it takes no
 wall-normal derivative of $\mathbf{u}'$. Its rotational form,
 
 ```math
@@ -86,8 +89,10 @@ same influence-matrix implicit solve:
   by an iterative Crank–Nicolson corrector that makes the nonlinear term
   implicit through its fixed point. This costs two FFT evaluations per
   step plus one per further correction (the `c` column of
-  `corrector.dat`; two to three evaluations at the usual `c` of 0 or 1),
-  and is stable well past the advective CFL limit.
+  `corrector.dat`; two to three evaluations at the usual `c` of 0 or 1).
+  The corrector is a fixed-point iteration, and its contraction bounds
+  the step at an advective CFL of order one: near 0.7 on a base flow's
+  advection, the same bound as the `cnab2` coupling corrector's below.
 - **`cnab2`** — Crank–Nicolson viscous term with an explicit second-order
   Adams–Bashforth nonlinear term, costing a **single** FFT evaluation per
   step, a half to a third of what `iterative-cn` needs, at the price of an

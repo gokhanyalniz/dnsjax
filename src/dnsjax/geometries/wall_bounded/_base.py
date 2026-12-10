@@ -107,11 +107,16 @@ the rotational coupling `$\delta$` would stay in the dynamics as a
 `$u' \to v'$` coupling: the default step's `$\varphi$` source would
 carry `$-k^2 \delta$`.
 
-*Spectrum.*  At a streamwise-independent mode the continuum operator is
-block-triangular, the profile entering only through lift-up,
-`$-v' U'$`, so its spectrum does not depend on `$\mathbf{U}$`: in a
-plane channel, the Squire modes `$-(k^2 + (n\pi/2)^2)/Re$` and the
-Stokes rolls.  The convective coupling keeps that structure discretely.
+*Spectrum.*  For a straight profile (the plane flows and the pipe), at a
+streamwise-independent mode the continuum operator is block-triangular,
+the profile entering only through lift-up, `$-v' U'$`, so its spectrum
+does not depend on `$\mathbf{U}$`: in a plane channel, the Squire modes
+`$-(k^2 + (n\pi/2)^2)/Re$` and the Stokes rolls.  The convective
+coupling keeps that structure discretely.  An azimuthal profile has no
+such mode: at `$m = 0$` the metric term `$2(U_\theta/r)\,u_\theta$`
+feeds `$u_r$` back from the `$u_\theta$` that lift-up forms, the loop of
+the centrifugal instability, so the annulus has no profile-independence
+criterion.
 The rotational one's `$\delta$` closes the loop from `$u'$` back to
 `$v'$`, and with an `$O(1)$` lift-up across an `$O(1/Re)$` streak-roll
 eigenvalue gap, the eigenvalues move by about `$Re$` times the defect.

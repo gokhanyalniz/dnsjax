@@ -1360,8 +1360,15 @@ class TimeStepping(BaseModel):
       applied to **both** the viscous *and* the nonlinear term; the
       nonlinear ``c N^{n+1}`` is resolved by the corrector fixed-point
       iteration (the RHS is re-evaluated until the correction converges).
-      Stable well past the advective CFL; costs ``2 + num_corrector``
-      RHS/FFT evaluations per step.
+      That iteration bounds ``dt``: it contracts only while
+      ``c dt |k . u|`` stays below about 1, ``u`` the advecting velocity
+      at the resolved wavenumbers, an advective CFL of order one.  A
+      base flow's advection, ``U - U_grid``, sets it near a base-flow CFL
+      of 0.7, the same bound as the ``cnab2`` coupling corrector's below
+      (measured: the ``dnsjax.timestep`` Design notes, "The cnab2
+      fallback"), and the fluctuations' shear can bound it at a lower
+      CFL ("Corrector convergence is dt-limited, not CFL-limited").
+      Costs ``2 + num_corrector`` RHS/FFT evaluations per step.
 
       Wall-bounded split corrector (``split_corrector``, opt-in).  The
       iterated RHS contains the *linear* coupling -- the base-flow
@@ -1504,8 +1511,11 @@ class TimeStepping(BaseModel):
     CFL -- the final error barely above ``corrector_tolerance`` --
     means the step is too large to contract within
     ``max_corrector_iterations``, **not** a blow-up: reduce ``dt`` (or
-    raise the cap).  The limit is per-flow and unrelated to the
-    advective CFL bounding ``cnab2``; every shipped flow contracts at
+    raise the cap).  The limit is per-flow: a base flow's advection
+    sets one near a base-flow CFL of 0.7 (``"iterative-cn"`` above), and
+    the fluctuations' shear, which no CFL measures, can set a lower
+    one.  It is not the explicit self-advection CFL bounding ``cnab2``;
+    every shipped flow contracts at
     the default ``dt = 0.01`` from its default random IC
     (``tests/test_random_smoke.py``).  ``phys.u_grid`` relaxes it (the
     advecting velocity drops to ``U - U_grid``), but not ``cnab2``'s
@@ -1586,8 +1596,9 @@ class TimeStepping(BaseModel):
         default="iterative-cn",
         description=(
             "'iterative-cn': predictor + iterative CN corrector, "
-            "stable past the advective CFL.  'cnab2': explicit AB2 "
-            "nonlinear term, one FFT evaluation per step, "
+            "dt bounded by the corrector's contraction (an advective "
+            "CFL of order one, near 0.7 on a base flow).  'cnab2': "
+            "explicit AB2 nonlinear term, one FFT evaluation per step, "
             "advective-CFL-limited."
         ),
     )

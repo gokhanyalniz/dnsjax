@@ -50,10 +50,11 @@ guard: `test_no_cross_geometry_import` in `lab/tests/`).
   Keep the frame term a line of its own, never folded into the profile
   or the advective coefficient: a total-field flow forms no base-flow
   coupling (`_base.has_base_profile`) but keeps its frame term.
-- The base-flow coupling is convective and pointwise in `y`, so a
-  streamwise-independent mode's spectrum does not move with the base
-  profile: one that does is a defect, not truncation (the `_base`
-  Design notes, "The base-flow coupling's form";
+- The base-flow coupling is convective and pointwise in `y`, so in the
+  plane flows and the pipe a streamwise-independent mode's spectrum does
+  not move with the base profile: one that does is a defect, not
+  truncation (the `_base` Design notes, "The base-flow coupling's form",
+  which say why the annulus has no such criterion;
   `lab/scripts/diagnostics/base_coupling_spectrum.py` measures it).
 - Each geometry's `_imm_iteration` and
   `Flow._derive_imm_homogeneous_data` dispatch on

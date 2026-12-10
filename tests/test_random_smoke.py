@@ -441,9 +441,9 @@ SYSTEMS: list[dict] = [
         ],
     },
     {
-        # The cylindrical ``_l_bf`` build and step.  Pipe is a
-        # *stationary-wall* flow (``U -> 0`` at the wall), so its
-        # coupling is mild and cnab2 is bounded only by the ordinary
+        # The cylindrical ``_l_bf`` build and step.  The implicit
+        # coupling's corrector converges cleanly here (below), so
+        # cnab2 is bounded only by the ordinary
         # explicit self-advection CFL, whose binding term is the
         # **near-axis azimuthal** advection: the
         # innermost radial node sits at ``r_0 ~ pi/(2 ny)`` (the
