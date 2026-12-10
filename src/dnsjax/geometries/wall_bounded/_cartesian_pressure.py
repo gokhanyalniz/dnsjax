@@ -2,7 +2,8 @@ r"""Static pressure of a Cartesian wall-bounded field, on the IMM closure.
 
 The default `$v$`-`$\omega_y$` step (``res.consistent_imm``) never forms
 a pressure, and the legacy primitive step works with the
-Crank-Nicolson-weighted Bernoulli one.  This module recovers the
+Crank-Nicolson-weighted head of its rotational self-advection,
+`$p' + |\mathbf{u}'|^2/2$`.  This module recovers the
 instantaneous **static** pressure of a stored field from the field
 alone, consistently with the discrete dynamics that produced it: the
 perturbation pressure `$p'$` of one state, which the reduced-resolution

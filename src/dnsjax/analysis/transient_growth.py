@@ -40,9 +40,11 @@ base-flow arrays swapped
 says why every other operator is shared; each flow module's
 ``frozen_profile_flow(profile)`` builder).  The linear coupling
 `$L_{bf}$` that reads those arrays is **exact for any wall-parallel
-`$y$`-only profile**: because `$\mathbf{U}\cdot\nabla\mathbf{U}\equiv 0$`,
-the base self-interaction is a pure gradient absorbed by the pressure
-(the :mod:`dnsjax.rhs` module docstring), so linearizing about a
+`$y$`-only profile**: the profile's self-advection
+`$(\mathbf{U}\cdot\nabla)\mathbf{U}$` is a gradient, zero for a straight
+profile and the centripetal `$-(U_\theta^2/r)\,\hat{\mathbf{e}}_r$` for
+an azimuthal one, absorbed by the pressure (the :mod:`dnsjax.rhs`
+module docstring), so linearizing about a
 *non-solution* profile introduces **no extra terms** in the Jacobian:
 the base residual is a constant forcing that does not enter the linear
 operator.  The generator is therefore the solver's own discrete

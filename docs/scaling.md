@@ -29,8 +29,9 @@ the default backends:
   of $n_y$ for the periodic box), i.e.
   $\approx n_x n_y n_z$ reals. The time stepper holds about three further
   state-sized arrays within a step, and `cnab2` carries one across steps
-  (for the wall-bounded systems its allocated peak still matches the
-  default scheme's, whose corrector branch XLA keeps reserved).
+  (for the wall-bounded systems its program also holds the default
+  scheme's step, the fallback of a step whose coupling corrector fails
+  to contract, so its allocated peak is at or above that scheme's).
 - **Nonlinear term, every step** — the rotational form inverse-transforms a
   6-field batch (velocity + vorticity) to the oversampled grid, multiplies
   pointwise, and forward-transforms the 3 product fields. Counting the

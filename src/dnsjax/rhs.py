@@ -16,8 +16,12 @@ The three terms arise from expanding
 `$(\mathbf{u}' + \mathbf{U}) \times \nabla \times
 (\mathbf{u}' + \mathbf{U})$` and subtracting the base-flow
 self-interaction `$\mathbf{U} \times \nabla \times \mathbf{U}
-= \nabla(|\mathbf{U}|^2/2)$`, which is a pure gradient
-absorbed by the pressure.  The base-flow terms differ from the
+= \nabla(|\mathbf{U}|^2/2) - (\mathbf{U}\cdot\nabla)\mathbf{U}$`, which
+for a parallel profile is a pure gradient absorbed by the pressure: its
+self-advection `$(\mathbf{U}\cdot\nabla)\mathbf{U}$` is zero for a
+straight profile and the centripetal
+`$-(U_\theta^2/r)\,\hat{\mathbf{e}}_r$` for an azimuthal one.  The
+base-flow terms differ from the
 convective coupling `$-(\mathbf{U}\cdot\nabla)\mathbf{u}' -
 (\mathbf{u}'\cdot\nabla)\mathbf{U}$` by the gradient
 `$\nabla(\mathbf{U}\cdot\mathbf{u}')$`, which the triply-periodic
