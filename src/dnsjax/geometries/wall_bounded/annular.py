@@ -222,6 +222,7 @@ from ...solvers import (
 )
 from ._base import (
     YMatrix,
+    add_base_coupling,
     apply_y_matrix,
     base_flow_coupling,
     build_wall_bounded_stepper,
@@ -235,6 +236,8 @@ from ._base import (
     get_norm2,
     has_base_profile,
     integrate_scalar,
+    l_bf_operands,
+    l_bf_output,
     pad_base_flow,  # noqa: F401 — re-exported
     phys_to_spec,  # noqa: F401 — re-exported
     quadrature_weights,
@@ -1273,7 +1276,11 @@ def _curl_fn(
 
 
 def _base_coupling(
-    physical: Array, fourier_: Fourier, flow_: AnnularFlow
+    physical: Array,
+    fourier_: Fourier,
+    flow_: AnnularFlow,
+    base_flow: Array | None = None,
+    curl_base_flow: Array | None = None,
 ) -> Array | None:
     r"""The convective base-flow coupling on the physical triad.
 
@@ -1282,14 +1289,15 @@ def _base_coupling(
     :func:`._base.convective_base_coupling` on `$(u_z, u_r, u_\theta)$`,
     wavenumbers `$k_z$` and `$m/r$`, the metric term
     `$2(U_\theta/r)u_\theta$` included; ``None`` for a total-field flow.
+    *base_flow* and *curl_base_flow* default to the flow's own, as there.
     """
     if not has_base_profile():
         return None
     inv_r = flow_.inv_r[:, None, None]
     return convective_base_coupling(
         physical,
-        flow_.base_flow,
-        flow_.curl_base_flow,
+        flow_.base_flow if base_flow is None else base_flow,
+        flow_.curl_base_flow if curl_base_flow is None else curl_base_flow,
         fourier_.kz,
         fourier_.m * inv_r,
         inv_r,
@@ -1322,7 +1330,12 @@ def _l_bf(
     perturbation-form flows.
     """
     state_rthz = from_pm_basis(state)
-    linear = _base_coupling(state_rthz, fourier_, flow_)
+    linear = None
+    if has_base_profile():
+        operand, base_flow, curl_base_flow = l_bf_operands(state, flow_)
+        linear = _base_coupling(
+            from_pm_basis(operand), fourier_, flow_, base_flow, curl_base_flow
+        )
     if params.step.implicit_mean_coupling:
         # One collective for the pair, as in ``cartesian._l_bf``.
         omega = _curl_fn(state_rthz, fourier_, flow_)
@@ -1340,6 +1353,7 @@ def _l_bf(
     if u_grid != 0:
         frame = (1j * u_grid) * fourier_.kz * state
         out = frame if out is None else out + frame
+    out = l_bf_output(out)
     return zero_coupling() if out is None else out
 
 
@@ -1365,7 +1379,8 @@ def _get_rhs_core(
        that is the full `$(\nabla\times\mathbf{u})\times\mathbf{u}$`
        of the total field.
     3. Add, spectrally, the convective base-flow coupling
-       (:func:`_base_coupling`; none for a force-driven flow) and the
+       (:func:`_base_coupling` through :func:`._base.add_base_coupling`;
+       none for a force-driven flow) and the
        mean-mode azimuthal body force ``flow_.force_theta`` to
        `$NL_\theta$` (zero for shear-driven Taylor-Couette).
     4. Convert `$(NL_z, NL_r, NL_\theta) \to (NL_z, NL_+, NL_-)$`.
@@ -1383,9 +1398,15 @@ def _get_rhs_core(
     if measure_fn is not None:
         nonlin, measurements = nonlin
 
-    base = _base_coupling(state_rthz, fourier_, flow_)
-    if base is not None:
-        nonlin = nonlin + base
+    if has_base_profile():
+        nonlin = add_base_coupling(
+            nonlin,
+            state,
+            lambda s, U, c: _base_coupling(
+                from_pm_basis(s), fourier_, flow_, U, c
+            ),
+            flow_,
+        )
     # Step 3: get_nonlin returns the +u x omega rotational term, so the
     # force enters the RHS with a + sign (and into NL_+/- via NL_theta).
     rhs = to_pm_basis(
