@@ -46,8 +46,8 @@ harmonics.py      the curved pipe's metric harmonics
   change either end with the other.
 - A `.bin` stream reader reads through `analysis/streamio.py`
   (`read_records`, `map_records`) and takes `read_cap`, so the cap
-  reaches it; `scripts/random_ic_calibrate.py` alone still memory-maps
-  its member streams directly, uncapped.
+  reaches it. The exception is `scripts/random_ic_calibrate.py`, which
+  memory-maps its member streams directly, uncapped.
 - `analysis/toroidal.ToroidalMetric` is the curved pipe's
   `GeometryInfo.metric`: change it with
   `geometries/wall_bounded/cylindrical_curved.py`.
