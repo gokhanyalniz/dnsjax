@@ -169,6 +169,7 @@ from ...rhs import get_nonlin
 from ...sharding import sharding
 from ._base import (
     YMatrix,
+    add_base_coupling,
     apply_y_matrix,
     base_flow_coupling,
     build_wall_bounded_stepper,
@@ -178,6 +179,8 @@ from ._base import (
     from_pm_basis,
     get_norm2,
     has_base_profile,
+    l_bf_operands,
+    l_bf_output,
     to_pm_basis,
     zero_coupling,
 )
@@ -321,7 +324,11 @@ def _curl_fn(
 
 
 def _base_coupling(
-    physical: Array, fourier_: Fourier, flow_: CylindricalFlow
+    physical: Array,
+    fourier_: Fourier,
+    flow_: CylindricalFlow,
+    base_flow: Array | None = None,
+    curl_base_flow: Array | None = None,
 ) -> Array | None:
     r"""The convective base-flow coupling on the physical triad.
 
@@ -331,7 +338,10 @@ def _base_coupling(
     radial component; ``None`` for a total-field flow, which has no
     profile.  It is the straight geometry's coupling, so a flow with a
     metric (``to_physical`` or ``metric_rhs`` set) must be total-field:
-    refused at trace time otherwise.
+    refused at trace time otherwise.  *base_flow* and *curl_base_flow*
+    default to the flow's own; the callers pass the ones an optimization
+    barrier returned (:func:`._base.add_base_coupling`,
+    :func:`._base.l_bf_operands`).
     """
     if not has_base_profile():
         return None
@@ -344,8 +354,8 @@ def _base_coupling(
     inv_r = flow_.inv_r[:, None, None]
     return convective_base_coupling(
         physical,
-        flow_.base_flow,
-        flow_.curl_base_flow,
+        flow_.base_flow if base_flow is None else base_flow,
+        flow_.curl_base_flow if curl_base_flow is None else curl_base_flow,
         fourier_.kz,
         fourier_.m * inv_r,
         inv_r,
@@ -378,7 +388,12 @@ def _l_bf(
     nothing to form gets zeros.
     """
     state_rthz = from_pm_basis(state)
-    linear = _base_coupling(state_rthz, fourier_, flow_)
+    linear = None
+    if has_base_profile():
+        operand, base_flow, curl_base_flow = l_bf_operands(state, flow_)
+        linear = _base_coupling(
+            from_pm_basis(operand), fourier_, flow_, base_flow, curl_base_flow
+        )
     if params.step.implicit_mean_coupling:
         # One collective for the pair, as in ``cartesian._l_bf``.
         omega = _curl_fn(state_rthz, fourier_, flow_)
@@ -398,6 +413,7 @@ def _l_bf(
     if u_grid != 0:
         frame = (1j * u_grid) * fourier_.kz * state[:3]
         out = frame if out is None else out + frame
+    out = l_bf_output(out)
     return zero_coupling() if out is None else out
 
 
@@ -421,7 +437,8 @@ def _get_rhs_core(
     2. Compute the rotational self-advection via
        :func:`~dnsjax.rhs.get_nonlin` with the cylindrical
        curl (and the optional physical-space *measure_fn*), and add the
-       convective base-flow coupling spectrally (:func:`_base_coupling`).
+       convective base-flow coupling spectrally (:func:`_base_coupling`,
+       through :func:`._base.add_base_coupling`).
     3. Convert `$(NL_z, NL_r, NL_\theta)
        \to (NL_z, NL_+, NL_-)$`.
     """
@@ -441,8 +458,20 @@ def _get_rhs_core(
     if measure_fn is not None:
         nonlin_rthz, measurements = nonlin_rthz
 
-    base = _base_coupling(state_rthz, fourier_, flow_)
-    rhs = to_pm_basis(nonlin_rthz if base is None else nonlin_rthz + base)
+    if has_base_profile():
+        # The velocity slots alone: the whole state would make a
+        # predicted state, with its two carried slots, one array held
+        # across the transforms (the ``_base`` Design notes, "The
+        # base-flow coupling's memory").
+        nonlin_rthz = add_base_coupling(
+            nonlin_rthz,
+            state[:3],
+            lambda s, U, c: _base_coupling(
+                from_pm_basis(s), fourier_, flow_, U, c
+            ),
+            flow_,
+        )
+    rhs = to_pm_basis(nonlin_rthz)
     # Moving frame: convective-form frame term
     # `$+ i k_z U_{grid} \mathbf{u}'$` -- the axial derivative is
     # component-diagonal in the `$(u_z, u_+, u_-)$` basis, so it is

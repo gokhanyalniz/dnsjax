@@ -402,7 +402,7 @@ field):
 - :func:`twin_ybudget`: 33 / 26;
 - :func:`difference_pressure` (the ``lowres_delta/`` pressure): 16 /
   17, its single-pass source and the solve;
-- for scale, the time step itself: 22 / 20 iterative-CN, 24 / 22
+- for scale, the time step itself: 21 / 18 iterative-CN, 24 / 22
   CN/AB2;
 - :func:`twin_energies` 2.6 (7.9 under ``twin.bins``), the two
   spectra samples 1.5 and 1.3, the 3-D energy cubes 1.3 -- none of
@@ -410,7 +410,7 @@ field):
 
 Every program is lowered as the run calls it, the singletons passed as
 arguments; with the singletons baked in as constants XLA folds more of the
-work, so a ``jit`` of the bound step measures 20 / 18 and 21 / 19.
+work, so a ``jit`` of the bound step measures 20 / 18 and 21 / 20.
 
 So either budget, when enabled, is the run's high-water mark, since the device
 allocator's pool grows to the maximum over every program; without one, the

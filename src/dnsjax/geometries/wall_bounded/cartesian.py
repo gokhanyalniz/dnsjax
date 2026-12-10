@@ -143,6 +143,7 @@ from ...solvers import (
 )
 from ._base import (
     YMatrix,
+    add_base_coupling,
     apply_y_matrix,
     base_flow_coupling,
     build_wall_bounded_stepper,
@@ -156,6 +157,8 @@ from ._base import (
     get_pert_enstrophy,  # noqa: F401 — re-exported
     has_base_profile,
     integrate_scalar,  # noqa: F401 — re-exported
+    l_bf_operands,
+    l_bf_output,
     pad_base_flow,  # noqa: F401 — re-exported
     phys_to_spec,  # noqa: F401 — re-exported
     quadrature_weights,
@@ -1093,7 +1096,11 @@ def _curl_fn(
 
 
 def _linear_coupling(
-    state: Array, fourier_: Fourier, flow_: CartesianFlow
+    state: Array,
+    fourier_: Fourier,
+    flow_: CartesianFlow,
+    base_flow: Array | None = None,
+    curl_base_flow: Array | None = None,
 ) -> Array | None:
     r"""The base-flow coupling and the moving-frame term, spectral.
 
@@ -1105,14 +1112,16 @@ def _linear_coupling(
     free of wall-normal derivatives.  The two terms :func:`_get_rhs_core`
     and :func:`_l_bf` share, the frame term on a line of its own so that
     it survives for a flow without a profile.  ``None`` when neither
-    applies.
+    applies.  *base_flow* and *curl_base_flow* default to the flow's
+    own; the callers pass the ones an optimization barrier returned
+    (:func:`._base.add_base_coupling`, :func:`._base.l_bf_operands`).
     """
     out = None
     if has_base_profile():
         out = convective_base_coupling(
             state,
-            flow_.base_flow,
-            flow_.curl_base_flow,
+            flow_.base_flow if base_flow is None else base_flow,
+            flow_.curl_base_flow if curl_base_flow is None else curl_base_flow,
             fourier_.kx,
             fourier_.kz,
         )
@@ -1154,7 +1163,13 @@ def _l_bf(
     for the split-consistency argument.  A flow with nothing to form
     (no profile, mean coupling off, laboratory frame) gets zeros.
     """
-    out = _linear_coupling(state, fourier_, flow_)
+    if has_base_profile():
+        operand, base_flow, curl_base_flow = l_bf_operands(state, flow_)
+        out = _linear_coupling(
+            operand, fourier_, flow_, base_flow, curl_base_flow
+        )
+    else:
+        out = _linear_coupling(state, fourier_, flow_)
     if params.step.implicit_mean_coupling:
         # One collective for the pair: this runs once per corrector
         # iteration under cnab2 / the split corrector, and the psum is
@@ -1165,6 +1180,7 @@ def _l_bf(
             state, omega, mean_u[:, :, None, None], mean_om[:, :, None, None]
         )
         out = l_mf if out is None else out + l_mf
+    out = l_bf_output(out)
     return zero_coupling() if out is None else out
 
 
@@ -1198,13 +1214,19 @@ def _get_rhs_core(
         lambda s: _curl_fn(s, fourier_, flow_),
         measure_fn,
     )
-    linear = _linear_coupling(state, fourier_, flow_)
-    if linear is None:
-        return rhs
-    if measure_fn is None:
-        return rhs + linear
-    nonlin, measurements = rhs
-    return nonlin + linear, measurements
+    nonlin, measurements = (rhs, None) if measure_fn is None else rhs
+    if has_base_profile():
+        nonlin = add_base_coupling(
+            nonlin,
+            state,
+            lambda s, U, c: _linear_coupling(s, fourier_, flow_, U, c),
+            flow_,
+        )
+    else:
+        linear = _linear_coupling(state, fourier_, flow_)
+        if linear is not None:
+            nonlin = nonlin + linear
+    return nonlin if measure_fn is None else (nonlin, measurements)
 
 
 def _get_rhs(
