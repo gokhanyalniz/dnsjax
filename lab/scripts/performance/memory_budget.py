@@ -41,7 +41,17 @@ the reduced size, so such rows can be told apart.
 What is measured is the step program -- ``predict_and_fully_correct``,
 or ``step_cnab2`` under ``step.scheme = "cnab2"`` -- per device:
 arguments (the state and every operator, resident for the whole run),
-temporaries, and outputs not aliased to an input.  What is *not*: each
+temporaries, and outputs not aliased to an input.  ``--measured``
+lowers its measured variant instead (``predict_and_fully_correct_measured``
+or ``step_cnab2_measured``, which a run calls on the steps that record
+``steps.dat`` or read the adaptive CFL).  A run calling both peaks at
+about the larger of the two programs' temporaries, not their sum: a
+plane Couette run at 256 x 129 x 128 on CPU writing ``steps.dat`` every
+step peaked 0.21 GiB above the same run without it, where the two
+programs' temporaries differ by 0.12 GiB.  ``--dump DIR`` keeps the
+XLA dump of each layout's larger reduced problem, in
+``DIR/<layout>-c<chunks>``, for :mod:`memory_peak` (beside this script)
+to say what the temporaries hold.  What is *not* measured: each
 process's own runtime (Python, jaxlib, the compiled programs, MPI
 buffers).  The closing ``Peak host memory`` line of a small CPU run
 measures that; pass it as ``--overhead-gib`` to compare a node's total
@@ -61,6 +71,11 @@ Usage (from the repository root)::
     .venv/bin/python lab/scripts/performance/memory_budget.py --solver-args \
         "--phys.system plane-poiseuille --res.nx 1280 --res.ny 385 \
          --res.nz 320" --layouts 1x128
+    # the measured step, its dump read by memory_peak.py
+    .venv/bin/python lab/scripts/performance/memory_budget.py --solver-args \
+        "--phys.system plane-poiseuille --res.nx 1280 --res.ny 385 \
+         --res.nz 320" --layouts 1x1 --measured --dump dumps
+    python lab/scripts/performance/memory_peak.py dumps/1x1-c1
 
 One subprocess per reduced problem (the singletons are built at
 import, so a problem needs a process of its own), run one at a time;
@@ -86,6 +101,9 @@ NY_MIN = 33
 
 #: The reported quantities, as ``memory_analysis`` fields.
 FIELDS = ("argument", "temp", "output", "alias")
+
+#: The step programs ``--dump`` keeps (an XLA module-name pattern).
+STEP_MODULES = ".*(predict_and_fully_correct|step_cnab2).*"
 
 
 def _layout(text: str) -> tuple[int, int]:
@@ -215,15 +233,16 @@ def _child(args: argparse.Namespace) -> int:
             )
         )
 
+    suffix = "_measured" if args.measured else ""
     if params.step.scheme == "cnab2":
-        c = cells(mod.step_cnab2)
+        c = cells(getattr(mod, "step_cnab2" + suffix))
         carry = jnp.zeros_like(state[: spec.n_components])
-        lowered = c["_step_cnab2_jit"].lower(
+        lowered = c[f"_step_cnab2{suffix}_jit"].lower(
             state, carry, c["fourier"], c["flow"]
         )
     else:
-        c = cells(mod.predict_and_fully_correct)
-        lowered = c["_predict_and_fully_correct_jit"].lower(
+        c = cells(getattr(mod, "predict_and_fully_correct" + suffix))
+        lowered = c[f"_predict_and_fully_correct{suffix}_jit"].lower(
             state, c["fourier"], c["flow"]
         )
     m = lowered.compile().memory_analysis()
@@ -249,6 +268,7 @@ def _run_child(
     chunk: int,
     nx_red: int,
     ny_red: int,
+    dump: Path | None = None,
 ) -> dict | None:
     cmd = [
         sys.executable,
@@ -269,11 +289,16 @@ def _run_child(
     ]
     if args.toml:
         cmd += ["--toml", str(Path(args.toml).resolve())]
+    if args.measured:
+        cmd.append("--measured")
     env = dict(os.environ)
-    env["XLA_FLAGS"] = (
-        f"--xla_force_host_platform_device_count={np0 * np1} "
-        + env.get("XLA_FLAGS", "")
-    ).strip()
+    flags = f"--xla_force_host_platform_device_count={np0 * np1} "
+    if dump is not None:
+        flags += (
+            f"--xla_dump_to={dump} --xla_dump_hlo_as_text "
+            f"--xla_dump_hlo_module_re={STEP_MODULES} "
+        )
+    env["XLA_FLAGS"] = (flags + env.get("XLA_FLAGS", "")).strip()
     env["DNSJAX_QUIET_STARTUP"] = "1"
     proc = subprocess.run(
         cmd, capture_output=True, text=True, env=env, cwd=REPO
@@ -302,6 +327,17 @@ def main() -> int:
     ap.add_argument("--ranks-per-node", type=int, default=None)
     ap.add_argument("--overhead-gib", type=float, default=0.0)
     ap.add_argument("--node-gib", type=float, default=None)
+    ap.add_argument(
+        "--measured",
+        action="store_true",
+        help="lower the measured step (steps.dat, adaptive CFL)",
+    )
+    ap.add_argument(
+        "--dump",
+        type=Path,
+        default=None,
+        help="keep each layout's larger reduced XLA dump under DIR",
+    )
     ap.add_argument(
         "--child-field-mib",
         type=float,
@@ -334,7 +370,8 @@ def main() -> int:
     budget = int(args.child_field_mib * 2**20)
     print(
         f"{prod.phys.system}, {prod.res.nx} x {ny} x {nz}, fd_order "
-        f"{prod.res.fd_order}, scheme {prod.step.scheme}, "
+        f"{prod.res.fd_order}, scheme {prod.step.scheme}"
+        f"{' (measured step)' if args.measured else ''}, "
         f"{'double' if prod.res.double_precision else 'single'} precision"
     )
     print(
@@ -360,8 +397,13 @@ def main() -> int:
         pads = _production_padding(prod, np0, np1, periodic)
         for chunk in args.chunks:
             lo = _run_child(args, np0, np1, chunk, nx_lo, ny_red)
+            dump = (
+                None
+                if args.dump is None
+                else args.dump.resolve() / f"{text}-c{chunk}"
+            )
             hi = (
-                _run_child(args, np0, np1, chunk, nx_hi, ny_red)
+                _run_child(args, np0, np1, chunk, nx_hi, ny_red, dump)
                 if lo
                 else None
             )

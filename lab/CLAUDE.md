@@ -92,7 +92,10 @@ benchmarks and diagnostics are fixed on purpose.
 - `performance/pallas_solve_profile.py`: GPU profile of the banded solve
   and its share of a step (`--cpu-smoke`).
 - `performance/memory_budget.py`: per-rank memory of the as-run step on
-  any layout, offline (forced CPU devices).
+  any layout, offline (forced CPU devices); `--measured`, `--dump`.
+- `performance/memory_peak.py`: JAX-free reader of an XLA dump: the
+  buffers live at a program's peak, per transform batch, and the
+  difference of two dumps.
 - `performance/memory_watch.py`: JAX-free per-node memory sampler.
 - `performance/step_sharing_census.py`: which `t^n` GEMMs one
   iterative-CN step shares between its predictor and correction

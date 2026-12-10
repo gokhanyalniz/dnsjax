@@ -46,7 +46,8 @@ of them changes how a simulation runs:
 | `solver_benchmark.py` | the Pallas banded backend against the dense reference solver on the flows its `SIZES` and `EXTRA_ENTRIES` tables list: validation and timing |
 | `node_benchmark.py` | a layout and strong-scaling sweep of one production problem — CPU ranks under `mpirun` or `srun`, or one process over a node's GPUs — each row's `stats.dat`, when recorded, checked against a reference; JAX-free driver |
 | `pallas_solve_profile.py` | GPU profile of the banded solve and its share of a step |
-| `memory_budget.py` | per-rank memory of the step as run, on any layout, from XLA's buffer assignment, offline |
+| `memory_budget.py` | per-rank memory of the step as run, or of its measured variant, on any layout, from XLA's buffer assignment, offline; keeps the compiled step's XLA dump on request |
+| `memory_peak.py` | what a compiled program holds at its memory peak, from an XLA dump: the buffers live there with their operands and users, the live memory at each transform batch, and the difference of two dumps, JAX-free |
 | `memory_watch.py` | per-node memory sampler for multi-process runs, with a summary of each node's peak and typical use, JAX-free |
 | `step_sharing_census.py` | which step-invariant wall-normal GEMMs one iterative-CN step shares between its predictor and correction passes, from the compiled program |
 | `scaling_figure.py` | the strong-scaling figure and tables of [`docs/scaling.md`](../docs/scaling.md), from the committed CSV of measured runs (needs the `plots` group) |
