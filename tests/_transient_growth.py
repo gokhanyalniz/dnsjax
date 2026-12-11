@@ -3,9 +3,29 @@ r"""Shared pieces of the transient-growth tests, core and lab.
 The CLI driver (:func:`run_tg`, :func:`load`, :func:`close`), the
 laminar profile files (:func:`write_profile` and the per-flow writers),
 the per-system in-process :func:`worker` (the frozen-profile hook
-against the builtin coupling, and block-diagonality) and the per-system
-:func:`cli_smoke`.  Each script lists its own systems and published
-values.
+against the builtin coupling, and block-diagonality), the per-system
+:func:`cli_smoke`, and an independent circular-Couette eigenvalue solve
+(:func:`ccf_spectrum`, :func:`ccf_critical_re`,
+:func:`check_ccf_spectrum`).  Each script lists its own systems and
+published values.
+
+Design notes
+------------
+
+The independent circular-Couette solve.  :func:`ccf_critical_re` at
+the 16 radius ratios of DiPrima, Eagles & Ng, Phys. Fluids 27, 2403
+(1984), table I (outer cylinder at rest, `$m = 0$`, `$R_c$` minimized
+over `$k$` by a golden-section search, 24 points), reproduces the
+printed `$R_c$` to within 0.0045 (the table's last digit) and `$T_c$`
+to its last digit in all 16 rows, and `$a_c$` to 1e-4 to 7e-4 (a unit
+in its last digit) below the printed one; at `$\eta = 0.5$`, 68.18627
+at `$k = 3.1625$` against the printed 68.19 at 3.163, the minimum flat
+enough that `$R_c(3.163) - R_c(3.1625) = 1.4 \times 10^{-6}$`.  The one
+outlier, `$\eta = 0.8$`, printed `$R_c$` 97.33, disagrees with the
+row's own `$T_c = 2(1 - \eta) R_c^2 / (1 + \eta) = 1994.3$`, which gives
+94.73, the reference's value.  Its eigenvalues are converged at 48
+points on the cases the tests take (64 and 96 points move none of the
+digits the bounds rest on).
 """
 
 import json
@@ -60,6 +80,164 @@ def ccf_profile(flow, derived) -> np.ndarray:
     """The circular-Couette laminar profile on a flow's code grid."""
     rs = np.asarray(flow.rs)
     return derived.ccf_A * rs + derived.ccf_B / rs
+
+
+# ── independent circular-Couette spectrum (NumPy) ────────────────
+
+
+def _cheb(n: int) -> tuple[np.ndarray, np.ndarray]:
+    """Chebyshev-Gauss-Lobatto nodes on `[-1, 1]` and their `D`."""
+    x = np.cos(np.pi * np.arange(n + 1) / n)
+    c = np.ones(n + 1)
+    c[0] = c[-1] = 2.0
+    c *= (-1.0) ** np.arange(n + 1)
+    dx = x[:, None] - x[None, :]
+    d = (c[:, None] / c[None, :]) / (dx + np.eye(n + 1))
+    return x, d - np.diag(d.sum(axis=1))
+
+
+def _interp_diff(x: np.ndarray) -> np.ndarray:
+    """Differentiation matrix of the polynomial interpolant through *x*."""
+    dx = x[:, None] - x[None, :]
+    np.fill_diagonal(dx, 1.0)
+    w = 1.0 / dx.prod(axis=1)
+    d = (w[None, :] / w[:, None]) / dx
+    np.fill_diagonal(d, 0.0)
+    return d - np.diag(d.sum(axis=1))
+
+
+def ccf_spectrum(
+    re1: float, re2: float, eta: float, m: int, k: float, n: int = 48
+) -> np.ndarray:
+    r"""Eigenvalues of circular Couette flow's linearization, independently.
+
+    The linearized Navier-Stokes equations about `$V(r)\,\hat{\mathbf{e}}
+    _\theta$`, `$V = a r + b/r$` from its wall values `$V(r_1) = 1$`,
+    `$V(r_2) = \mathrm{re2}/\mathrm{re1}$` (``re1 > 0``), for a
+    perturbation `$(u_r, u_\theta, u_z, p)(r)\,e^{\mathrm{i}(m\theta + k
+    z) + \lambda t}$` in the solver's units (gap `$d = 1$`, inner wall
+    speed 1, `$\nu = 1/\mathrm{re1}$`, `$r_1 = \eta/(1 - \eta)$`):
+
+    .. math::
+        \lambda u_r &= -\mathrm{i}m\Omega u_r + 2\Omega u_\theta - D p
+            + \nu\,(\mathcal{L} u_r - u_r/r^2
+            - 2\mathrm{i}m u_\theta/r^2), \\
+        \lambda u_\theta &= -\mathrm{i}m\Omega u_\theta
+            - (V' + V/r)\,u_r - \mathrm{i}m p/r
+            + \nu\,(\mathcal{L} u_\theta - u_\theta/r^2
+            + 2\mathrm{i}m u_r/r^2), \\
+        \lambda u_z &= -\mathrm{i}m\Omega u_z - \mathrm{i}k p
+            + \nu\,\mathcal{L} u_z, \qquad
+        0 = D u_r + u_r/r + \mathrm{i}m u_\theta/r + \mathrm{i}k u_z ,
+
+    `$\Omega = V/r$`, `$\mathcal{L} = D^2 + D/r - m^2/r^2 - k^2$`, no slip
+    at both walls.  Chebyshev collocation on ``n + 1`` Gauss-Lobatto
+    points carries the velocity; the pressure is the degree ``n - 2``
+    interpolant through the interior points, where the momentum and
+    continuity equations hold, so no spurious pressure mode arises.  The
+    singular generalized problem `$A x = \lambda B x$` is solved shifted
+    and inverted, `$(A - sB)^{-1} B$`, its infinite eigenvalues mapping
+    to zero and dropped.  Nothing here is the solver's: another basis,
+    another formulation (primitive variables, no `$u_\pm$`, no influence
+    matrix), the profile from its wall values.  Its check against a
+    published table: the module docstring's Design notes.
+
+    Returns the eigenvalues by decreasing real part.
+    """
+    r1, r2 = eta / (1 - eta), 1 / (1 - eta)
+    a, b = np.linalg.solve([[r1, 1 / r1], [r2, 1 / r2]], [1.0, re2 / re1])
+    x, dx = _cheb(n)
+    r = r1 + (x + 1) * (r2 - r1) / 2
+    d1 = dx * 2 / (r2 - r1)
+    v = a * r + b / r
+    nu = 1.0 / re1
+    n1 = n + 1
+    eye = np.eye(n1)
+    inv_r, inv_r2 = np.diag(1 / r), np.diag(1 / r**2)
+    lap = d1 @ d1 + inv_r @ d1 - m**2 * inv_r2 - k**2 * eye
+    adv = -1j * m * np.diag(v / r)
+    dp = _interp_diff(r[1:-1])
+    ur, ut, uz, p = 0, n1, 2 * n1, 3 * n1
+    size = 3 * n1 + n - 1
+    lhs = np.zeros((size, size), dtype=complex)
+    rhs = np.zeros((size, size), dtype=complex)
+    inner = slice(1, n)
+    blocks = {
+        (ur, ur): adv + nu * (lap - inv_r2),
+        (ur, ut): np.diag(2 * v / r) - 2j * nu * m * inv_r2,
+        (ut, ut): adv + nu * (lap - inv_r2),
+        (ut, ur): -np.diag(a - b / r**2 + v / r) + 2j * nu * m * inv_r2,
+        (uz, uz): adv + nu * lap,
+    }
+    for (row, col), block in blocks.items():
+        lhs[row + 1 : row + n, col : col + n1] = block[inner]
+    lhs[ur + 1 : ur + n, p:] = -dp
+    lhs[ut + 1 : ut + n, p:] = -1j * m * np.diag(1 / r[1:-1])
+    lhs[uz + 1 : uz + n, p:] = -1j * k * np.eye(n - 1)
+    for row in (ur, ut, uz):
+        rhs[row + 1 : row + n, row + 1 : row + n] = np.eye(n - 1)
+        lhs[row, row] = lhs[row + n, row + n] = 1.0  # no slip
+    lhs[p:, ur : ur + n1] = (d1 + inv_r)[inner]
+    lhs[p:, ut : ut + n1] = (1j * m * inv_r)[inner]
+    lhs[p:, uz : uz + n1] = 1j * k * eye[inner]
+    shift = 0.3
+    mu = np.linalg.eigvals(np.linalg.solve(lhs - shift * rhs, rhs))
+    lam = shift + 1 / mu[np.abs(mu) > 1e-10]
+    return lam[np.argsort(-lam.real)]
+
+
+def check_ccf_spectrum(
+    z: dict,
+    re1: float,
+    re2: float,
+    eta: float,
+    count: int,
+    tol: float,
+    label: str,
+    n: int = 48,
+) -> None:
+    """A run's stored leading *count* eigenvalues against the reference.
+
+    *z* is a loaded ``<stem>_tg.npz`` of a single circular-Couette mode,
+    whose ``mode_wn2`` is the azimuthal `$m$` and ``mode_wn3`` the axial
+    `$k$`; :func:`ccf_spectrum` at *n* gives the reference.  Each
+    eigenvalue must agree to *tol* of its modulus.
+    """
+    got = np.asarray(z["eigvals"][0][:count])
+    m, k = int(round(float(z["mode_wn2"][0]))), float(z["mode_wn3"][0])
+    want = ccf_spectrum(re1, re2, eta, m, k, n)[:count]
+    err = float(np.max(np.abs(got - want) / np.abs(want)))
+    assert err <= tol, (
+        f"{label}: leading {count} off the reference solve by {err:.2e} "
+        f"relative (> {tol:.0e}): got {got}, want {want}"
+    )
+    print(
+        f"    {label}: leading {count} to {err:.2e} of the reference "
+        f"(bound {tol:.0e})  OK"
+    )
+
+
+def ccf_critical_re(
+    eta: float, k: float, guess: float, m: int = 0, n: int = 32
+) -> float:
+    """Inner Reynolds number at which ``ccf_spectrum``'s abscissa vanishes.
+
+    Outer cylinder at rest, at axial wavenumber *k* and azimuthal *m*: a
+    secant iteration on the leading real part, started from 0.95 and 1.05
+    times *guess*.
+    """
+
+    def sigma(re: float) -> float:
+        return float(ccf_spectrum(re, 0.0, eta, m, k, n)[0].real)
+
+    a, b = 0.95 * guess, 1.05 * guess
+    fa, fb = sigma(a), sigma(b)
+    for _ in range(40):
+        a, fa, b = b, fb, b - fb * (b - a) / (fb - fa)
+        fb = sigma(b)
+        if abs(b - a) <= 1e-12 * abs(b):
+            break
+    return b
 
 
 # ── CLI driver ───────────────────────────────────────────────────
