@@ -81,6 +81,8 @@ Stepping:
 - `test_wall_normal_matvec.py` (both suites, `--only`): one step under
   the GEMM and the stencil (`solver.wall_normal_matvec`) must agree,
   per geometry and legacy pass.
+- The lab's `test_base_coupling_memory.py`: Taylor-Couette's step
+  temporaries against Dean's, offline (the `_base` coupling barriers).
 - `test_wall_time_stop.py` (both suites, `mpirun`): both drivers stop
   on `stop.max_wall_time` together when the ranks' clocks disagree.
 - `test_run_status.py` (both suites; `--no-mpi`, `--mpi-only`, the

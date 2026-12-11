@@ -95,6 +95,6 @@ variants; the claims the scripts back are mapped in
 | Plugins, and the solver without the lab | `plugins`, `layering` |
 
 The lab's suite adds its flows' halves of the split scripts, the curved,
-quasi-Keplerian and viscoelastic flows' own tests, the probe and forcing
-streams, the twin runs and the response analysis
-([the lab](../README.md#the-lab)).
+quasi-Keplerian and viscoelastic flows' own tests, a memory guard of the
+annular base-flow coupling, the probe and forcing streams, the twin runs
+and the response analysis ([the lab](../README.md#the-lab)).

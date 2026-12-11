@@ -36,6 +36,8 @@ from _bridge import MPI, NO_MPI_ONLY, SLOW, Row, script_test  # noqa: E402
 # in ``tests/pytest_suite.py``.
 _SCRIPTS: list[Row] = [
     ("test_adaptive.py", (), (), 1800),
+    # ~1 min: four offline compiles of one step, nothing executed.
+    ("test_base_coupling_memory.py", (), (), 1800),
     ("test_cnab2.py", (), (), 1800),
     # One subprocess per case (the geometry captures kappa at import);
     # ~3 min, no mpirun.
