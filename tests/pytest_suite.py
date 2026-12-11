@@ -73,6 +73,8 @@ _SCRIPTS: list[Row] = [
     # No JAX: about twenty dnsjax-info runs in a second or two.
     ("test_snapshot_info.py", (), (), 1800),
     ("test_snapshot_perturb.py", (), (), 1800),
+    # ~40 s: one one-process launch to steady Taylor vortices.
+    ("test_torque_balance.py", (), (), 1800),
     ("test_transient_growth.py", ("--fast",), (), 1800),
     ("test_wedge.py", (), (), 1800),
     # Six in-process (forced CPU device) workers, one per case, each

@@ -98,6 +98,7 @@ map to them as follows.
 | Second-order temporal convergence, fixed and variable step | `tests/test_temporal_order.py` |
 | The default off-centred Crank–Nicolson weight stays second order, as accurate as the trapezoidal rule to within 25 % | `tests/test_temporal_order.py` |
 | $dE/dt = I - D$ closes to truncation order, pressure-gradient work included | `tests/test_energy_budget.py` |
+| Taylor–Couette's wall-torque columns satisfy the steady angular-momentum balance between the two cylinders, in Taylor vortices | `tests/test_torque_balance.py` |
 | Laminar states step at machine precision, every wall-bounded flow | `tests/test_laminar_smoke.py` |
 | Random initial conditions integrate through the full nonlinear path, every distinct stepping machinery | `tests/test_random_smoke.py` |
 | The Pallas banded kernel agrees, in interpret mode, with the pure-JAX banded sweep, and for stacked operators with the dense reference solver | `tests/test_banded_solver.py` |
