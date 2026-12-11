@@ -349,7 +349,9 @@ Couette's measured cnab2 step at 2x2, holds 5.9 `$F$` fewer live
 temporaries than without them and 3.0 `$F$` fewer than the rotational
 coupling's.
 ``lab/scripts/performance/memory_peak.py`` reads a ``--dump`` of either
-for the buffers behind a figure.
+for the buffers behind a figure.  The guard, on the annulus against a
+total-field flow on the same steppers, where a reduced size reproduces
+these figures: ``lab/tests/test_base_coupling_memory.py``.
 
 What each barrier buys, by the placements that lack it (plain
 iterative-cn step at 1x1, `$F$` over the rotational coupling; all
