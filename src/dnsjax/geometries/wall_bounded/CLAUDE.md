@@ -54,8 +54,9 @@ guard: `test_no_cross_geometry_import` in `lab/tests/`).
   plane flows and the pipe a streamwise-independent mode's spectrum does
   not move with the base profile: one that does is a defect, not
   truncation (the `_base` Design notes, "The base-flow coupling's form",
-  which say why the annulus has no such criterion;
-  `lab/scripts/diagnostics/base_coupling_spectrum.py` measures it).
+  which say why the annulus has no such criterion and what measures it
+  there instead; `lab/scripts/diagnostics/base_coupling_spectrum.py`
+  measures both).
 - Each geometry's `_imm_iteration` and
   `Flow._derive_imm_homogeneous_data` dispatch on
   `Resolution.consistent_imm` between the default reconstruction

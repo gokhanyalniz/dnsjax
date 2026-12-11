@@ -111,9 +111,10 @@ benchmarks and diagnostics are fixed on purpose.
 - `diagnostics/gds_probe.py`: cluster diagnostic for the snapshot GDS
   path (`--cpu-smoke`).
 - `diagnostics/base_coupling_spectrum.py`: a streamwise-independent
-  mode's spectrum against the `U = 0` one, per system, under the
-  solver's convective base-flow coupling and the rotational and
-  exact-gradient forms built beside it.
+  mode's spectrum against the `U = 0` one, per system (Taylor-Couette's
+  eigenvalues whole instead), under the solver's convective base-flow
+  coupling and the rotational and exact-gradient forms built beside
+  it.
 - `diagnostics/base_coupling_energy.py`: JAX-free energy bookkeeping
   and operator norms of the two base-flow coupling forms.
 - `diagnostics/mean_mode_residual.py`: JAX-free bulk residual of the
