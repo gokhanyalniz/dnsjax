@@ -282,16 +282,16 @@ the convective coupling's corrector stops converging in every seed,
 between `$t = 20.7$` and `$23.2$`, with the dissipation at 1000 to
 4700 times laminar, where the rotational one reaches `$t = 100$` in
 one seed and fails between `$t = 88.9$` and `$96.2$` in three; at
-``nr = 17`` both fail in every seed before `$t = 10.2$`, inside the
+``nr = 17`` both fail in every seed by `$t = 10.4$`, inside the
 initial transient.  Halving ``dt`` moves the convective failures at
-``nr = 25`` only to `$t = 23.7$` to `$25.3$`, so their cause is
-spatial; the rotational coupling then reaches `$t = 100$` in all four
-seeds, its mean dissipation 15.3 to 18.1 times laminar, more than
-twice the resolved value.  The two couplings start from one state, and
-their dissipations differ by 1 % from `$t \approx 5$` and by 10 % from
-`$t \approx 10$`, the transient's peak.  Whether the self-advection's
-mean-mode residual drives the annular failure, as `$b$` does in the
-channel, is not measured.
+``nr = 25`` only to `$t = 23.7$` to `$25.3$`, so the time step does
+not cause them; the rotational coupling then reaches `$t = 100$` in
+all four seeds, its mean dissipation 15.3 to 18.1 times laminar, more
+than twice its value at ``nr = 33``.  The two couplings start from one
+state, and their dissipations differ by 1 % from `$t \approx 5$` and
+by 10 % from `$t \approx 10$`, the transient's peak.  Whether the
+self-advection's mean-mode residual drives the annular failure, as
+`$b$` does in the channel, is not measured.
 
 Rejected:
 
