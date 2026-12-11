@@ -30,6 +30,18 @@ Taylor-vortex onset — and, under `--slow`, the extracted generator's
 leading eigenvalue for plane-Poiseuille at $Re = 10^4$, $\alpha = 1$ is
 matched against the Orszag (1971) value.
 
+Taylor–Couette is also checked against an eigenvalue solve that shares
+nothing with the solver: a Chebyshev collocation of the
+primitive-variable linearization about circular Couette flow
+(`tests/_transient_growth.py`). The leading three eigenvalues of the
+unstable case match it to $2 \times 10^{-6}$ and those of Maretzke's
+mode to $3 \times 10^{-5}$. With the outer cylinder at rest and
+$\eta = 1/2$, the critical Reynolds number of the axisymmetric mode at
+$k = 3.163$ matches the independent one to $10^{-7}$, and both round to
+the $R_c = 68.19$ of DiPrima, Eagles & Ng (1984), table I. The
+quasi-Keplerian case of the lab (`lab/tests/test_transient_growth.py`)
+is held to the same solve.
+
 The plane-Poiseuille mode's spectrum is also checked against closed
 forms. At $\alpha = 0$ a parallel profile enters the linear operator
 only through lift-up, so its eigenvalues are those of the Squire modes
@@ -69,6 +81,9 @@ The published values come from:
   Taylor–Couette flows*, J. Fluid Mech. **742**, 254–290 (2014).
 - S. A. Orszag, *Accurate solution of the Orr–Sommerfeld stability
   equation*, J. Fluid Mech. **50**, 689–703 (1971).
+- R. C. DiPrima, P. M. Eagles and B. S. Ng, *The effect of radius
+  ratio on the stability of Couette flow and Taylor vortex flow*, Phys.
+  Fluids **27**, 2403–2411 (1984).
 
 ## What else the suite pins
 

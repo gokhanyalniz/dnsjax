@@ -16,6 +16,10 @@ better on the solver's own discretization:
 |---|---|---|---|---|---|
 | Quasi-Keplerian | $\eta = 0.71$, $R_\Omega = -1.2$, $Re_1 = 10^4$ | $m = 4$, $k_z = 0$ | $13.04$ | $27 \tau_d$ | Shi et al. 2017, table III case I |
 
+The same run's leading three eigenvalues match the independent
+circular-Couette eigenvalue solve of the solver's own Taylor–Couette
+checks to $5 \times 10^{-7}$.
+
 ```bash
 uv run python lab/tests/test_transient_growth.py
 ```

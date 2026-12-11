@@ -28,7 +28,7 @@ Maretzke's to 1 %, the time of the optimum to 4 %):
   ``G_max = 649`` at ``t = 147`` (Schmid & Henningson 1994, p. 217 --
   their radius / centreline-velocity / ``Re = U_cl a / nu`` scaling is
   exactly dnsjax's, so ``Re=3000`` is directly comparable).
-* Taylor-Couette (annular), two checks: (a) the ``Re_i=100, Re_o=0,
+* Taylor-Couette (annular), three checks: (a) the ``Re_i=100, Re_o=0,
   eta=1/2`` case is linearly **unstable** (positive spectral abscissa --
   the centrifugal Taylor-vortex onset); (b) the ``eta=0.881, Re_i=591,
   Re_o=-2588`` counter-rotating case has its global optimum at
@@ -36,7 +36,24 @@ Maretzke's to 1 %, the time of the optimum to 4 %):
   table 3, row 1). dnsjax ``re1``/``re2`` equal Maretzke
   ``Re_i``/``Re_o`` (both use the gap width as the length scale);
   ``G_max`` is a dimensionless energy ratio, so the advective-vs-viscous
-  time normalization is immaterial to it.
+  time normalization is immaterial to it.  (c) With the outer cylinder
+  at rest and ``eta=1/2``, the critical Reynolds number of the
+  axisymmetric mode at ``k = 3.163`` rounds to ``R_c = 68.19``
+  (DiPrima, Eagles & Ng, Phys. Fluids 27, 2403 (1984), table I; their
+  ``R = Omega r_1 d / nu`` and ``a`` in units of the gap ``d`` are
+  dnsjax's ``re1`` and axial wavenumber).
+
+An independent eigenvalue solve (beside the published values):
+``_transient_growth.ccf_spectrum``, a Chebyshev collocation of the
+primitive-variable linearization about circular Couette flow that shares
+nothing with the solver.  The leading three eigenvalues of (a) and (b)
+match it to ``TOL_CCF_UNSTABLE`` and ``TOL_CCF_MARETZKE``; at (c) the
+leading one is real and near zero, so it is compared as the critical
+Reynolds number it implies (:func:`_check_onset`) to ``TOL_ONSET``, and
+the reference's own ``R_c`` must round to the table's too.  A 1 %
+change of the base-flow coupling's metric term or of the viscous spin
+coupling fails these checks, where Maretzke's ``G_max`` stays within its
+1 % (the bounds' comment).
 
 Closed forms (beside the published values): the plane-Poiseuille case's
 streamwise-independent spectrum.  At ``alpha = 0`` a parallel profile
@@ -80,7 +97,10 @@ from _transient_growth import (
     EXTRA_ARGS,
     MODULE,
     REPO,
+    ccf_critical_re,
     ccf_profile,
+    ccf_spectrum,
+    check_ccf_spectrum,
     cli_smoke,
     close,
     load,
@@ -425,6 +445,27 @@ TOL_PIPE_KX0 = 5e-8
 TOL_ORSZAG_CI = 3e-5
 TOL_ORSZAG_CR = 1e-6
 
+#: The Taylor-Couette onset (module docstring): DiPrima, Eagles & Ng
+#: (1984), table I, `$\eta = 0.5$`: `$R_c = 68.19$` at `$a_c = 3.163$`.
+ONSET_RE = 68.19
+ONSET_K = 3.163
+#: Bounds of the Taylor-Couette checks against the independent solve
+#: (``_transient_growth.ccf_spectrum``, 48 points, converged to these
+#: digits: 64 to 96 points move nothing), set like the ones above.  The
+#: leading three eigenvalues, relative to each modulus, of the unstable
+#: case 1.42e-7 and 1.75e-7, of Maretzke's mode 3.01e-6 and 1.02e-6; the
+#: onset's `$R_c$`, 9.1e-10 and 1.0e-8.  The reference against DiPrima
+#: et al.'s whole table: the ``_transient_growth`` Design notes.  What
+#: they catch: the base-flow coupling's metric term `$2 U_\theta / r$`
+#: scaled by 1.01 moves the unstable case's leading three by 2.3e-2
+#: (1.001: 2.3e-3), and the viscous spin coupling `$2\mathrm{i}m/r^2$`
+#: scaled by 1.01 moves Maretzke's by 2.6e-2 (1.001: 5.2e-3); under the
+#: two 1.01 scalings Maretzke's ``G_max`` moves by 0.81 % and 0.92 %,
+#: inside the published value's 1 %.
+TOL_CCF_UNSTABLE = 2e-6
+TOL_CCF_MARETZKE = 3e-5
+TOL_ONSET = 1e-7
+
 
 def _streamwise_independent_spectrum(
     nu: float, k: float, n: int
@@ -622,6 +663,7 @@ def _anchor_tc() -> None:
             f"    unstable mode spectral abscissa "
             f"{float(z['spectral_abscissa'][0]):.4g} > 0  OK"
         )
+        check_ccf_spectrum(z, 100.0, 0.0, 0.5, 3, TOL_CCF_UNSTABLE, "Re_i=100")
         # (b) Maretzke et al. 2014, table 3, row 1 (module docstring):
         # lz = 2 pi / 1.997 makes mode i3=1 that axial wavenumber, and
         # ntheta=22 makes the azimuthal mode m=10 available at i2=10.
@@ -661,6 +703,80 @@ def _anchor_tc() -> None:
         z = load(p, "m")
         assert float(z["spectral_abscissa"][0]) < 0, "Maretzke case stable"
         close(float(z["G_max"][0]), 71.58, 0.01, "Maretzke G_max")
+        check_ccf_spectrum(
+            z, 591.0, -2588.0, 0.881, 3, TOL_CCF_MARETZKE, "Maretzke"
+        )
+        # (c) The onset (module docstring): DiPrima et al.'s R_c and a_c
+        # at eta = 1/2, mode i3=1 at a_c.
+        _write_laminar(
+            "taylor-couette", p / "c.txt", re1=ONSET_RE, re2=0.0, eta=0.5
+        )
+        run_tg(
+            p / "c.txt",
+            p,
+            [
+                "--phys.system",
+                "taylor-couette",
+                "--phys.re1",
+                repr(ONSET_RE),
+                "--phys.re2",
+                "0",
+                "--geo.eta",
+                "0.5",
+                "--res.nr",
+                "48",
+                "--res.nz",
+                "4",
+                "--res.ntheta",
+                "4",
+                "--res.fd_order",
+                "6",
+                "--geo.lz",
+                repr(2 * np.pi / ONSET_K),
+                "--tg.modes",
+                "0,1",
+                "--tg.t_max",
+                "20",
+                "--tg.nt",
+                "20",
+            ],
+        )
+        _check_onset(load(p, "c"))
+
+
+def _check_onset(z: dict) -> None:
+    r"""The onset run's critical Reynolds number, two ways.
+
+    The leading eigenvalue at `$R$` = ``ONSET_RE``, `$k$` = ``ONSET_K``
+    is real and near zero, so it is compared as the
+    critical Reynolds number it implies, `$R - \sigma / \partial_R
+    \sigma$`, the slope from :func:`ccf_spectrum`: against
+    :func:`ccf_critical_re` to ``TOL_ONSET`` relative, and both against
+    DiPrima et al.'s ``ONSET_RE`` to half a unit of its last digit.
+    """
+    sigma = float(z["spectral_abscissa"][0])
+    h = 1e-2
+
+    def ref(re: float) -> float:
+        return float(ccf_spectrum(re, 0.0, 0.5, 0, ONSET_K)[0].real)
+
+    slope = (ref(ONSET_RE + h) - ref(ONSET_RE - h)) / (2 * h)
+    re_c = ONSET_RE - sigma / slope
+    want = ccf_critical_re(0.5, ONSET_K, ONSET_RE)
+    err = abs(re_c - want) / want
+    assert err <= TOL_ONSET, (
+        f"onset: R_c {re_c:.9g} off the reference {want:.9g} by "
+        f"{err:.2e} relative (> {TOL_ONSET:.0e})"
+    )
+    for label, value in (("dnsjax", re_c), ("reference", want)):
+        assert abs(value - ONSET_RE) <= 0.005, (
+            f"onset: {label} R_c {value:.6g} does not round to "
+            f"DiPrima et al.'s {ONSET_RE}"
+        )
+    print(
+        f"    onset R_c {re_c:.7f}: reference {want:.7f} ({err:.1e}, "
+        f"bound {TOL_ONSET:.0e}); both round to {ONSET_RE}  OK"
+    )
 
 
 def _test_wedge_equivalence() -> None:
