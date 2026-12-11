@@ -116,7 +116,31 @@ coupling keeps that structure discretely.  An azimuthal profile has no
 such mode: at `$m = 0$` the metric term `$2(U_\theta/r)\,u_\theta$`
 feeds `$u_r$` back from the `$u_\theta$` that lift-up forms, the loop of
 the centrifugal instability, so the annulus has no profile-independence
-criterion.
+criterion.  Its measure is an independent eigenvalue solve instead
+(``tests/_transient_growth.ccf_spectrum``, converged): the leading three
+eigenvalues' largest relative departure from it, through the same
+diagnostic (Taylor-Couette with the outer cylinder at rest, and the
+counter-rotating case of Maretzke et al. 2014, table 3, row 1; the
+default scheme, ``tg.dt = 0.01``):
+
+=======================  ===========  ======  ==========  ==========
+`$Re_1, Re_2, \eta$`     `$(m, k)$`   nr / p  rotational  convective
+=======================  ===========  ======  ==========  ==========
+100, 0, 0.5              (0, 2)       24 / 6  7.4e-5      8.9e-6
+100, 0, 0.5              (0, 2)       48 / 6  1.1e-6      1.4e-7
+591, -2588, 0.881        (10, 1.997)  32 / 8  4.2e-3      6.2e-4
+591, -2588, 0.881        (10, 1.997)  64 / 8  1.6e-5      3.0e-6
+=======================  ===========  ======  ==========  ==========
+
+The exact-gradient form below matches the convective column to
+`$10^{-11}$`.  The rotational column is the diagnostic's rebuilt
+coupling; the transient-growth driver of a tree whose solver carried the
+rotational coupling gives the same eigenvalues to `$1.4\times10^{-8}$`
+on the first row and `$5\times10^{-11}$` on the others.  The driver
+forms the profile's curl from its profile file where the diagnostic
+takes the flow's closed form, and the current driver differs from the
+convective column by the same order, `$4.2\times10^{-8}$` on the
+first row.
 The rotational one's `$\delta$` closes the loop from `$u'$` back to
 `$v'$`, and with an `$O(1)$` lift-up across an `$O(1/Re)$` streak-roll
 eigenvalue gap, the eigenvalues move by about `$Re$` times the defect.
