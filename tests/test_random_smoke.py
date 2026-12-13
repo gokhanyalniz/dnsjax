@@ -513,10 +513,9 @@ SYSTEMS: list[dict] = [
         ],
     },
     {
-        # l_bf_fn is None: the uniform Fourier grid has no wall
-        # clustering and no coupling stiffness to make implicit, so
-        # ``err`` is reported as 0 (no corrector).  Also the
-        # triply-periodic ``step_cnab2`` self-start seeding.
+        # l_bf_fn is None: the triply-periodic step keeps no coupling
+        # implicit, so ``err`` is reported as 0 (no corrector).  Also
+        # the triply-periodic ``step_cnab2`` self-start seeding.
         "name": "kolmogorov-cnab2",
         "args": [
             "--phys.system",

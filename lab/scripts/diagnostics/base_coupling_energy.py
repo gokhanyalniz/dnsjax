@@ -29,11 +29,10 @@ identities hold to rounding, and the script prints their residuals:
 \boldsymbol{\omega}_h\rangle = 0$` (the rotational form's pointwise
 orthogonality); and `$\langle\mathbf{u}', L\rangle = P_{RO}$` for the
 convective coupling `$L = -\mathrm{i}k_x U\mathbf{u}' - v' U'
-\hat{\mathbf{e}}_x$`, whose advective part is exactly skew.  The
-pressure elimination removes `$G q$`, so the coupling's work on
-`$\mathbf{u}'$` is `$P_{RO} + D_\delta$` rotationally and `$P_{RO}$`
-convectively, and with `$M$` the advective terms' total-energy defect is
-`$-D_q$` rotationally and `$-(D_q + D_\delta)$` convectively.
+\hat{\mathbf{e}}_x$`, whose advective part is exactly skew.  With
+`$G q$` removed by the pressure elimination, the advective terms'
+total-energy defect is `$-D_q$` rotationally and `$-(D_q + D_\delta)$`
+convectively.
 
 The fields are random and solenoidal under the solver's own
 reconstruction: `$v' = (1 - y^2)^2 p(y)$` and `$\eta = (1 - y^2) s(y)$`

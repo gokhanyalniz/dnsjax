@@ -1446,7 +1446,7 @@ class TimeStepping(BaseModel):
       inherent explicit-nonlinear limits, not a coupling failure: such
       regimes want ``iterative-cn`` or a smaller ``dt`` (Design notes:
       "Where the cnab2 step bound binds").  Triply-periodic cnab2 has
-      none of this (uniform Fourier grid, no coupling stiffness): it is
+      none of this (uniform Fourier grid, no implicit coupling): it is
       the plain one-FFT no-corrector explicit-AB2 step.
 
       ``implicit_mean_coupling`` (wall-bounded, default on; the cnab2
@@ -1509,11 +1509,10 @@ class TimeStepping(BaseModel):
     means the step is too large to contract within
     ``max_corrector_iterations``, **not** a blow-up: reduce ``dt`` (or
     raise the cap).  The limit is per-flow: a base flow's advection
-    sets one near a base-flow CFL of 0.7 (``"iterative-cn"`` above), and
-    the fluctuations' shear, which no CFL measures, can set a lower
-    one.  It is not the explicit self-advection CFL bounding ``cnab2``;
-    every shipped flow contracts at
-    the default ``dt = 0.01`` from its default random IC
+    sets one (``"iterative-cn"`` above), and the fluctuations' shear,
+    which no CFL measures, can set a lower one.  It is not the explicit
+    self-advection CFL bounding ``cnab2``; every shipped flow contracts
+    at the default ``dt = 0.01`` from its default random IC
     (``tests/test_random_smoke.py``).  ``phys.u_grid`` relaxes it (the
     advecting velocity drops to ``U - U_grid``), but not ``cnab2``'s
     advective CFL (the ``u_grid`` field comment says why).
