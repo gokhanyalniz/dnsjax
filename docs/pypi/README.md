@@ -299,7 +299,7 @@ The lab's flows and tools have a page of their own,
 
 ## Testing
 
-41 standalone scripts under `tests/`, run directly
+43 standalone scripts under `tests/`, run directly
 (`uv run python tests/test_cartesian.py`) or through a pytest bridge that
 shells each one out as a subprocess. They pin the solvers and operators
 against independent constructions; the physics (laminar fixed points at
@@ -308,7 +308,7 @@ machinery, second-order temporal convergence, energy-budget closure); the
 machinery (snapshot round-trips, device-count-agnostic resume, the
 JAX-free import guarantee); and the published optimal-growth values.
 Several launch real `mpirun` multi-device runs; none needs a GPU. See
-[`tests/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/tests/README.md). The lab's suite adds 36 scripts of
+[`tests/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/tests/README.md). The lab's suite adds 38 scripts of
 its own, collected by the same `pytest`
 ([`lab/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/lab/README.md#tests)).
 
@@ -390,7 +390,7 @@ through the same entry points a package of your own would use, and
   sizing, the scaling figure) and functionality checks
   (differentiability, GPU kernel and storage diagnostics) —
   [`lab/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/lab/README.md#scripts).
-- **Tests**: 36 scripts of its own, collected by the same `pytest` —
+- **Tests**: 38 scripts of its own, collected by the same `pytest` —
   [`lab/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/lab/README.md#tests).
 
 Its own limitations: [`lab/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/lab/README.md#limitations).

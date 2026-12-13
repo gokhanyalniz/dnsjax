@@ -47,7 +47,7 @@ of them changes how a simulation runs:
 | `node_benchmark.py` | a layout and strong-scaling sweep of one production problem — CPU ranks under `mpirun` or `srun`, or one process over a node's GPUs — each row's `stats.dat`, when recorded, checked against a reference; JAX-free driver |
 | `pallas_solve_profile.py` | GPU profile of the banded solve and its share of a step |
 | `memory_budget.py` | per-rank memory of the step as run, or of its measured variant, on any layout, from XLA's buffer assignment, offline; keeps the compiled step's XLA dump on request |
-| `memory_peak.py` | what a compiled program holds at its memory peak, from an XLA dump: the buffers live there with their operands and users, the live memory at each transform batch, and the difference of two dumps, JAX-free |
+| `memory_peak.py` | what a compiled program holds at its memory peak, from an XLA dump: the buffers live there, the live memory at each transform batch, and the difference of two dumps, JAX-free |
 | `memory_watch.py` | per-node memory sampler for multi-process runs, with a summary of each node's peak and typical use, JAX-free |
 | `step_sharing_census.py` | which step-invariant wall-normal GEMMs one iterative-CN step shares between its predictor and correction passes, from the compiled program |
 | `scaling_figure.py` | the strong-scaling figure and tables of [`docs/scaling.md`](../docs/scaling.md), from the committed CSV of measured runs (needs the `plots` group) |
@@ -59,14 +59,14 @@ Functionality checks, in [`scripts/diagnostics/`](scripts/diagnostics/):
 | `grad_probe.py` | which stepping configurations differentiate in forward and reverse mode, each gradient checked against a finite difference ([`docs/differentiability.md`](../docs/differentiability.md)) |
 | `pallas_tiling_diagnostic.py` | GPU harness that bisects the observed miscompile of the Pallas banded kernel's masked partial-tile path, which the kernel's whole-tile padding avoids, and checks that the padded solve passes |
 | `gds_probe.py` | cluster diagnostic for the snapshot's GPUDirect Storage path: whether it engages, and what limits its transfer rate |
-| `base_coupling_spectrum.py` | how far a streamwise-independent mode's spectrum moves from its profile-independent value under the solver's convective base-flow coupling and under two forms of the coupling that differ from it by a gradient, the rotational one among them; on Taylor–Couette, which has no such value, the eigenvalues whole, for comparison with an independent solve |
-| `base_coupling_energy.py` | the energy bookkeeping of the two base-flow coupling forms on the solver's wall-normal grid (production, the work of the removed gradient and of the product-rule defect, and the identities between them) and the operator norms behind the coupling's stiffness, JAX-free |
-| `mean_mode_residual.py` | the bulk residual of the self-advection's mean streamwise term on a plane channel's snapshots, formed directly and from the closure defect of the wall-normal derivative against the quadrature, beside the gap between the applied and the wall-shear driving force it accounts for, JAX-free |
+| `base_coupling_spectrum.py` | how far a streamwise-independent mode's spectrum moves with the base profile under the solver's convective base-flow coupling and under the rotational and exact-gradient forms built beside it; on Taylor–Couette the eigenvalues whole, for comparison with an independent solve |
+| `base_coupling_energy.py` | the energy bookkeeping and the operator norms of the convective and rotational base-flow coupling forms on the solver's wall-normal grid, JAX-free |
+| `mean_mode_residual.py` | the bulk residual of the self-advection's mean streamwise term on a plane channel's snapshots, beside the gap between the applied and the wall-shear driving force it accounts for, JAX-free |
 | `snapshot_holes.py` | whether every byte of an archive written while the filesystem was failing reached it: the holes left in the archive's sparse layout, each placed by member, component, rows and writing devices, from metadata alone, with a sparse probe file as the control |
 
 ## Tests
 
-36 standalone scripts in [`tests/`](tests/), laid out like the
+38 standalone scripts in [`tests/`](tests/), laid out like the
 solver's, one `uv run pytest` at the repository root running both
 suites. The conventions, and the split of a script covering both the
 solver's flows and the lab's: [`tests/README.md`](../tests/README.md).
