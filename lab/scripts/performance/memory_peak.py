@@ -239,8 +239,7 @@ def parse_hlo(path: Path) -> Module:
         for key in ("body", "condition", "to_apply"):
             c = re.search(rf"\b{key}=%?([\w.\-]+)", ins.attrs)
             if c and ins.opcode in ("while", "call", "conditional"):
-                how = "body" if key == "body" else key
-                mod.caller[c.group(1)] = (ins.name, how)
+                mod.caller[c.group(1)] = (ins.name, key)
         branches = re.search(r"branch_computations=\{([^}]*)\}", ins.attrs)
         if branches:
             for k, b in enumerate(re.findall(r"%?([\w.\-]+)", branches[1])):
@@ -288,6 +287,12 @@ def _allocation_kind(header: str) -> str:
     if "thread-local" in header:
         return "local"
     return "other"
+
+
+def _program_name(prefix: Path) -> str:
+    """The program a dump prefix names, e.g. ``_step_cnab2``."""
+    name = re.sub(r"^module_\d+\.(jit_)?", "", prefix.name)
+    return re.sub(r"\.\w*after_optimizations$", "", name)
 
 
 def read_dump(prefix: Path) -> Dump:
@@ -341,13 +346,9 @@ def read_dump(prefix: Path) -> Dump:
     n_bar = None
     if before.exists():
         n_bar = before.read_text().count(" opt-barrier(")
-    program = re.sub(
-        r"^module_\d+\.(jit_)?", "", prefix.name.split(".cpu_")[0]
-    )
-    program = re.sub(r"\.\w*after_optimizations$", "", program)
     return Dump(
         prefix,
-        program,
+        _program_name(prefix),
         hlo,
         values,
         allocated,
@@ -725,8 +726,7 @@ def modules(path: Path, program: str) -> dict[str, Path]:
     out: dict[str, Path] = {}
     for f in files:
         prefix = Path(str(f)[: -len(BA_SUFFIX)])
-        name = re.sub(r"^module_\d+\.(jit_)?", "", prefix.name)
-        name = re.sub(r"\.\w*after_optimizations$", "", name)
+        name = _program_name(prefix)
         if path.is_dir() and not re.search(program, name):
             continue
         if name in out:

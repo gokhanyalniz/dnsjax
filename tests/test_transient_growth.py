@@ -59,12 +59,12 @@ Closed forms (beside the published values): the plane-Poiseuille case's
 streamwise-independent spectrum.  At ``alpha = 0`` a parallel profile
 enters the linear operator only through lift-up, so the spectrum is the
 profile-independent Squire and Stokes-roll one
-(:func:`_streamwise_independent_spectrum`).  The leading six are matched
-to ``TOL_NO_BASE`` without a base flow, which pins the viscous operator,
-its wall rows and the influence matrix, and to ``TOL_LAMINAR`` at the
-laminar profile: the solver's convective base-flow coupling keeps the
-operator block-triangular there, so a spectrum that moved with the
-profile would be a defect of the coupling (the
+(:func:`_streamwise_independent_spectrum`).  The leading six at the
+laminar profile are matched to ``TOL_LAMINAR``, which pins the viscous
+operator, its wall rows, the influence matrix and the coupling at once:
+the solver's convective base-flow coupling keeps the operator
+block-triangular there, so a spectrum that moved with the profile would
+be a defect of the coupling (the
 ``dnsjax.geometries.wall_bounded._base`` Design notes, "The base-flow
 coupling's form").
 
@@ -430,16 +430,15 @@ _PP_ARGS = [
 #: Bounds of the spectrum checks (module docstring), relative.  The
 #: values are truncation errors, deterministic to rounding, measured
 #: under the default and the legacy ``res.consistent_imm`` scheme, and
-#: each bound is a decade above the worse.  Without a base flow,
-#: 1.34e-7 and 1.20e-7, and at the laminar profile the same: the
-#: convective coupling leaves the streamwise-independent spectrum the
-#: profile-free operator's, which a rotational one would move by
-#: 1.99e-3 (the ``dnsjax.geometries.wall_bounded._base`` Design notes,
-#: "The base-flow coupling's form").  The pipe's ``(alpha, m) = (0, 1)``
+#: each bound is a decade above the worse.  At the laminar profile,
+#: 1.34e-7 and 1.20e-7, the profile-free operator's own: the convective
+#: coupling leaves the streamwise-independent spectrum where it is,
+#: which a rotational one would move by 1.99e-3 (the
+#: ``dnsjax.geometries.wall_bounded._base`` Design notes, "The
+#: base-flow coupling's form").  The pipe's ``(alpha, m) = (0, 1)``
 #: leading six, laminar against a zero profile, 4.2e-9 and 7.4e-10
 #: (1.2e-4 rotationally).  Orszag's ``c_i``, 2.2e-6 and 4.5e-8, and
 #: ``c_r``, 6.8e-8 and 1.8e-8.
-TOL_NO_BASE = 2e-6
 TOL_LAMINAR = 2e-6
 TOL_PIPE_KX0 = 5e-8
 TOL_ORSZAG_CI = 3e-5
@@ -450,18 +449,15 @@ TOL_ORSZAG_CR = 1e-6
 ONSET_RE = 68.19
 ONSET_K = 3.163
 #: Bounds of the Taylor-Couette checks against the independent solve
-#: (``_transient_growth.ccf_spectrum``, 48 points, converged to these
-#: digits: 64 to 96 points move nothing), set like the ones above.  The
-#: leading three eigenvalues, relative to each modulus, of the unstable
-#: case 1.42e-7 and 1.75e-7, of Maretzke's mode 3.01e-6 and 1.02e-6; the
-#: onset's `$R_c$`, 9.1e-10 and 1.0e-8.  The reference against DiPrima
-#: et al.'s whole table: the ``_transient_growth`` Design notes.  What
-#: they catch: the base-flow coupling's metric term `$2 U_\theta / r$`
-#: scaled by 1.01 moves the unstable case's leading three by 2.3e-2
-#: (1.001: 2.3e-3), and the viscous spin coupling `$2\mathrm{i}m/r^2$`
-#: scaled by 1.01 moves Maretzke's by 2.6e-2 (1.001: 5.2e-3); under the
-#: two 1.01 scalings Maretzke's ``G_max`` moves by 0.81 % and 0.92 %,
-#: inside the published value's 1 %.
+#: (``_transient_growth.ccf_spectrum``, whose convergence its module's
+#: Design notes state), set like the ones above.  The leading three
+#: eigenvalues, relative to each modulus, of the unstable case 1.42e-7
+#: and 1.75e-7, of Maretzke's mode 3.01e-6 and 1.02e-6; the onset's
+#: `$R_c$`, 9.1e-10 and 1.0e-8.  What they catch: the base-flow
+#: coupling's metric term `$2 U_\theta / r$` scaled by 1.01 moves the
+#: unstable case's leading three by 2.3e-2, and the viscous spin
+#: coupling `$2\mathrm{i}m/r^2$` scaled by 1.01 moves Maretzke's by
+#: 2.6e-2, each with Maretzke's ``G_max`` still inside its 1 %.
 TOL_CCF_UNSTABLE = 2e-6
 TOL_CCF_MARETZKE = 3e-5
 TOL_ONSET = 1e-7
@@ -527,18 +523,6 @@ def _anchor_pp() -> None:
         close(float(z["t_opt"][0]), 76.0, 0.04, "t_opt")
         assert float(z["spectral_abscissa"][0]) < 0, "PP should be stable"
         _check_kx0_spectrum(z, TOL_LAMINAR, "laminar k_x = 0 spectrum")
-
-
-def _spectrum_without_base_flow() -> None:
-    """The plane-Poiseuille case at ``U = 0``: the closed forms, tightly."""
-    print("  plane-Poiseuille k_x = 0 spectrum without a base flow:")
-    with tempfile.TemporaryDirectory() as d:
-        p = Path(d)
-        # Zero at both walls, so it passes the wall-value check.
-        y = np.linspace(1.0, -1.0, 401)
-        write_profile(p / "z.txt", y, np.zeros_like(y))
-        run_tg(p / "z.txt", p, _PP_ARGS)
-        _check_kx0_spectrum(load(p, "z"), TOL_NO_BASE, "U = 0 spectrum")
 
 
 def _anchor_pc() -> None:
@@ -936,7 +920,9 @@ def main() -> None:
         help="structural checks only (skip the published values)",
     )
     ap.add_argument(
-        "--slow", action="store_true", help="add the Orszag eigenvalue check"
+        "--slow",
+        action="store_true",
+        help="add the pipe's profile independence and the Orszag eigenvalue",
     )
     args = ap.parse_args()
     if args.legacy_imm:
@@ -985,9 +971,6 @@ def main() -> None:
         }
         for system in systems:
             anchors[system]()
-        if "plane-poiseuille" in systems:
-            print("[closed forms]", flush=True)
-            _spectrum_without_base_flow()
         if args.slow:
             if "pipe" in systems:
                 _pipe_spectrum_without_base_flow()

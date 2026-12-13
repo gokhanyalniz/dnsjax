@@ -52,7 +52,7 @@ import numpy as np
 
 from dnsjax.analysis import read_dat, read_state
 from dnsjax.analysis._core import CARTESIAN_SYSTEMS
-from dnsjax.fd import build_diff_matrices, clenshaw_curtis_weights, grid_nodes
+from dnsjax.fd import build_diff_matrices, clenshaw_curtis_weights, is_cgl_grid
 from dnsjax.snapshot_meta import read_snapshot_meta
 
 
@@ -71,8 +71,7 @@ def mean_mode_residual(path: Path) -> dict:
     y, kz, kx = (np.asarray(c) for c in st.spectral_coords)
     if np.any(kx < 0) or not np.any(kz < 0):
         raise SystemExit(f"{path}: not the (y, k_z, k_x) spectral layout")
-    cgl = grid_nodes("cartesian", len(y), "cgl")
-    if not np.allclose(np.sort(y), np.sort(cgl), rtol=0.0, atol=1e-12):
+    if not is_cgl_grid(np.sort(y)):
         raise SystemExit(f"{path}: not the CGL grid the weights need")
     d1, _ = build_diff_matrices(y, st.params.res.fd_order)
     wts = clenshaw_curtis_weights(len(y))

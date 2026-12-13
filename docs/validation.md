@@ -38,17 +38,15 @@ unstable case match it to $2 \times 10^{-6}$ and those of Maretzke's
 mode to $3 \times 10^{-5}$. With the outer cylinder at rest and
 $\eta = 1/2$, the critical Reynolds number of the axisymmetric mode at
 $k = 3.163$ matches the independent one to $10^{-7}$, and both round to
-the $R_c = 68.19$ of DiPrima, Eagles & Ng (1984), table I. The
-quasi-Keplerian case of the lab (`lab/tests/test_transient_growth.py`)
-is held to the same solve.
+the $R_c = 68.19$ of DiPrima, Eagles & Ng (1984), table I.
 
 The plane-Poiseuille mode's spectrum is also checked against closed
 forms. At $\alpha = 0$ a parallel profile enters the linear operator
 only through lift-up, so its eigenvalues are those of the Squire modes
-and the Stokes rolls, whatever the profile. The leading six are
-matched to $2 \times 10^{-6}$, with the base flow as without it: the
-solver's convective base-flow coupling keeps that structure on the
-discrete operator (the Design notes of
+and the Stokes rolls, whatever the profile. The leading six at the
+laminar profile are matched to $2 \times 10^{-6}$: the solver's
+convective base-flow coupling keeps that structure on the discrete
+operator (the Design notes of
 `dnsjax.geometries.wall_bounded._base`). Under `--slow` the pipe's mode
 $\alpha = 0$, $m = 1$ is held to the same profile independence, its
 leading six at the laminar profile within $5 \times 10^{-8}$ of those

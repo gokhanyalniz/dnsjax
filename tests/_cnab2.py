@@ -334,16 +334,7 @@ def worker(system: str, case: dict) -> None:
         # (u, v, w) or cylindrical/annular (u_z, u_r, u_theta) -- with
         # the mean profiles read directly off the single device's
         # ``[:, :, 0, 0]`` (mean-mode) entry.
-        if cartesian:
-            basis = state
-        else:
-            basis = jnp.array(
-                [
-                    state[0],
-                    (state[1] + state[2]) / 2,
-                    -1j * (state[1] - state[2]) / 2,
-                ]
-            )
+        basis = _physical(state, not cartesian)
         omega = gmod._curl_fn(basis, fourier_, flow_)
         u_np, om_np = np.asarray(basis), np.asarray(omega)
         u_m = u_np[:, :, :1, :1]

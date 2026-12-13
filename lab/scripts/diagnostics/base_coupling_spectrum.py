@@ -2,16 +2,11 @@
 r"""The base-flow coupling's spectrum at streamwise-independent modes.
 
 At a streamwise-independent mode (`$k_x = 0$`; the pipe's `$\alpha =
-0$`) a parallel base flow `$\mathbf{U}(y)$` enters the continuum linear
-operator only through lift-up, `$-v'\,\mathrm{d}U/\mathrm{d}y$`: the
-operator is block-triangular, so its spectrum does not depend on
-`$\mathbf{U}$`.  The solver's convective coupling keeps that property
-discretely.  The rotational form of the coupling forms its gradient
-part `$\partial_y(\mathbf{U}\cdot\mathbf{u}')$` by the product rule,
-which the pressure elimination does not remove exactly, so its discrete
-spectrum moves with the profile.  The derivation, the measurements and
-their parameters: the "base-flow coupling's form" entry of the
-:mod:`dnsjax.geometries.wall_bounded._base` Design notes.
+0$`) the continuum linear operator's spectrum does not depend on a
+parallel base flow `$\mathbf{U}(y)$`.  This script measures how far
+each discrete form of the coupling keeps that; the argument, the
+measurements and their parameters are the "base-flow coupling's form"
+entry of the :mod:`dnsjax.geometries.wall_bounded._base` Design notes.
 
 What this prints, for each selected mode and each ``--coupling``:
 
@@ -49,17 +44,8 @@ What this prints, for each selected mode and each ``--coupling``:
 The last two differ from the first by a gradient in the continuum.  All
 three are built for every system, the pipe's with its parity-reduced
 `$D_1$`, the annulus's with its plain one, and the moving-frame term as
-the solver adds it.  The driver
-forces ``step.implicit_mean_coupling`` off, so none carries a
-mean-flow part.
-
-It also checks the identity behind the leak, on a random field at the
-first selected mode: the rotational coupling is the solver's plus
-`$G q + \delta\,\hat{\mathbf{e}}_1$`, `$\delta$` the discrete
-product-rule defect of `$\partial_y q$` (rounding level when the
-identity holds); and, for a Cartesian system, its consequence in the
-pressure-free source, `$S_\varphi^{rot} - S_\varphi^{conv} =
--k^2\delta$`, `$S_\varphi = -k^2 N_v - D_1(i k_x N_u + i k_z N_w)$`.
+the solver adds it.  The driver forces ``step.implicit_mean_coupling``
+off, so none carries a mean-flow part.
 
 One process runs one configuration (the resolution is captured in the
 geometry singletons); the parameters go through the driver's own
@@ -102,9 +88,6 @@ SYSTEMS = ("plane-couette", "plane-poiseuille", "pipe", "taylor-couette")
 PROFILE_INDEPENDENT = ("plane-couette", "plane-poiseuille", "pipe")
 COUPLINGS = ("convective", "rotational", "exact-gradient")
 
-#: Seed of the random field of the identity check (fixed on purpose).
-IDENTITY_SEED = 7
-
 
 def _parse(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     """This script's flags; everything else is the driver's surface."""
@@ -138,8 +121,8 @@ def _family(fourier_: Any, flow_: Any, family: str) -> SimpleNamespace:
     `$k_z$`; cylindrical and annular the axial `$k_z$` and `$m/r$`),
     `$1/r$`, the geometry's `$D_1$` (``d1(x, sign)``, the pipe's
     parity-reduced one with *sign* the field's parity, which the other
-    two ignore) with the parities of components 0 and 2, and the maps
-    between the solver basis and the physical triad.  *family* is the
+    two ignore) with the parity of component 0, and the maps between
+    the solver basis and the physical triad.  *family* is the
     transient-growth driver's (``cartesian``, ``cylindrical`` or
     ``annular``).  Reads the traced *fourier_* / *flow_* only.
     """
@@ -156,7 +139,6 @@ def _family(fourier_: Any, flow_: Any, family: str) -> SimpleNamespace:
             inv_r=None,
             d1=lambda x, sign: apply_y_matrix(flow_.D1, x),
             sign0=None,
-            sign2=None,
             to_physical=lambda s: s,
             to_solver=lambda s: s,
             velocity=lambda s: s,
@@ -169,7 +151,6 @@ def _family(fourier_: Any, flow_: Any, family: str) -> SimpleNamespace:
             inv_r=inv_r,
             d1=lambda x, sign: apply_y_matrix(flow_.D1, x),
             sign0=None,
-            sign2=None,
             to_physical=from_pm_basis,
             to_solver=to_pm_basis,
             velocity=lambda s: s,
@@ -187,38 +168,23 @@ def _family(fourier_: Any, flow_: Any, family: str) -> SimpleNamespace:
             flow_.D1_pos, flow_.D1_ghost, x, sign
         ),
         sign0=even,
-        sign2=-even,
         to_physical=from_pm_basis,
         to_solver=to_pm_basis,
         velocity=lambda s: s[:3],
     )
 
 
-def _gradient_and_defect(u: Any, flow_: Any, fam: SimpleNamespace) -> tuple:
-    r"""`$G q$` and `$\delta$` of a physical-triad field *u*.
+def _gradient(u: Any, flow_: Any, fam: SimpleNamespace) -> Any:
+    r"""The discrete gradient `$G q$` of a physical-triad field *u*.
 
-    `$q = U_0 u_0 + U_2 u_2$`, `$G q = (\mathrm{i}k_0 q, D_1 q,
-    \mathrm{i}k_2 q)$` and `$\delta = U_0' u_0 + U_0 D_1 u_0 + U_2' u_2 +
-    U_2 D_1 u_2 - D_1 q$`, with `$U_0' = -c_2$` and `$U_2' = c_0$`
-    (Cartesian) or `$c_0 - U_2/r$` (cylindrical, annular), `$\mathbf{c} =
-    \nabla\times\mathbf{U}$`: the rotational coupling is the convective
-    one plus `$G q + \delta\,\hat{\mathbf{e}}_1$`.
+    `$q = U_0 u_0 + U_2 u_2$` and `$G q = (\mathrm{i}k_0 q, D_1 q,
+    \mathrm{i}k_2 q)$`, which the pressure elimination annihilates.
     """
     import jax.numpy as jnp
 
-    U, c = flow_.base_flow, flow_.curl_base_flow
+    U = flow_.base_flow
     q = U[0] * u[0] + U[2] * u[2]
-    d1q = fam.d1(q, fam.sign0)
-    grad = jnp.array([1j * fam.k0 * q, d1q, 1j * fam.k2 * q])
-    du2 = c[0] if fam.inv_r is None else c[0] - U[2] * fam.inv_r
-    delta = (
-        -c[2] * u[0]
-        + U[0] * fam.d1(u[0], fam.sign0)
-        + du2 * u[2]
-        + U[2] * fam.d1(u[2], fam.sign2)
-        - d1q
-    )
-    return grad, delta
+    return jnp.array([1j * fam.k0 * q, fam.d1(q, fam.sign0), 1j * fam.k2 * q])
 
 
 def _rebuilt_couplings(gmod: Any, family: str) -> dict[str, Any]:
@@ -248,7 +214,7 @@ def _rebuilt_couplings(gmod: Any, family: str) -> dict[str, Any]:
 
     def exact_gradient(state, fourier_, flow_):
         fam = _family(fourier_, flow_, family)
-        grad, _ = _gradient_and_defect(fam.to_physical(state), flow_, fam)
+        grad = _gradient(fam.to_physical(state), flow_, fam)
         return gmod._l_bf(state, fourier_, flow_) + fam.to_solver(grad)
 
     return {"rotational": rotational, "exact-gradient": exact_gradient}
@@ -267,76 +233,6 @@ def _probe_step(name: str, gmod: Any, fmod: Any, family: str) -> Any:
         _norm=gmod._norm,
     )
     return tg._linear_step(rebuilt, fmod)
-
-
-def _identity_check(
-    gmod: Any, flow: Any, i2: int, i3: int, family: str
-) -> None:
-    r"""Check rotational `$=$` solver `$+\ G q + \delta\,\hat{\mathbf{e}}_1$`.
-
-    On a random field (seed :data:`IDENTITY_SEED`) at mode
-    ``(i2, i3)``; prints the residual and the size of `$\delta$`, both
-    relative to the rotational coupling, and for a Cartesian system the
-    pressure-free source's `$S_\varphi^{rot} - S_\varphi^{conv} +
-    k^2\delta$` on the interior rows, relative to the rotational
-    `$k^2 |N_v|$`.
-    """
-    import jax.numpy as jnp
-
-    from dnsjax.analysis import transient_growth as tg
-    from dnsjax.parameters import params
-    from dnsjax.sharding import sharding
-
-    fourier = gmod.fourier
-    ny = params.res.ny
-    n2, n3 = sharding.spec_shape[1], sharding.spec_shape[2]
-    rng = np.random.default_rng(IDENTITY_SEED)
-    col = rng.standard_normal((3, ny)) + 1j * rng.standard_normal((3, ny))
-    phys = np.zeros((3, ny, n2, n3), dtype=np.complex128)
-    phys[:, :, i2, i3] = col
-    u = sharding.distribute(phys, sharding.spec_vector_shard)
-    fam = _family(fourier, flow, family)
-
-    solver = gmod._l_bf(fam.to_solver(u), fourier, flow)
-    rot = _rebuilt_couplings(gmod, family)["rotational"](
-        fam.to_solver(u), fourier, flow
-    )
-    grad, delta = _gradient_and_defect(u, flow, fam)
-    conv = fam.to_physical(solver)
-    gap = (
-        fam.to_physical(rot) - conv - grad - jnp.zeros_like(u).at[1].set(delta)
-    )
-    rot_np = np.asarray(fam.to_physical(rot))[:, :, i2, i3]
-    scale = float(np.abs(rot_np).max())
-    resid = float(np.abs(np.asarray(gap)[:, :, i2, i3]).max()) / scale
-    size = float(np.abs(np.asarray(delta)[:, i2, i3]).max()) / scale
-    print(
-        f"identity at mode ({i2},{i3}): |rot - solver - G q - delta e_1| = "
-        f"{resid:.1e}, |delta| = {size:.1e} (random field; both relative "
-        "to |rot|)"
-    )
-    if family != "cartesian":
-        return
-
-    wn2, wn3, _ = tg._wavenumber_arrays("cartesian")
-    kz, kx = float(wn2[i2]), float(wn3[i3])
-    k2 = kx**2 + kz**2
-    d1 = np.asarray(flow.D1.dense)
-
-    def s_phi(rhs: Any) -> np.ndarray:
-        n = np.asarray(rhs)[:, :, i2, i3]
-        out = -k2 * n[1] - d1 @ (1j * kx * n[0] + 1j * kz * n[2])
-        return out[1:-1]
-
-    d = np.asarray(delta)[:, i2, i3][1:-1]
-    src_scale = k2 * float(np.abs(rot_np[1, 1:-1]).max())
-    src = float(np.abs(s_phi(rot) - s_phi(conv) + k2 * d).max()) / src_scale
-    print(
-        f"identity at mode ({i2},{i3}): |S_phi(rot) - S_phi(conv) + k^2 "
-        f"delta| = {src:.1e}, |k^2 delta| = "
-        f"{float(np.abs(k2 * d).max()) / src_scale:.1e} (both relative to "
-        "k^2 |N_v|)"
-    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -446,7 +342,6 @@ def main(argv: list[str] | None = None) -> int:
                     f" eigenvalues {np.array2string(de, formatter=fmt)},"
                     f" propagator {dphi:.1e}"
                 )
-    _identity_check(gmod, fmod.flow, int(i2_arr[0]), int(i3_arr[0]), family)
     return 0
 
 
