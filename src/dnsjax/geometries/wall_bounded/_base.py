@@ -68,13 +68,17 @@ hence projection-neutral and non-stiff.  The rotational split
 of it, which is wall-stiff and unstable.
 
 **The base-flow coupling's form.**  Each geometry adds the linear
-coupling to the base profile spectrally, in the convective form of
-:func:`convective_base_coupling` (the pipe's and the annulus's ``_l_bf``
-on the solver basis, :func:`convective_base_coupling_pm`), beside the
-rotational self-advection
-`$\mathbf{u}'\times\boldsymbol{\omega}'$` of :func:`dnsjax.rhs.get_nonlin`;
-the mean-flow part of ``_l_bf`` (``step.implicit_mean_coupling``) stays
-rotational (:func:`base_flow_coupling`), the mean part of that
+coupling to the base profile in the convective form of
+:func:`convective_base_coupling`, beside the rotational self-advection
+`$\mathbf{u}'\times\boldsymbol{\omega}'$` of :func:`dnsjax.rhs.get_nonlin`.
+``_l_bf`` forms it whole and spectrally (the pipe's and the annulus's
+on the solver basis, :func:`convective_base_coupling_pm`).
+``_get_rhs_core`` forms it in two parts, to rounding the same
+expression: the part that differentiates nothing in the physical
+product (:func:`base_shear`), the advection by the profile spectrally
+(:func:`add_base_advection`); "The base-flow coupling's cost" says
+why.  The mean-flow part of ``_l_bf`` (``step.implicit_mean_coupling``)
+stays rotational (:func:`base_flow_coupling`), the mean part of that
 self-advection.  Releases up to 0.1.0.1 form the coupling rotationally,
 inside the physical product: a trajectory stored by one, or a digit
 quoted from one, differs from the convective one's at truncation level.
@@ -252,19 +256,23 @@ Rejected:
   `$\delta(\bar{\mathbf{u}}'; \cdot)$`, the defect about the
   instantaneous mean profile.
 
-**The base-flow coupling's memory.**  The convective coupling is formed
-spectrally from the state, so the state, or the coupling, outlives the
-transforms of the self-advection.  Left to itself, XLA forms the
-coupling as soon as its operands exist, before those transforms, and
-holds it across their peak, and it computes the advective coefficient
-`$-\mathrm{i}(k_0 U_0 + k_2 U_2)$` once and keeps it as a full field
-for the whole step.  The optimization barriers of
-:func:`add_base_coupling` (``_get_rhs_core``) and of
-:func:`l_bf_operands` / :func:`l_bf_output` (``_l_bf``) order the
-program instead; their docstrings say what each orders.  No value
-changes: twenty steps from one random state are bit-identical with and
-without them, under both schemes, for plane Couette, plane Poiseuille,
-Taylor-Couette and the pipe at ``16x33x16``.
+**The base-flow coupling's cost.**  ``_get_rhs_core`` forms the
+coupling in two parts, each inside a pass the right-hand side makes
+anyway.  The part that differentiates nothing (:func:`base_shear`) is a
+wall-normal profile times a component of `$\mathbf{u}'$`; a profile
+commutes with the wall-parallel transforms and their truncation, so the
+physical product forms it, to rounding the spectral product.  The
+advection (:func:`add_base_advection`) is elementwise in the right-hand
+side and in the state, and the same expression on either basis, so it
+joins the pass that forms the right-hand side from the forward
+transforms' output.  Against the coupling formed whole and spectrally,
+as ``_l_bf`` forms it, twenty steps from one random state agree to
+`$10^{-11}$` of each statistic's maximum (both schemes, on one device
+and on a 2x2 mesh; plane Couette, Taylor-Couette, quasi-Keplerian flow
+and the pipe at ``16x33x16``, plane Poiseuille at ``16x49x16``).  The
+sum passes one optimization barrier, and
+``_l_bf``'s operands and result pass :func:`l_bf_operands` and
+:func:`l_bf_output`; their docstrings say what each orders.
 
 Allocated temporaries per device at production size
 (``lab/scripts/performance/memory_budget.py --layouts 1x1 2x2``, with
@@ -278,24 +286,20 @@ scheme            iterative-cn              cnab2
 ----------------  ------------------------  ------------------------
 layout            1x1          2x2          1x1          2x2
 ================  ===========  ===========  ===========  ===========
-plane Poiseuille  -3.0 / -0.1  -3.0 / -0.1   0.0 /  0.0  +1.0 / +3.0
-plane Couette      0.0 /  0.0  -4.0 / -1.0  -3.0 / -3.0  -2.0 /  0.0
+plane Poiseuille  -3.0 / -0.1  -3.0 / -0.1   0.0 /  0.0   0.0 /  0.0
+plane Couette      0.0 /  0.0  -4.0 / -1.0  -3.0 / -3.0  -3.0 / -3.0
 Taylor-Couette     0.0 /  0.0   0.0 /  0.0  -3.0 / -3.5  -3.0 / -3.0
-pipe              +0.3 / +1.0   0.0 / +2.3  +0.9 /  0.0   0.0 /  0.0
+pipe              -1.8 / +1.0   0.0 /  0.0   0.0 /  0.0   0.0 /  0.0
 ================  ===========  ===========  ===========  ===========
 
 The plane flows at ``1280x385x320`` (`$F$` = 1.17 GiB on one device),
 Taylor-Couette at ``eta = 0.5``, ``re1 = 400``, ``re2 = -400`` on the
 same grid, the pipe at ``Re = 2300`` on ``256x48x96`` (`$F$` = 8.9 MiB,
-so its 2x2 figures resolve 0.5 `$F$`).  Without the barriers the rows
-are +3.0 to +8.0 `$F$` under iterative-cn and -2.0 to +4.1 `$F$` under
-cnab2 (one is lower than with them, plane Couette's measured cnab2 step
-at 2x2, by 0.9 `$F$`, while holding 5.9 `$F$` more live temporaries).
-Where a row stays above zero with the barriers, its live temporaries
-are within 0.3 `$F$` of the rotational coupling's (0.9 `$F$` for the
-pipe's cnab2 step): the rest is how XLA packs the step's buffers into
-one allocation, which moves by up to 4 `$F$` between the plain and the
-measured variant of one program.
+so its 2x2 figures resolve 0.5 `$F$`).  The one row above zero, the
+pipe's measured iterative-cn step at 1x1, holds 0.1 `$F$` more live
+temporaries than the rotational coupling's: the rest is how XLA packs
+the step's buffers into one allocation, which moves by up to 4 `$F$`
+between the plain and the measured variant of one program.
 ``lab/scripts/performance/memory_peak.py`` reads a ``--dump`` of either
 for the buffers behind a figure, and its ``--diff`` compares a
 placement with another.  The guard, on the annulus against a
@@ -303,57 +307,56 @@ total-field flow on the same steppers, where a reduced size reproduces
 these figures: ``lab/tests/test_base_coupling_memory.py``.
 
 In passes over a field, against the same rotational coupling (which the
-physical product fused at no pass of its own): per right-hand side an
-iterative-cn step writes 6 `$F$` more on the plane flows (the coupling
-and the sum, each an array behind its barrier), 9 `$F$` more on the
-pipe (those and the copy of its velocity slots) and no more on the
-annulus, and reads up to 14 `$F$` more.  Outside its coupling loop a
-cnab2 step writes 0 `$F$` (Taylor-Couette), 3 `$F$` (plane Couette),
-6 `$F$` (plane Poiseuille) or 14 `$F$` (the pipe: its right-hand side's
-9 `$F$`, and the predicted state and its coupling as arrays) more; an
-iteration of that loop writes the same and reads up to 30 `$F$` less.
+physical product fused at no pass of its own): an iteration of the
+iterative-cn corrector writes no field more on any of the four flows,
+and reads at most 3 `$F$` more, the state once, in the kernel that
+forms the right-hand side from the forward transforms' output.  The
+step outside that loop, two right-hand sides, writes 3 `$F$` more on
+plane Couette (the predicted state, which the second of them reads
+after the transforms, is an array of its own), as much on
+Taylor-Couette, and 3 and 5 `$F$` less on plane Poiseuille and the
+pipe.  Outside its coupling loop a cnab2 step writes 3 `$F$` less
+(plane Couette), as much (plane Poiseuille, Taylor-Couette) or 5 `$F$`
+more (the pipe: the predicted state and its coupling as arrays); an
+iteration of that loop writes as much and reads up to 30 `$F$` less.
 No transform, wall-normal derivative or collective is added.  (Counted
 on the optimized HLO of a ``--dump`` at 1x1: the outputs and operands
-of the instructions that produce half a field or more.)
+of the instructions that produce half a field or more, a kernel charged
+the whole of an array it slices.)
 
-Each barrier is kept for what a placement without it costs (all
-rejected; `$F$` over the rotational coupling as in the table, the plain
-iterative-cn step at 1x1 unless stated).  With any of
-:func:`add_base_coupling`'s three missing, or with the profile pair
-kept out of the first, a plane flow or Taylor-Couette is 0.9 to
-6.0 `$F$` higher; the one placement lower on some row, without the
-coupling's own barrier, is 1.0 to 3.0 `$F$` lower on the plane flows'
-cnab2 steps at 2x2 and 2 to 4 `$F$` higher on all of their iterative-cn
-rows.  Without :func:`l_bf_operands`'s, every cnab2 row is 1.0 `$F$`
-higher (the pipe's measured step at 1x1 apart, 0.2 `$F$` lower).
-:func:`l_bf_output`'s changes no row and saves a pass: without it each
-coupling iteration of a cnab2 step writes 3 `$F$` more and reads
-12 `$F$` more (plane Couette, Taylor-Couette), 21 (plane Poiseuille) or
-53 (the pipe), every consumer of the coupling fusing its terms where it
-would read one array.
+Rejected for the right-hand side (`$F$` over the placement above):
 
-What passes the barriers differs by geometry (the alternatives
-rejected):
+- The coupling whole and spectral, :func:`convective_base_coupling`
+  added after the transforms.  Left to itself XLA forms it as soon as
+  its operands exist and holds it across the transforms' peak: 3.0 to
+  8.0 `$F$` over the rotational coupling on the iterative-cn rows.
+  Ordered by three barriers (its operands, the coupling, the sum) it is
+  at the table's figures on the iterative-cn rows of the plane flows
+  and the annulus, and 1.0 to 3.0 `$F$` above them on the plane flows'
+  cnab2 steps at 2x2 and on three of the pipe's rows; the coupling and
+  the sum are then each an array, 6 `$F$` more written per right-hand
+  side on the plane flows and 9 `$F$` more on the pipe.
+- The sum without its barrier: its consumers each fuse its terms, which
+  keeps the right-hand side and the state live together.  The plane
+  flows' plain iterative-cn step allocates 3.0 `$F$` more on either
+  layout (their measured step 0.1 `$F$`) and reads 6 `$F$` more per
+  right-hand side; Taylor-Couette's rows do not move and its
+  right-hand side reads 3 `$F$` less; the pipe's 1x1 rows move by
+  -1.0 `$F$` (measured) and +1.8 `$F$` (plain).  No cnab2 row moves.
+- The advective coefficient `$-\mathrm{i}(k_0 U_0 + k_2 U_2)$` as one
+  field: XLA computes it once and keeps it for the whole step, 1.0 `$F$`
+  on each of plane Couette's iterative-cn rows.
 
-- The pipe passes its three velocity slots through the first, a copy
-  of 3 `$F$`.  The whole state there (+4.1 / +6.0) makes the predicted
-  state, its two carried slots included, one array live across the
-  inverse transforms; the state kept out of it puts 3.0 `$F$` more
-  live temporaries on every row.
-- The annulus maps the sum to the solver basis before the third
-  (*finish* of :func:`add_base_coupling`): one pass over the field
-  where the conversion after the barrier makes two, at equal
-  temporaries on every row.  The pipe's conversion stays a pass of its
-  own: before the barrier it lowers the plain cnab2 rows by 2.0 `$F$`
-  and raises the measured ones by 3.0 `$F$`.
-- ``_l_bf`` of the pipe and the annulus forms the coupling on the
-  solver basis (:func:`convective_base_coupling_pm`).  The triad form
-  there writes 6 `$F$` more per evaluation, a conversion each way, and
-  puts the pipe's measured cnab2 step 2.8 `$F$` higher (under
-  ``solver.wall_normal_matvec = "dense"`` it puts Taylor-Couette's
-  cnab2 step 1.0 `$F$` lower, at equal live temporaries).  In the
-  right-hand side the solver-basis form puts the measured iterative-cn
-  step of both 3.0 `$F$` higher.
+``_l_bf`` forms the coupling whole, since it may transform nothing: on
+the solver basis for the pipe and the annulus
+(:func:`convective_base_coupling_pm`), behind :func:`l_bf_operands` and
+:func:`l_bf_output`.  Without the operands' barrier every cnab2 row of
+the table is 0.9 to 1.0 `$F$` higher, the pipe's measured step at 1x1
+apart (0.2 `$F$` lower).  Without the result's no row moves, and its
+consumers each fuse the coupling's terms: an iteration of the cnab2
+coupling loop then holds one field-sized kernel more, writes 3 `$F$`
+more and reads 12 `$F$` (plane Couette, Taylor-Couette), 21 `$F$`
+(plane Poiseuille) or 53 `$F$` (the pipe) more.
 """
 
 import copy
@@ -693,9 +696,9 @@ def convective_base_coupling_pm(
     with the same `$a = k_0 U_0 + k_2 U_2$`.  The pipe's and the
     annulus's ``_l_bf`` form the coupling here, on the state they are
     handed: the triad form would cost them a basis conversion each way.
-    Their ``_get_rhs_core`` adds the triad form, to a self-advection it
-    holds in that triad.  The two agree to rounding (the split check of
-    ``tests/_cnab2.py``).
+    Their ``_get_rhs_core`` forms it in two parts (:func:`base_shear`,
+    :func:`add_base_advection`), which agree with this to rounding (the
+    split check of ``tests/_cnab2.py``).
 
     Arguments as :func:`convective_base_coupling`'s, *inv_r* required;
     *state* is read for its three velocity slots.  Returns
@@ -717,54 +720,105 @@ def convective_base_coupling_pm(
     )
 
 
-def add_base_coupling(
-    nonlin: Array,
-    state: Array,
-    coupling: Callable[[Array, Array, Array], Array],
-    flow_: object,
-    finish: Callable[[Array], Array] | None = None,
-) -> Array:
-    r"""``nonlin + coupling(state, U, c)``, formed after the transforms.
+def base_shear(
+    base_flow: Array, curl_base_flow: Array, inv_r: Array | None = None
+) -> tuple[Array, Array | None, Array]:
+    r"""The profiles of the coupling's pointwise part.
 
-    *nonlin* is the self-advection :func:`dnsjax.rhs.get_nonlin` returned
-    for *state*; *coupling* forms the spectral coupling (and, where the
-    geometry adds it there, the moving-frame term) from a state and the
-    profile pair ``U = flow_.base_flow``, ``c = flow_.curl_base_flow``.
-    Each geometry's ``_get_rhs_core`` calls it, only for a flow with a
-    profile (:func:`has_base_profile`): a total-field flow's program
-    holds no coupling and no barrier.  *finish*, when given, maps the
-    sum before it is returned (the annulus's body force and basis
-    conversion), so that the map is part of the sum's pass over the
-    field rather than a pass of its own.
+    The convective coupling (:func:`convective_base_coupling`) is the
+    advection by the profile, `$-\mathrm{i}a\,\mathbf{u}'$`, plus a part
+    that differentiates nothing:
 
-    Three :func:`jax.lax.optimization_barrier` calls order the step's
-    program and change no value (a step is bit-identical without them):
+    .. math::
+        L + \mathrm{i}a\,\mathbf{u}' = (u_1 g_0,\ u_2 g_1,\ u_1 g_2),
+        \qquad g = (c_2,\ 2U_2/r,\ -c_0),
 
-    - *nonlin*, *state* and the profile pair pass the first together, so
-      the coupling is formed after the transforms that produce *nonlin*
-      rather than held across their peak, and the advective coefficient
-      `$-\mathrm{i}(k_0 U_0 + k_2 U_2)$`, a function of the profile
-      alone, is not computed once and kept as a full field for the
-      whole step;
-    - the coupling passes the second on its own, so the state's last
-      read precedes the sum, which can then take the buffer of a
-      donated state;
-    - the sum (*finish* applied) passes the third, so its consumers
-      read the one array; fused into each of them instead, the sum
-      keeps both its operands live until the last.
+    `$-(\mathbf{u}'\cdot\nabla)\mathbf{U}$` and, as `$g_1$`, the
+    cylindrical metric term (absent without *inv_r*).  Each `$g$` is a
+    wall-normal profile, and a profile commutes with the wall-parallel
+    transforms and their truncation, so :func:`dnsjax.rhs.get_nonlin`
+    forms this part in its physical product (its *base_shear*): to
+    rounding the spectral product, at no pass over a field.
+    :func:`add_base_advection` adds the rest.
 
-    Measurements, and the placements rejected: the module docstring,
-    Design notes, "The base-flow coupling's memory".
+    Parameters
+    ----------
+    base_flow, curl_base_flow:
+        `$\mathbf{U}$` and `$\nabla\times\mathbf{U}$`, ``(3, N, 1, 1)``.
+    inv_r:
+        `$1/r$`, ``(N, 1, 1)``, in the cylindrical family; ``None`` in
+        the Cartesian one.
+
+    Returns
+    -------
+    :
+        `$(g_0, g_1, g_2)$`, each ``(N + sharding.ny_y_pad, 1, 1)``,
+        zero on the padding rows of the physical grid; `$g_1$` is
+        ``None`` without *inv_r*.
     """
-    nonlin, state, base_flow, curl_base_flow = lax.optimization_barrier(
-        (nonlin, state, flow_.base_flow, flow_.curl_base_flow)
-    )
-    linear = lax.optimization_barrier(
-        coupling(state, base_flow, curl_base_flow)
-    )
-    total = nonlin + linear
-    if finish is not None:
-        total = finish(total)
+
+    def padded(profile: Array) -> Array:
+        if not sharding.ny_y_pad:
+            return profile
+        return jnp.pad(profile, ((0, sharding.ny_y_pad), (0, 0), (0, 0)))
+
+    swirl = None if inv_r is None else padded(2.0 * base_flow[2] * inv_r)
+    return padded(curl_base_flow[2]), swirl, padded(-curl_base_flow[0])
+
+
+def add_base_advection(
+    rhs: Array,
+    state: Array,
+    base_flow: Array,
+    k0: Array,
+    k2: Array | None = None,
+    frame: Array | None = None,
+) -> Array:
+    r"""*rhs* plus the advection of *state* by the profile, one array.
+
+    `$\mathrm{rhs} - \mathrm{i}(k_0 U_0 + k_2 U_2)\,\mathbf{u}'$`: the
+    part of the convective coupling (:func:`convective_base_coupling`)
+    that :func:`base_shear` leaves.  It is diagonal in the modes and in
+    the components, hence the same expression on the physical triad and
+    on the solver basis (:func:`to_pm_basis` commutes with it).  Each
+    geometry's ``_get_rhs_core`` calls it, only for a flow with a
+    profile (:func:`has_base_profile`), on the right-hand side it has
+    otherwise finished (basis conversion and body force included) and on
+    the state it was handed.
+
+    The sum is elementwise in *rhs* and in *state*, so it joins the pass
+    that forms *rhs* from the forward transforms' output rather than
+    make one of its own.  The coefficient is applied as
+    `$(k_0 U_0)\,\mathbf{u}' + (k_2 U_2)\,\mathbf{u}'$`, each factor a
+    product of two one-dimensional arrays, never as the full field
+    `$k_0 U_0 + k_2 U_2$`.  The sum passes one
+    :func:`jax.lax.optimization_barrier`, so that its consumers read
+    one array.  Measurements, and what each of these choices is worth:
+    the module docstring, Design notes, "The base-flow coupling's
+    cost".
+
+    Parameters
+    ----------
+    rhs:
+        The right-hand side without the advection, ``(3, N, ...)``.
+    state:
+        The spectral velocity, ``(3, N, ...)``, in the basis of *rhs*.
+    base_flow:
+        `$\mathbf{U}$`, ``(3, N, 1, 1)``.
+    k0, k2:
+        The wavenumbers along components 0 and 2
+        (:func:`convective_base_coupling`); *k2* ``None`` for a profile
+        along component 0 alone.
+    frame:
+        A further spectral term for the same pass (the moving frame's),
+        or ``None``.
+    """
+    advection = (k0 * base_flow[0]) * state
+    if k2 is not None:
+        advection = advection + (k2 * base_flow[2]) * state
+    total = rhs - 1j * advection
+    if frame is not None:
+        total = total + frame
     return lax.optimization_barrier(total)
 
 
@@ -774,8 +828,7 @@ def l_bf_operands(state: Array, flow_: object) -> tuple[Array, Array, Array]:
     They pass one :func:`jax.lax.optimization_barrier` together, so the
     advective coefficient, a function of the profile alone, is formed
     where the coupling is rather than once, as a full field kept across
-    the step and every corrector iteration (the same ordering as
-    :func:`add_base_coupling`'s first barrier).  Each geometry's
+    the step and every corrector iteration.  Each geometry's
     ``_l_bf`` calls it only for a flow with a profile
     (:func:`has_base_profile`).  No value changes.
     """
@@ -792,7 +845,7 @@ def l_bf_output(out: Array | None) -> Array | None:
     fusing its terms; *out* passes unchanged for a total-field flow or
     when ``None``.  No value changes.  What this and
     :func:`l_bf_operands` each buy: the module docstring, Design notes,
-    "The base-flow coupling's memory".
+    "The base-flow coupling's cost".
     """
     if out is None or not has_base_profile():
         return out
@@ -909,10 +962,12 @@ def pad_base_flow(flow: object) -> None:
     (:func:`dnsjax.measurements.get_cfl` via each geometry's
     ``_get_rhs_measured``), so the reported CFL is the frame-relative
     advection.  The base-flow coupling reads the unpadded laboratory-frame
-    ``base_flow`` / ``curl_base_flow`` spectrally, and the frame term is
-    its own convective term, `$+ i k_0 U_{grid} \mathbf{u}'$`, added in
-    each geometry's ``_get_rhs_core`` / ``_l_bf`` (Design notes: "The
-    moving frame's convective form").
+    ``base_flow`` / ``curl_base_flow`` (:func:`base_shear` pads the
+    profiles its pointwise part takes into the physical product), and
+    the frame term is its own convective term,
+    `$+ i k_0 U_{grid} \mathbf{u}'$`, added in each geometry's
+    ``_get_rhs_core`` / ``_l_bf`` (Design notes: "The moving frame's
+    convective form").
 
     Called by each flow subclass at the end of its
     ``__post_init__``, after ``base_flow`` is set.
