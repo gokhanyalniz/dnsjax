@@ -1780,13 +1780,12 @@ def _twin_pressure_check_jit(
       (:meth:`~dnsjax_lab.twin.pressure.DifferencePressure.neumann_residual`),
       a wall-normal truncation diagnostic that must shrink with
       ``res.ny``, not an error;
-    - ``n_hat``, ``div_n``, ``dy_dtv``: the nonlinear term, the
-      Poisson source and `$\partial_y\,\partial_t\Delta\hat v$` --
-      what the residuals above are measured *against*, returned so a
-      caller can normalize by them.  All **full-size**
-      `$(3, N_y, N_{k_z}, N_{k_x})$` / `$(N_y, N_{k_z}, N_{k_x})$`
-      complex arrays -- this entry point is for tests, not for a
-      cadenced stream.
+    - ``div_n``, ``dy_dtv``: the Poisson source and
+      `$\partial_y\,\partial_t\Delta\hat v$` -- what the residuals
+      above are measured *against*, returned so a caller can normalize
+      by them.  Both **full-size** `$(N_y, N_{k_z}, N_{k_x})$` complex
+      arrays -- this entry point is for tests, not for a cadenced
+      stream.
     """
     src = _convective_sources(state1, state2, fourier_, flow_)
     delta = src.delta
@@ -1810,7 +1809,6 @@ def _twin_pressure_check_jit(
         "neumann": pressure.neumann_residual(
             delta, p_hat, src.n_hat[1], flow_
         ),
-        "n_hat": src.n_hat,
         "div_n": src.div_n,
         "dy_dtv": apply_y_matrix(flow_.D1, dtv),
     }

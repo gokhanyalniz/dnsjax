@@ -12,18 +12,12 @@ published values.
 Design notes
 ------------
 
-The independent circular-Couette solve.  :func:`ccf_critical_re` at
-the 16 radius ratios of DiPrima, Eagles & Ng, Phys. Fluids 27, 2403
-(1984), table I (outer cylinder at rest, `$m = 0$`, `$R_c$` minimized
-over `$k$` by a golden-section search, 24 points), reproduces the
-printed `$R_c$` to within 0.0045 (the table's last digit) and `$T_c$`
-to its last digit in all 16 rows, and `$a_c$` to 1e-4 to 7e-4 (a unit
-in its last digit) below the printed one; at `$\eta = 0.5$`, 68.18627
-at `$k = 3.1625$` against the printed 68.19 at 3.163, the minimum flat
-enough that `$R_c(3.163) - R_c(3.1625) = 1.4 \times 10^{-6}$`.  The one
-outlier, `$\eta = 0.8$`, printed `$R_c$` 97.33, disagrees with the
-row's own `$T_c = 2(1 - \eta) R_c^2 / (1 + \eta) = 1994.3$`, which gives
-94.73, the reference's value.  Its eigenvalues are converged at 48
+The independent circular-Couette solve.  At `$\eta = 0.5$` with the
+outer cylinder at rest, :func:`ccf_critical_re` minimized over `$k$`
+gives `$R_c = 68.18627$` at `$k = 3.1625$`, against the 68.19 at 3.163
+of DiPrima, Eagles & Ng, Phys. Fluids 27, 2403 (1984), table I; the
+minimum is flat enough that `$R_c(3.163) - R_c(3.1625) = 1.4 \times
+10^{-6}$`.  :func:`ccf_spectrum`'s eigenvalues are converged at 48
 points on the cases the tests take (64 and 96 points move none of the
 digits the bounds rest on).
 """
@@ -217,18 +211,16 @@ def check_ccf_spectrum(
     )
 
 
-def ccf_critical_re(
-    eta: float, k: float, guess: float, m: int = 0, n: int = 32
-) -> float:
+def ccf_critical_re(eta: float, k: float, guess: float, n: int = 32) -> float:
     """Inner Reynolds number at which ``ccf_spectrum``'s abscissa vanishes.
 
-    Outer cylinder at rest, at axial wavenumber *k* and azimuthal *m*: a
-    secant iteration on the leading real part, started from 0.95 and 1.05
-    times *guess*.
+    Outer cylinder at rest, the axisymmetric mode at axial wavenumber
+    *k*: a secant iteration on the leading real part, started from 0.95
+    and 1.05 times *guess*.
     """
 
     def sigma(re: float) -> float:
-        return float(ccf_spectrum(re, 0.0, eta, m, k, n)[0].real)
+        return float(ccf_spectrum(re, 0.0, eta, 0, k, n)[0].real)
 
     a, b = 0.95 * guess, 1.05 * guess
     fa, fb = sigma(a), sigma(b)
