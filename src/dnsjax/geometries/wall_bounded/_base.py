@@ -326,8 +326,8 @@ the whole of an array it slices.)
 
 Rejected for the right-hand side (`$F$` over the placement above):
 
-- The coupling whole and spectral, :func:`convective_base_coupling`
-  added after the transforms.  Left to itself XLA forms it as soon as
+- The coupling whole and spectral, as ``_l_bf`` forms it, added after
+  the transforms.  Left to itself XLA forms it as soon as
   its operands exist and holds it across the transforms' peak: 3.0 to
   8.0 `$F$` over the rotational coupling on the iterative-cn rows.
   Ordered by three barriers (its operands, the coupling, the sum) it is
@@ -617,46 +617,38 @@ def convective_base_coupling(
     curl_base_flow: Array,
     k0: Array,
     k2: Array,
-    inv_r: Array | None = None,
 ) -> Array:
-    r"""The linear base-flow coupling in the convective form.
+    r"""The linear base-flow coupling in the convective form, Cartesian.
 
     `$L(\mathbf{U}; \mathbf{u}') = -(\mathbf{U}\cdot\nabla)\mathbf{u}'
     - (\mathbf{u}'\cdot\nabla)\mathbf{U}$` for a parallel profile
-    `$\mathbf{U} = (U_0, 0, U_2)$`, a function of the wall-normal (or
-    radial) coordinate alone, in the geometry's triad with the
-    wall-normal direction second -- Cartesian `$(x, y, z)$`, cylindrical
-    `$(z, r, \theta)$`:
+    `$\mathbf{U} = (U_0, 0, U_2)$`, a function of the wall-normal
+    coordinate alone, in the triad `$(x, y, z)$`, the wall-normal
+    direction second:
 
     .. math::
-        L = -\mathrm{i}a\,\mathbf{u}' + u_1\,(c_2,\ 0,\ -c_0)
-            \;\bigl[+\,2\,(U_2/r)\,u_2\,\hat{\mathbf{e}}_1\bigr],
+        L = -\mathrm{i}a\,\mathbf{u}' + u_1\,(c_2,\ 0,\ -c_0),
         \qquad a = k_0 U_0 + k_2 U_2 ,
 
-    `$\mathbf{c} = \nabla\times\mathbf{U}$` (*curl_base_flow*), the
-    bracket the cylindrical metric term (with *inv_r*).  Per Fourier mode
-    it is pointwise in `$y$`: no transform, no wall-normal derivative of
-    `$\mathbf{u}'$`, and so no product-rule defect (module docstring,
-    Design notes: "The base-flow coupling's form").  Its contract is the
-    parallel profile: `$U_1 = c_1 = 0$`, which every base flow and every
-    ``frozen_profile_flow`` builder delivers, and which this reads
-    nowhere.
+    `$\mathbf{c} = \nabla\times\mathbf{U}$` (*curl_base_flow*).  Per
+    Fourier mode it is pointwise in `$y$`: no transform, no wall-normal
+    derivative of `$\mathbf{u}'$`, and so no product-rule defect (module
+    docstring, Design notes: "The base-flow coupling's form").  Its
+    contract is the parallel profile: `$U_1 = c_1 = 0$`, which every
+    base flow and every ``frozen_profile_flow`` builder delivers, and
+    which this reads nowhere.  The cylindrical triad adds a metric term,
+    and the pipe and the annulus form the coupling on their solver
+    basis: :func:`convective_base_coupling_pm`.
 
     Parameters
     ----------
     u:
-        Spectral perturbation in the physical triad, ``(3, N, ...)``.
+        Spectral perturbation, ``(3, N, ...)``.
     base_flow, curl_base_flow:
         `$\mathbf{U}$` and `$\nabla\times\mathbf{U}$`, ``(3, N, 1, 1)``,
         on the spectral (unpadded) wall-normal grid.
     k0, k2:
-        The wavenumbers along components 0 and 2, broadcastable against
-        a component of *u*: Cartesian `$k_x$`, `$k_z$`; cylindrical the
-        axial `$k_z$` and `$m/r$`.  Arguments, since ``fourier.kz``
-        names a different axis in the two families.
-    inv_r:
-        `$1/r$`, ``(N, 1, 1)``, for the cylindrical metric term; ``None``
-        in the Cartesian family.
+        `$k_x$` and `$k_z$`, broadcastable against a component of *u*.
 
     Returns
     -------
@@ -667,10 +659,9 @@ def convective_base_coupling(
     U0, U2 = base_flow[0], base_flow[2]
     c0, c2 = curl_base_flow[0], curl_base_flow[2]
     adv = -1j * (k0 * U0 + k2 * U2)
-    radial = adv * u[1]
-    if inv_r is not None:
-        radial = radial + (2.0 * U2 * inv_r) * u[2]
-    return jnp.array([adv * u[0] + u[1] * c2, radial, adv * u[2] - u[1] * c0])
+    return jnp.array(
+        [adv * u[0] + u[1] * c2, adv * u[1], adv * u[2] - u[1] * c0]
+    )
 
 
 def convective_base_coupling_pm(
@@ -683,26 +674,47 @@ def convective_base_coupling_pm(
 ) -> Array:
     r"""The convective base-flow coupling on the solver basis.
 
-    :func:`convective_base_coupling` of the cylindrical triad, carried
-    to `$(u_z, u_+, u_-)$`, `$u_\pm = u_r \pm \mathrm{i}u_\theta$`
-    (:func:`to_pm_basis`).  With `$u_r = (u_+ + u_-)/2$` and
-    `$u_\theta = -\mathrm{i}(u_+ - u_-)/2$`,
+    In the cylindrical triad `$(z, r, \theta)$` the coupling of
+    :func:`convective_base_coupling` gains a metric term,
+
+    .. math::
+        L = -\mathrm{i}a\,\mathbf{u}' + u_1\,(c_2,\ 0,\ -c_0)
+            + 2\,(U_2/r)\,u_2\,\hat{\mathbf{e}}_1,
+        \qquad a = k_0 U_0 + k_2 U_2 ,
+
+    `$k_0$` the axial wavenumber and `$k_2 = m/r$`.  Carried to
+    `$(u_z, u_+, u_-)$`, `$u_\pm = u_r \pm \mathrm{i}u_\theta$`
+    (:func:`to_pm_basis`), with `$u_r = (u_+ + u_-)/2$` and
+    `$u_\theta = -\mathrm{i}(u_+ - u_-)/2$`, it is
 
     .. math::
         L_z = -\mathrm{i}a\,u_z + \tfrac{1}{2}c_2\,(u_+ + u_-), \qquad
         L_\pm = -\mathrm{i}a\,u_\pm - \mathrm{i}\,(U_2/r)\,(u_+ - u_-)
-                 \mp \tfrac{\mathrm{i}}{2}c_0\,(u_+ + u_-),
+                 \mp \tfrac{\mathrm{i}}{2}c_0\,(u_+ + u_-).
 
-    with the same `$a = k_0 U_0 + k_2 U_2$`.  The pipe's and the
-    annulus's ``_l_bf`` form the coupling here, on the state they are
-    handed: the triad form would cost them a basis conversion each way.
-    Their ``_get_rhs_core`` forms it in two parts (:func:`base_shear`,
-    :func:`add_base_advection`), which agree with this to rounding (the
-    split check of ``tests/_cnab2.py``).
+    The pipe's and the annulus's ``_l_bf`` form the coupling here, on
+    the state they are handed: a triad form would cost them a basis
+    conversion each way.  Their ``_get_rhs_core`` forms it in two parts
+    (:func:`base_shear`, :func:`add_base_advection`), which agree with
+    this to rounding (the split check of ``tests/_cnab2.py``).
 
-    Arguments as :func:`convective_base_coupling`'s, *inv_r* required;
-    *state* is read for its three velocity slots.  Returns
-    `$(L_z, L_+, L_-)$`, ``(3, N, ...)``.
+    Parameters
+    ----------
+    state:
+        The spectral state on the solver basis, read for its three
+        velocity slots.
+    base_flow, curl_base_flow:
+        As :func:`convective_base_coupling`'s, under the same
+        parallel-profile contract.
+    k0, k2:
+        The axial wavenumber and `$m/r$`, broadcastable against a slot.
+    inv_r:
+        `$1/r$`, ``(N, 1, 1)``.
+
+    Returns
+    -------
+    :
+        `$(L_z, L_+, L_-)$`, ``(3, N, ...)``.
     """
     U0, U2 = base_flow[0], base_flow[2]
     c0, c2 = curl_base_flow[0], curl_base_flow[2]
@@ -725,7 +737,8 @@ def base_shear(
 ) -> tuple[Array, Array | None, Array]:
     r"""The profiles of the coupling's pointwise part.
 
-    The convective coupling (:func:`convective_base_coupling`) is the
+    The convective coupling (:func:`convective_base_coupling`; in the
+    cylindrical triad, :func:`convective_base_coupling_pm`'s) is the
     advection by the profile, `$-\mathrm{i}a\,\mathbf{u}'$`, plus a part
     that differentiates nothing:
 
@@ -771,7 +784,7 @@ def add_base_advection(
     state: Array,
     base_flow: Array,
     k0: Array,
-    k2: Array | None = None,
+    k2: Array,
     frame: Array | None = None,
 ) -> Array:
     r"""*rhs* plus the advection of *state* by the profile, one array.
@@ -806,16 +819,14 @@ def add_base_advection(
     base_flow:
         `$\mathbf{U}$`, ``(3, N, 1, 1)``.
     k0, k2:
-        The wavenumbers along components 0 and 2
-        (:func:`convective_base_coupling`); *k2* ``None`` for a profile
-        along component 0 alone.
+        The wavenumbers along components 0 and 2: Cartesian `$k_x$`,
+        `$k_z$`; cylindrical the axial `$k_z$` and `$m/r$`.  Arguments,
+        since ``fourier.kz`` names a different axis in the two families.
     frame:
         A further spectral term for the same pass (the moving frame's),
         or ``None``.
     """
-    advection = (k0 * base_flow[0]) * state
-    if k2 is not None:
-        advection = advection + (k2 * base_flow[2]) * state
+    advection = (k0 * base_flow[0]) * state + (k2 * base_flow[2]) * state
     total = rhs - 1j * advection
     if frame is not None:
         total = total + frame
