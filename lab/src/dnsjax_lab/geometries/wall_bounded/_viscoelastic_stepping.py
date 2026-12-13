@@ -115,11 +115,12 @@ from jax import numpy as jnp
 from dnsjax.fft import chunked_transform
 from dnsjax.geometries.wall_bounded._base import (
     extract_mean_mode,
+    frame_term,
     from_pm_basis,
 )
 from dnsjax.measurements import get_cfl
 from dnsjax.operators import phys_to_spec_2d, spec_to_phys_2d
-from dnsjax.parameters import derived_params, params
+from dnsjax.parameters import params
 from dnsjax.solvers import (
     DenseJAXSolver,
     PerModeBandedPallasOperator,
@@ -539,12 +540,12 @@ def _get_rhs_core(
 
     rhs = jnp.concatenate([jnp.array([rhs_uz, rhs_up, rhs_um]), Nc_spin])
 
-    # Moving-frame convective term (mode-diagonal on every component).
-    u_grid = derived_params.u_grid
-    if u_grid != 0:
-        # The evolved components only: a pipe state's trailing carried
-        # slots have no RHS (``_cylindrical_stepping``).
-        rhs = rhs + (1j * u_grid) * fourier_.kz * state[:N_VE_COMPONENTS]
+    # Moving-frame convective term (mode-diagonal on every component),
+    # on the evolved components only: a pipe state's trailing carried
+    # slots have no RHS (``_cylindrical_stepping``).
+    frame = frame_term(state[:N_VE_COMPONENTS], fourier_.kz)
+    if frame is not None:
+        rhs = rhs + frame
 
     if measure_fn is None:
         return rhs
@@ -635,10 +636,8 @@ def _conformation_coupling(
         mean,
     )
 
-    u_grid = derived_params.u_grid
-    if u_grid != 0:
-        conf = conf + (1j * u_grid) * fourier_.kz * state[3:N_VE_COMPONENTS]
-    return conf
+    frame = frame_term(state[3:N_VE_COMPONENTS], fourier_.kz)
+    return conf if frame is None else conf + frame
 
 
 def _l_bf(state: Array, fourier_: Fourier, flow_: ViscoelasticFlow) -> Array:
