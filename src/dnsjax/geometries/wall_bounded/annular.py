@@ -82,8 +82,9 @@ The geometry supports two driving modes via the same infrastructure:
   the circular-Couette flow): the rotating walls set an azimuthal base
   flow `$U_\theta(r) = A_0 r + B_0/r$` and the perturbation
   `$\mathbf{u}'$` is integrated.  The base coupling is the convective
-  one, read off ``base_flow`` and ``curl_base_flow`` and added
-  spectrally (:func:`._base.convective_base_coupling`), beside the rotational
+  one, read off ``base_flow`` and ``curl_base_flow``
+  (:func:`._base.convective_base_coupling_pm`; the right-hand side forms
+  it in two parts, :func:`_get_rhs_core`), beside the rotational
   self-advection (see ``rhs.py``).
 - **Force-driven** (a flow a plugin builds): both walls are stationary
   and the **total** velocity is integrated
@@ -692,7 +693,7 @@ class AnnularFlow:
     `$[r_1, r_2]$`, the FD matrices, and all per-mode IMM operators.
     The pair is a parallel profile, ``(3, N, 1, 1)`` with component 1
     (radial) zero in both, which the convective base-flow coupling
-    assumes (:func:`._base.convective_base_coupling`); a total-field
+    assumes (:func:`._base.convective_base_coupling_pm`); a total-field
     flow sets both to zero.
 
     The velocity state is carried through the solver in decoupled form

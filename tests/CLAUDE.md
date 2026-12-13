@@ -29,7 +29,7 @@ half of the same name in `lab/tests/`.
 - The laminar smoke has `u' = 0`, so it never exercises the nonlinear
   term (a broken advection can still report `err = 0`);
   `test_random_smoke.py` does.
-- Normalise a roundoff guard by its input, never by an output the
+- Normalize a roundoff guard by its input, never by an output the
   operation may legitimately shrink, and set its margin to a decade
   after sweeping seeds and sizes: summation order alone moves such a
   quantity by about 1.5x.
@@ -84,7 +84,8 @@ Stepping:
   the GEMM and the stencil (`solver.wall_normal_matvec`) must agree,
   per geometry and legacy pass.
 - The lab's `test_base_coupling_memory.py`: Taylor-Couette's step
-  temporaries against Dean's, offline (the `_base` coupling barriers).
+  temporaries against Dean's, offline (the `_base` coupling's
+  placement and barriers).
 - `test_wall_time_stop.py` (both suites, `mpirun`): both drivers stop
   on `stop.max_wall_time` together when the ranks' clocks disagree.
 - `test_run_status.py` (both suites; `--no-mpi`, `--mpi-only`, the
