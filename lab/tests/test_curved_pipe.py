@@ -75,13 +75,10 @@ geometry singletons, `$\kappa$` among them, are captured at import.
     :data:`STRAIGHT_NR`: the difference must stay below its bound at
     the first and fall by :data:`STRAIGHT_FALL` or more by the second,
     which a curvature term that does not vanish with `$\kappa$` would
-    not do.  Measured over seeds 3, 5, 7, 11 and 13 at ``nr = 24``, the
-    field differs by `$1.6\times10^{-5}$` to `$2.7\times10^{-5}$`
-    relative and the diagnostics by `$8.3\times10^{-8}$` to
-    `$1.1\times10^{-6}$`, falling 4.5 to 15 times and 10 to 50 times by
-    ``nr = 48``; on seed 7, the test's, the field difference runs
-    `$2.0\times10^{-5}$`, `$1.9\times10^{-6}$` and `$3.1\times10^{-7}$`
-    at ``nr`` 24, 48 and 96.  The bounds sit a decade above the largest
+    not do.  Over seeds 3, 5, 7, 11 and 13 at ``nr = 24`` the field
+    differs by at most `$2.7\times10^{-5}$` relative and the diagnostics
+    by at most `$1.1\times10^{-6}$`, falling at least 4.5 and 10 times
+    by ``nr = 48``: the bounds sit a decade above the largest
     difference, the fall threshold below the smallest fall.  With the
     rotational base-flow coupling (rejected) the two agree to
     `$10^{-15}$`.

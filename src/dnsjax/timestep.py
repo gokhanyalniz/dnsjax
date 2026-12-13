@@ -49,15 +49,11 @@ on plane Couette (``Re = 330``, a ``5 x 2 x 5`` box at
 ``1e-12`` within 60 iterations): 5, 9, 14, 23 and 45 iterations per
 step at ``dt`` 0.02, 0.04, 0.06, 0.08 and 0.1 (a base-flow CFL of
 0.64 at 0.1), and no convergence from ``dt = 0.12``, where
-``c dt k_x U`` reaches 1.13 at the highest resolved `$k_x$`.  The
-rotational form of the coupling (rejected: the
-:mod:`dnsjax.geometries.wall_bounded._base` Design notes, "The
-base-flow coupling's form") needs the same counts: the corrector
-iterates the advection both share once the pressure elimination has
-removed the gradient.  The step is then redone with the full
-iterative-CN corrector (``_step_core``, reusing the RHS already
-evaluated at `$u^n$`), deliberately the *unsplit* one: the split
-corrector's coupling tail is the same Picard iteration that failed.
+``c dt k_x U`` reaches 1.13 at the highest resolved `$k_x$`.  The step
+is then redone with the full iterative-CN corrector (``_step_core``,
+reusing the RHS already evaluated at `$u^n$`), deliberately the
+*unsplit* one: the split corrector's coupling tail is the same Picard
+iteration that failed.
 ``lax.cond`` runs that branch, and its extra FFTs, only on the hard
 steps, so the one-FFT path is unchanged elsewhere.  It does not lift
 the coupling corrector's own limit: the iterative-CN corrector
@@ -636,7 +632,7 @@ def make_stepper(
         steps, and for wall-bounded flows the compiled step still
         reserves buffers for the ``lax.cond`` iterative-cn fallback
         branch (XLA allocates the max over branches), so its allocated
-        peak is about the iterative-cn step's.
+        peak is at or above the iterative-cn step's.
         """
         full_rhs = get_rhs_fn(state, *args)
         if l_bf_fn is None:

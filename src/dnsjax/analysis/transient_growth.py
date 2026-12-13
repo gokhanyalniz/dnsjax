@@ -249,12 +249,8 @@ failure mode below is guarded per mode with an explicit error.
     early, mesh-dependent `$G$` spike that decays long before the
     physical optimum; as a property of `$\mathcal{A}_{\mathrm{res}}$`
     itself, no post-processing can subtract it.  How much the window
-    admits depends on the scheme: at `$N_y = 128$` on the
-    quasi-Keplerian case of the Design notes ("The near-wall artefact,
-    by scheme"), the legacy path's numerical abscissa falls
-    `$+11.5 \to +0.09 \to +0.09$` for
-    `$\Delta t = 0.003 \to 0.01 \to 0.03$`, while the default scheme's
-    stays near `$+2.3$`.
+    admits depends on the scheme (the Design notes, "The near-wall
+    artefact, by scheme").
 
   The fix for a contaminated `$G_{\max}$` is therefore **`$N_y$`, not
   `$\Delta t$`** (the convergence recipe below).
@@ -330,28 +326,25 @@ The physical `$G(t)$` converges *fast* in `$N_y$`; the near-wall
 artefact (``--tg.dt`` above) need not converge at all, and where it
 reaches the physical peak **`$N_y$` is set by the artefact, not by the
 physics**.  How far it reaches depends on the scheme (the Design notes,
-"The near-wall artefact, by scheme"): on a quasi-Keplerian
-Taylor-Couette case with a physical `$G_{\max} = 13.04$`, the default
-scheme's artefact stays an early bump, below 1.4 where sampled, at
-every `$N_y$` measured, and `$N_y = 64$` already gives `$G_{\max}$` to
-`$10^{-4}$`; on the legacy path the early spike reaches 20.7 at
-`$N_y = 64$`, and the true optimum there is the artefact.
+"The near-wall artefact, by scheme"): on the quasi-Keplerian case
+measured there the default scheme's artefact stays an early bump below
+the physical peak at every `$N_y$`, and `$N_y = 64$` already gives
+`$G_{\max}$` to `$10^{-4}$`; on the legacy path the early spike exceeds
+the physical peak at `$N_y = 64$`, and the true optimum there is the
+artefact.
 
 Recipe: raise `$N_y$` until (a) `$G_{\max}$` and `$t_{\mathrm{opt}}$`
 stop moving, and (b) `$t_{\mathrm{opt}}$` is **not** in the early
-transient.  A streamwise-independent mode's spectrum carries no
-error of the coupling, only the profile-free operator's (step 7).  The
-sharpest single indicator is the **numerical abscissa**: the continuum
-bounds it by the profile's largest strain rate (the Reynolds-Orr
-production bound), so a value above that bound means the early `$G$` is
-artefact-dominated -- regardless of how clean the `$G_{\max}$` looks.
+transient.  The sharpest single indicator is the **numerical
+abscissa**: the continuum bounds it by the profile's largest strain
+rate (the Reynolds-Orr production bound), so a value above that bound
+means the early `$G$` is artefact-dominated -- regardless of how clean
+the `$G_{\max}$` looks.
 It does not say how far the artefact reaches: the default scheme's grows
 with `$N_y$` on the case above while `$G_{\max}$` stays converged.
 Sampling `$G(t)$` densely at small `$t$` (small ``--tg.t_max``, large
 ``--tg.nt``) exposes the spike directly; a coarse `$t$` grid can *step
-over* it and report a plausible-looking optimum, as a 61-point grid to
-`$t = 60$` does on the legacy path at `$N_y = 64$`, reporting
-`$G_{\max} = 13.04$`.
+over* it and report a plausible-looking optimum.
 
 Cost & memory: the propagator build of step 1 plus a host SVD +
 eigensolve per mode; the propagator set is held on the host at

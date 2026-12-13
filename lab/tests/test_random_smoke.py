@@ -272,10 +272,8 @@ SYSTEMS: list[dict] = [
         # driven by the azimuthal body force), so its ``_l_bf`` is the
         # mean-flow coupling alone (``step.implicit_mean_coupling``, on
         # by default) -- a distinct cnab2 code path exercised by no
-        # other entry.  Both walls are stationary (``U -> 0`` at each),
-        # so the total-field advection is not wall-stiff and cnab2 is
-        # bounded only by the ordinary self-advection CFL (fine at
-        # ny=32, this Re).
+        # other entry.  cnab2 is bounded only by the ordinary
+        # self-advection CFL (fine at ny=32, this Re).
         "name": "dean-cnab2",
         "res": {"nx": 32, "ny": 32, "nz": 32},
         "args": [
