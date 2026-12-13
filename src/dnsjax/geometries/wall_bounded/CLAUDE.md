@@ -46,15 +46,16 @@ guard: `test_no_cross_geometry_import` in `lab/tests/`).
 - `_l_bf` is the FFT-free linear coupling (base flow, moving frame,
   per `step.implicit_mean_coupling` the mean flow) that cnab2 and the
   split corrector keep implicit; `_get_rhs_core` adds the same base-flow
-  and frame terms spectrally beside `rhs.get_nonlin`'s self-advection.
-  Keep the frame term a line of its own, never folded into the profile
-  or the advective coefficient: a total-field flow forms no base-flow
-  coupling (`_base.has_base_profile`) but keeps its frame term.
-- The pipe and the annulus write the base-flow coupling twice:
-  `_base.convective_base_coupling` on the physical triad in
-  `_get_rhs_core`, `_base.convective_base_coupling_pm` on the solver
-  basis in `_l_bf`. Change one with the other (guard: the split check
-  of `tests/test_cnab2.py`).
+  and frame terms beside `rhs.get_nonlin`'s self-advection. Keep the
+  frame term a line of its own, never folded into the profile or the
+  advective coefficient: a total-field flow forms no base-flow coupling
+  (`_base.has_base_profile`) but keeps its frame term.
+- Every geometry writes the base-flow coupling twice: whole in `_l_bf`
+  (`_base.convective_base_coupling`; the pipe and the annulus on the
+  solver basis, `_base.convective_base_coupling_pm`), and in two parts
+  in `_get_rhs_core` (`_base.base_shear` into the physical product,
+  `_base.add_base_advection` after the transforms). Change one with
+  the other (guard: the split check of `tests/test_cnab2.py`).
 - In the plane flows and the pipe, a streamwise-independent mode's
   spectrum that moves with the base profile is a defect, not
   truncation; the annulus has no such criterion (the `_base` Design

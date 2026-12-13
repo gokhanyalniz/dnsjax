@@ -27,11 +27,16 @@ convective coupling `$-(\mathbf{U}\cdot\nabla)\mathbf{u}' -
 `$\nabla(\mathbf{U}\cdot\mathbf{u}')$`, which the triply-periodic
 family's Fourier `$y$` forms exactly, so its projection removes it.
 That family passes its base flow.  A wall-bounded geometry passes
-``None`` and adds the coupling itself, convectively and spectrally:
-there the wall-normal derivative is a finite difference, whose product
-rule leaves a defect the pressure elimination does not remove (the
+``None`` and adds the coupling itself, convectively: there the
+wall-normal derivative is a finite difference, whose product rule
+leaves a defect the pressure elimination does not remove (the
 :mod:`dnsjax.geometries.wall_bounded._base` Design notes, "The
-base-flow coupling's form").
+base-flow coupling's form").  The part of that coupling which
+differentiates nothing, `$-(\mathbf{u}'\cdot\nabla)\mathbf{U}$` with a
+curved geometry's metric term, is a wall-normal profile times a
+component of `$\mathbf{u}'$`: it rides the physical product here
+(*base_shear*), and the geometry adds the advection by the profile
+spectrally.
 
 The transforms (``spec_to_phys``, ``phys_to_spec``) and the
 ``curl`` operator are provided as callables so that this module
@@ -57,6 +62,7 @@ def _fused_nonlinear(
     omega: Array,
     U: Array | None,
     curl_U: Array | None,
+    base_shear: tuple[Array | None, Array | None, Array | None] | None = None,
 ) -> Array:
     r"""Compute the perturbation cross-product terms.
 
@@ -64,7 +70,8 @@ def _fused_nonlinear(
     single ``jnp.array`` expression per output component, eliminating
     intermediate concatenation and scatter kernels; without a base
     flow, the self-advection `$\mathbf{u}' \times \boldsymbol{\omega}'$`
-    alone.
+    alone, plus `$(u_1 g_0,\ u_2 g_1,\ u_1 g_2)$` for the profiles
+    `$g$` of *base_shear*.
 
     Parameters
     ----------
@@ -78,6 +85,9 @@ def _fused_nonlinear(
     curl_U:
         `$\nabla \times \mathbf{U}$`, ``(3, ny, 1, 1)``, or ``None``
         with *U*.
+    base_shear:
+        Three wall-normal profiles ``(ny, 1, 1)``, each or all ``None``
+        (:func:`get_nonlin`); only without *U*.
 
     Returns
     -------
@@ -88,10 +98,18 @@ def _fused_nonlinear(
     w0, w1, w2 = omega[0], omega[1], omega[2]
     if (U is None) != (curl_U is None):
         raise ValueError("base_flow and curl_base_flow: both or neither")
+    if U is not None and base_shear is not None:
+        raise ValueError("base_shear: only without base_flow")
     if U is None:
-        return jnp.array(
-            [u1 * w2 - u2 * w1, u2 * w0 - u0 * w2, u0 * w1 - u1 * w0]
-        )
+        terms = [u1 * w2 - u2 * w1, u2 * w0 - u0 * w2, u0 * w1 - u1 * w0]
+        if base_shear is not None:
+            terms = [
+                term if g is None else term + v * g
+                for term, g, v in zip(
+                    terms, base_shear, (u1, u2, u1), strict=True
+                )
+            ]
+        return jnp.array(terms)
     U0, U1, U2 = U[0], U[1], U[2]
     cU0, cU1, cU2 = curl_U[0], curl_U[1], curl_U[2]
 
@@ -116,6 +134,7 @@ def get_nonlin(
     to_physical_fn: Callable[[Array, Array], tuple[Array, Array]]
     | None = None,
     metric_rhs_fn: Callable[[Array, Array, Array], Array] | None = None,
+    base_shear: tuple[Array | None, Array | None, Array | None] | None = None,
 ) -> Array | tuple[Array, dict[str, Array]]:
     r"""Compute the perturbation nonlinear term in spectral space.
 
@@ -123,7 +142,8 @@ def get_nonlin(
     dealiased (3/2-oversampled) grid and transforms the result back to
     spectral space: all three with a base flow, the self-advection alone
     with ``None`` for both profiles (a wall-bounded geometry, which adds
-    its base-flow coupling spectrally; module docstring).
+    its base-flow coupling itself, the pointwise part through
+    *base_shear*; module docstring).
 
     Cost: 6 inverse FFTs (3 velocity + 3 vorticity components, plus
     any *extra_spec_fn* fields) + 3 forward FFTs (nonlinear term
@@ -191,6 +211,15 @@ def get_nonlin(
         *to_physical_fn*).  It carries the weighting the geometry's own
         momentum equation puts on the RHS and any pointwise curvature
         remainder.
+    base_shear:
+        Optional profiles `$(g_0, g_1, g_2)$` on the padded wall-normal
+        grid, shape ``(ny_padded, 1, 1)`` or ``None`` each: the cross
+        product gains `$(u_1 g_0,\ u_2 g_1,\ u_1 g_2)$`, the part of a
+        wall-bounded base-flow coupling that is pointwise in every
+        direction (:func:`dnsjax.geometries.wall_bounded._base.base_shear`).
+        A profile commutes with the wall-parallel transforms and their
+        truncation, so the term is the spectral product to rounding and
+        costs no pass over a field.  Only with ``None`` for *base_flow*.
 
     Returns
     -------
@@ -227,6 +256,7 @@ def get_nonlin(
         vorticity_phys,
         base_flow,
         curl_base_flow,
+        base_shear,
     )
     if metric_rhs_fn is not None:
         nonlin_phys = metric_rhs_fn(

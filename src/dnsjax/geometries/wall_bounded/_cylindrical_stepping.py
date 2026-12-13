@@ -169,11 +169,11 @@ from ...rhs import get_nonlin
 from ...sharding import sharding
 from ._base import (
     YMatrix,
-    add_base_coupling,
+    add_base_advection,
     apply_y_matrix,
     base_flow_coupling,
+    base_shear,
     build_wall_bounded_stepper,
-    convective_base_coupling,
     convective_base_coupling_pm,
     extract_mean_mode,
     extract_mean_modes,
@@ -329,10 +329,10 @@ def _coupling_wavenumbers(
 ) -> tuple[Array, Array, Array]:
     r"""`$k_z$`, `$m/r$` and `$1/r$` of the base-flow coupling.
 
-    The trailing arguments of :func:`._base.convective_base_coupling`
-    (the right-hand side, on the physical triad) and of
-    :func:`._base.convective_base_coupling_pm` (:func:`_l_bf`, on the
-    solver basis).  The coupling is the straight geometry's, so a flow
+    What :func:`._base.base_shear` and :func:`._base.add_base_advection`
+    take (the right-hand side) and the trailing arguments of
+    :func:`._base.convective_base_coupling_pm` (:func:`_l_bf`, the
+    coupling whole).  The coupling is the straight geometry's, so a flow
     with a metric (``to_physical`` or ``metric_rhs`` set) must be
     total-field: one with a profile is refused here, at trace time.
     """
@@ -425,14 +425,20 @@ def _get_rhs_core(
        the physical triad.
     2. Compute the rotational self-advection via
        :func:`~dnsjax.rhs.get_nonlin` with the cylindrical
-       curl (and the optional physical-space *measure_fn*), and add the
-       convective base-flow coupling spectrally
-       (:func:`._base.convective_base_coupling` through
-       :func:`._base.add_base_coupling`).
+       curl (and the optional physical-space *measure_fn*); for a flow
+       with a base profile the convective coupling's pointwise part
+       rides the same physical product (:func:`._base.base_shear`).
     3. Convert `$(NL_z, NL_r, NL_\theta)
-       \to (NL_z, NL_+, NL_-)$`.
+       \to (NL_z, NL_+, NL_-)$`, and in the same pass add the
+       coupling's advection by the profile and the moving-frame term on
+       the solver-basis state (:func:`._base.add_base_advection`).
     """
     state_rthz = from_pm_basis(state)
+    profile = has_base_profile()
+    shear = None
+    if profile:
+        kz, m_over_r, inv_r = _coupling_wavenumbers(fourier_, flow_)
+        shear = base_shear(flow_.base_flow, flow_.curl_base_flow, inv_r)
     nonlin_rthz = get_nonlin(
         state_rthz,
         None,
@@ -444,33 +450,26 @@ def _get_rhs_core(
         flow_.rhs_extra_spec_fn(fourier_),
         flow_.to_physical,
         flow_.metric_rhs,
+        base_shear=shear,
     )
     if measure_fn is not None:
         nonlin_rthz, measurements = nonlin_rthz
 
-    if has_base_profile():
-        # The velocity slots alone: the whole state would make a
-        # predicted state, with its two carried slots, one array held
-        # across the transforms (the ``_base`` Design notes, "The
-        # base-flow coupling's memory").
-        wavenumbers = _coupling_wavenumbers(fourier_, flow_)
-        nonlin_rthz = add_base_coupling(
-            nonlin_rthz,
-            state[:3],
-            lambda s, U, c: convective_base_coupling(
-                from_pm_basis(s), U, c, *wavenumbers
-            ),
-            flow_,
-        )
     rhs = to_pm_basis(nonlin_rthz)
     # Moving frame: convective-form frame term
     # `$+ i k_z U_{grid} \mathbf{u}'$` -- the axial derivative is
     # component-diagonal in the `$(u_z, u_+, u_-)$` basis, so it is
     # added on the solver-basis state (mode-diagonal,
-    # divergence-free; see ``pad_base_flow``).
+    # divergence-free; see ``pad_base_flow``), a line of its own.
+    # Velocity only: the carried slots have no RHS.
     u_grid = derived_params.u_grid
-    if u_grid != 0:
-        rhs = rhs + (1j * u_grid) * fourier_.kz * state[:3]
+    frame = (1j * u_grid) * fourier_.kz * state[:3] if u_grid != 0 else None
+    if profile:
+        rhs = add_base_advection(
+            rhs, state[:3], flow_.base_flow, kz, m_over_r, frame
+        )
+    elif frame is not None:
+        rhs = rhs + frame
     if measure_fn is None:
         return rhs
     return rhs, measurements

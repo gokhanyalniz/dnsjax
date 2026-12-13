@@ -143,9 +143,10 @@ from ...solvers import (
 )
 from ._base import (
     YMatrix,
-    add_base_coupling,
+    add_base_advection,
     apply_y_matrix,
     base_flow_coupling,
+    base_shear,
     build_wall_bounded_stepper,
     convective_base_coupling,
     extract_mean_mode,
@@ -1110,11 +1111,13 @@ def _linear_coupling(
     `$+ i k_x U_{grid} \mathbf{u}'$` in a moving frame
     (``derived_params.u_grid``): mode-diagonal, FFT-free and free of
     wall-normal derivatives.  The two terms :func:`_get_rhs_core` and
-    :func:`_l_bf` share, the frame term on a line of its own so that it
-    survives for a flow without a profile, which passes no pair.
-    ``None`` when neither applies.  The callers pass the pair an
-    optimization barrier returned (:func:`._base.add_base_coupling`,
-    :func:`._base.l_bf_operands`).
+    :func:`_l_bf` share (the former takes the frame term alone, and
+    forms the coupling through :func:`._base.base_shear` and
+    :func:`._base.add_base_advection`), the frame term on a line of its
+    own so that it survives for a flow without a profile, which passes
+    no pair.  ``None`` when neither applies.  :func:`_l_bf` passes the
+    pair an optimization barrier returned
+    (:func:`._base.l_bf_operands`).
     """
     out = None
     if base_flow is not None:
@@ -1193,12 +1196,19 @@ def _get_rhs_core(
 
     The rotational self-advection `$\mathbf{u}' \times
     \boldsymbol{\omega}'$` (:func:`~dnsjax.rhs.get_nonlin`, on the padded
-    physical grid) plus, spectrally, the convective base-flow coupling
-    and the moving-frame term `$+ i k_x U_{grid} \mathbf{u}'$`
-    (:func:`_linear_coupling`): mode-diagonal, and the frame term
-    divergence-free, so the pressure projection is untouched (see
+    physical grid) plus the convective base-flow coupling and the
+    moving-frame term `$+ i k_x U_{grid} \mathbf{u}'$`.  The coupling's
+    pointwise part, `$v'\,(c_z, 0, -c_x)$`, rides the physical product
+    (:func:`._base.base_shear`); its advection by the profile and the
+    frame term are added spectrally, in the pass that follows the
+    transforms (:func:`._base.add_base_advection`): mode-diagonal, and
+    the frame term divergence-free, so the pressure projection is
+    untouched (see
     :func:`~dnsjax.geometries.wall_bounded._base.pad_base_flow`).
+    :func:`_l_bf` forms the same coupling whole, spectrally
+    (:func:`_linear_coupling`).
     """
+    profile = has_base_profile()
     rhs = get_nonlin(
         state,
         None,
@@ -1207,19 +1217,21 @@ def _get_rhs_core(
         phys_to_spec_2d,
         lambda s: _curl_fn(s, fourier_, flow_),
         measure_fn,
+        base_shear=(
+            base_shear(flow_.base_flow, flow_.curl_base_flow)
+            if profile
+            else None
+        ),
     )
     nonlin, measurements = (rhs, None) if measure_fn is None else rhs
-    if has_base_profile():
-        nonlin = add_base_coupling(
-            nonlin,
-            state,
-            lambda s, U, c: _linear_coupling(s, fourier_, U, c),
-            flow_,
+    # The frame term alone: ``None`` in the laboratory frame.
+    frame = _linear_coupling(state, fourier_)
+    if profile:
+        nonlin = add_base_advection(
+            nonlin, state, flow_.base_flow, fourier_.kx, fourier_.kz, frame
         )
-    else:
-        linear = _linear_coupling(state, fourier_)
-        if linear is not None:
-            nonlin = nonlin + linear
+    elif frame is not None:
+        nonlin = nonlin + frame
     return nonlin if measure_fn is None else (nonlin, measurements)
 
 

@@ -222,11 +222,11 @@ from ...solvers import (
 )
 from ._base import (
     YMatrix,
-    add_base_coupling,
+    add_base_advection,
     apply_y_matrix,
     base_flow_coupling,
+    base_shear,
     build_wall_bounded_stepper,
-    convective_base_coupling,
     convective_base_coupling_pm,
     extract_mean_mode,
     extract_mean_modes,
@@ -1357,16 +1357,19 @@ def _get_rhs_core(
        optional physical-space *measure_fn*).  For force-driven flows
        that is the full `$(\nabla\times\mathbf{u})\times\mathbf{u}$`
        of the total field.
-    3. Add, spectrally, the convective base-flow coupling
-       (:func:`._base.convective_base_coupling` through
-       :func:`._base.add_base_coupling`; none for a force-driven flow)
-       and the mean-mode azimuthal body force ``flow_.force_theta`` to
-       `$NL_\theta$` (zero for shear-driven Taylor-Couette).
-    4. Convert `$(NL_z, NL_r, NL_\theta) \to (NL_z, NL_+, NL_-)$`, in
-       the pass that forms the sum of step 3 (*finish* of
-       :func:`._base.add_base_coupling`).
+    3. Add the mean-mode azimuthal body force ``flow_.force_theta`` to
+       `$NL_\theta$` (zero for shear-driven Taylor-Couette) and convert
+       `$(NL_z, NL_r, NL_\theta) \to (NL_z, NL_+, NL_-)$`.
+    4. For a flow with a base profile (none for a force-driven one), the
+       convective base-flow coupling: its pointwise part rides the
+       physical product of step 2 (:func:`._base.base_shear`), and its
+       advection by the profile is added here, on the solver basis, with
+       the moving-frame term (:func:`._base.add_base_advection`), in the
+       pass that forms step 3.
     """
     state_rthz = from_pm_basis(state)
+    profile = has_base_profile()
+    inv_r = flow_.inv_r[:, None, None]
     nonlin = get_nonlin(
         state_rthz,
         None,
@@ -1375,40 +1378,34 @@ def _get_rhs_core(
         phys_to_spec_2d,
         lambda s: _curl_fn(s, fourier_, flow_),
         measure_fn,
+        base_shear=(
+            base_shear(flow_.base_flow, flow_.curl_base_flow, inv_r)
+            if profile
+            else None
+        ),
     )
     if measure_fn is not None:
         nonlin, measurements = nonlin
 
-    def finish(nonlin: Array) -> Array:
-        # Step 3: get_nonlin returns the +u x omega rotational term, so
-        # the force enters the RHS with a + sign (and into NL_+/- via
-        # NL_theta).
-        return to_pm_basis(
-            nonlin.at[2].add(
-                jnp.where(
-                    fourier_.mean_mask, flow_.force_theta[:, None, None], 0.0
-                )
+    # Step 3: get_nonlin returns the +u x omega rotational term, so the
+    # force enters the RHS with a + sign (and into NL_+/- via NL_theta).
+    rhs = to_pm_basis(
+        nonlin.at[2].add(
+            jnp.where(
+                fourier_.mean_mask, flow_.force_theta[:, None, None], 0.0
             )
         )
-
-    if has_base_profile():
-        inv_r = flow_.inv_r[:, None, None]
-        rhs = add_base_coupling(
-            nonlin,
-            state,
-            lambda s, U, c: convective_base_coupling(
-                from_pm_basis(s), U, c, fourier_.kz, fourier_.m * inv_r, inv_r
-            ),
-            flow_,
-            finish,
-        )
-    else:
-        rhs = finish(nonlin)
-    # Moving frame: the convective-form frame term, added on the
-    # solver-basis state as in the pipe's ``_get_rhs_core``.
+    )
+    # Moving frame: the convective-form frame term, on the solver-basis
+    # state as in the pipe's ``_get_rhs_core``, a line of its own.
     u_grid = derived_params.u_grid
-    if u_grid != 0:
-        rhs = rhs + (1j * u_grid) * fourier_.kz * state
+    frame = (1j * u_grid) * fourier_.kz * state if u_grid != 0 else None
+    if profile:
+        rhs = add_base_advection(
+            rhs, state, flow_.base_flow, fourier_.kz, fourier_.m * inv_r, frame
+        )
+    elif frame is not None:
+        rhs = rhs + frame
     if measure_fn is None:
         return rhs
     return rhs, measurements
