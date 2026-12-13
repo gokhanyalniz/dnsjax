@@ -1098,7 +1098,6 @@ def _curl_fn(
 def _linear_coupling(
     state: Array,
     fourier_: Fourier,
-    flow_: CartesianFlow,
     base_flow: Array | None = None,
     curl_base_flow: Array | None = None,
 ) -> Array | None:
@@ -1106,24 +1105,21 @@ def _linear_coupling(
 
     `$L(\mathbf{U}; \mathbf{u}') = -\mathrm{i}(k_x U_x + k_z U_z)
     \mathbf{u}' + v'\,(c_z, 0, -c_x)$`
-    (:func:`._base.convective_base_coupling`), for a flow with a base
-    profile, plus the frame term `$+ i k_x U_{grid} \mathbf{u}'$` in a
-    moving frame (``derived_params.u_grid``): mode-diagonal, FFT-free and
-    free of wall-normal derivatives.  The two terms :func:`_get_rhs_core`
-    and :func:`_l_bf` share, the frame term on a line of its own so that
-    it survives for a flow without a profile.  ``None`` when neither
-    applies.  *base_flow* and *curl_base_flow* default to the flow's
-    own; the callers pass the ones an optimization barrier returned
-    (:func:`._base.add_base_coupling`, :func:`._base.l_bf_operands`).
+    (:func:`._base.convective_base_coupling`) about the profile pair
+    *base_flow*, *curl_base_flow*, plus the frame term
+    `$+ i k_x U_{grid} \mathbf{u}'$` in a moving frame
+    (``derived_params.u_grid``): mode-diagonal, FFT-free and free of
+    wall-normal derivatives.  The two terms :func:`_get_rhs_core` and
+    :func:`_l_bf` share, the frame term on a line of its own so that it
+    survives for a flow without a profile, which passes no pair.
+    ``None`` when neither applies.  The callers pass the pair an
+    optimization barrier returned (:func:`._base.add_base_coupling`,
+    :func:`._base.l_bf_operands`).
     """
     out = None
-    if has_base_profile():
+    if base_flow is not None:
         out = convective_base_coupling(
-            state,
-            flow_.base_flow if base_flow is None else base_flow,
-            flow_.curl_base_flow if curl_base_flow is None else curl_base_flow,
-            fourier_.kx,
-            fourier_.kz,
+            state, base_flow, curl_base_flow, fourier_.kx, fourier_.kz
         )
     u_grid = derived_params.u_grid
     if u_grid != 0:
@@ -1165,11 +1161,9 @@ def _l_bf(
     """
     if has_base_profile():
         operand, base_flow, curl_base_flow = l_bf_operands(state, flow_)
-        out = _linear_coupling(
-            operand, fourier_, flow_, base_flow, curl_base_flow
-        )
+        out = _linear_coupling(operand, fourier_, base_flow, curl_base_flow)
     else:
-        out = _linear_coupling(state, fourier_, flow_)
+        out = _linear_coupling(state, fourier_)
     if params.step.implicit_mean_coupling:
         # One collective for the pair: this runs once per corrector
         # iteration under cnab2 / the split corrector, and the psum is
@@ -1219,11 +1213,11 @@ def _get_rhs_core(
         nonlin = add_base_coupling(
             nonlin,
             state,
-            lambda s, U, c: _linear_coupling(s, fourier_, flow_, U, c),
+            lambda s, U, c: _linear_coupling(s, fourier_, U, c),
             flow_,
         )
     else:
-        linear = _linear_coupling(state, fourier_, flow_)
+        linear = _linear_coupling(state, fourier_)
         if linear is not None:
             nonlin = nonlin + linear
     return nonlin if measure_fn is None else (nonlin, measurements)

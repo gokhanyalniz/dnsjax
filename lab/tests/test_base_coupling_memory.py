@@ -5,14 +5,14 @@ Taylor-Couette's step program carries the convective base-flow coupling
 ``l_bf_output`` in ``_l_bf``, all of
 :mod:`dnsjax.geometries.wall_bounded._base`); Dean flow, a total-field
 flow on the same annular geometry and steppers, carries none
-(``_base.has_base_profile``).  The
-difference of their step temporaries is what the coupling holds at the
-step's peak, which the optimization barriers of those three functions
-keep down.  Each is read from XLA's buffer assignment of the program a
-run calls, compiled at a reduced size and never executed, through
+(``_base.has_base_profile``).  The difference of their step temporaries
+is what the coupling holds at the step's peak, which the optimization
+barriers of the first two keep down.  Each is read from XLA's buffer
+assignment of the program a run calls, compiled at a reduced size and
+never executed, through
 ``lab/scripts/performance/memory_budget.py``'s per-problem child
-(``memory_budget._run_child``, one subprocess per flow and scheme).
-Per scheme, Taylor-Couette's excess over Dean's, in fields `$F$` (one
+(``memory_budget._run_child``, one subprocess per flow and scheme).  Per
+scheme, Taylor-Couette's excess over Dean's, in fields `$F$` (one
 spectral component, the ``_base`` Design notes' unit), must stay within
 ``BOUNDS``.
 
@@ -26,16 +26,18 @@ The bounds.  At ``SIZE`` (`$F$` = 8 x 33 x 31 complex doubles), Taylor-
 Couette's temporaries exceed Dean's by +0.06 `$F$` under iterative-CN
 and by -2.96 `$F$` under cnab2, and by +0.03 and -2.97 at twice the size
 on every axis.  With ``add_base_coupling``'s three barriers removed the
-excess is +4.01 and +1.59 (+4.30 and +2.29 at twice the size); with
-``_l_bf``'s two removed, +0.06 and +3.99 (+0.03 and +4.00).  The
-reduced size reproduces the production one's figures (the ``_base``
-Design notes, "The base-flow coupling's memory": +4.9 and +4.0 over the
-barriers without them, 7.0 for cnab2 without ``_l_bf``'s).  Each bound
-sits 1 `$F$` above its measured excess, so removing either barrier group
-fails one scheme by 3 `$F$` or more.  The figures are XLA's and move
-with its scheduler: a JAX upgrade that trips a bound is a measurement to
-redo, with ``memory_budget.py --dump`` and ``memory_peak.py`` naming the
-buffers behind it.
+excess is +4.01 and +1.59 (+4.31 and +2.30 at twice the size); with
+``_l_bf``'s two removed, +0.06 and -2.01 (+0.03 and -2.00), all of it
+the operands' barrier (the result's changes no figure, and this test
+does not see it).  The production figures are in the ``_base`` Design
+notes ("The base-flow coupling's memory").  The iterative-CN bound sits
+1 `$F$` above its measured excess, and the cnab2 bound 0.5 `$F$` above,
+half of what the operands' barrier is worth: removing
+``add_base_coupling``'s barriers fails both schemes by 3 `$F$` or more,
+removing ``l_bf_operands``'s fails cnab2 by 0.5 `$F$`.
+The figures are XLA's and move with its scheduler: a JAX upgrade that
+trips a bound is a measurement to redo, with ``memory_budget.py --dump``
+and ``memory_peak.py`` naming the buffers behind it.
 """
 
 from __future__ import annotations
@@ -54,7 +56,7 @@ sys.stdout.reconfigure(line_buffering=True)
 SIZE = (16, 33, 32)
 #: Per scheme, the largest Taylor-Couette excess over Dean, in `$F$`
 #: (the module docstring's Design notes).
-BOUNDS = {"iterative-cn": 1.0, "cnab2": -2.0}
+BOUNDS = {"iterative-cn": 1.0, "cnab2": -2.5}
 #: Each flow's parameters beyond the size and the scheme.
 FLOWS = {
     "taylor-couette": "--phys.re1 100 --phys.re2 0",
