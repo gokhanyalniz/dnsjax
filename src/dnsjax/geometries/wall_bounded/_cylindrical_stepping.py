@@ -177,6 +177,7 @@ from ._base import (
     convective_base_coupling_pm,
     extract_mean_mode,
     extract_mean_modes,
+    frame_term,
     from_pm_basis,
     get_norm2,
     has_base_profile,
@@ -398,9 +399,8 @@ def _l_bf(
     # Moving frame: the convective frame term (the same expression
     # ``_get_rhs_core`` adds, diagonal in the solver basis), on a line
     # of its own.  Velocity only: the carried slots have no RHS.
-    u_grid = derived_params.u_grid
-    if u_grid != 0:
-        frame = (1j * u_grid) * fourier_.kz * state[:3]
+    frame = frame_term(state[:3], fourier_.kz)
+    if frame is not None:
         out = frame if out is None else out + frame
     out = l_bf_output(out)
     return zero_coupling() if out is None else out
@@ -462,8 +462,7 @@ def _get_rhs_core(
     # added on the solver-basis state (mode-diagonal,
     # divergence-free; see ``pad_base_flow``), a line of its own.
     # Velocity only: the carried slots have no RHS.
-    u_grid = derived_params.u_grid
-    frame = (1j * u_grid) * fourier_.kz * state[:3] if u_grid != 0 else None
+    frame = frame_term(state[:3], fourier_.kz)
     if profile:
         rhs = add_base_advection(
             rhs, state[:3], flow_.base_flow, kz, m_over_r, frame

@@ -530,6 +530,7 @@ from dnsjax.flows.registry import cartesian_systems, spec_for
 from dnsjax.geometries.wall_bounded._base import (
     apply_y_matrix,
     extract_mean_modes,
+    frame_term,
     get_inprod,
     get_norm2,
     integrate_scalar,
@@ -1518,11 +1519,11 @@ def _convective_sources(
         + mean_advect(prof_rU, delta, kx, kz)
         + mean_advect(prof_dU, delta, kx, kz)
     )
-    u_grid = derived_params.u_grid
-    if u_grid:
-        # The moving frame's convective term (docstring): energy-inert,
-        # part of the pressure's source.
-        n_hat = n_hat + (1j * u_grid) * kx * delta
+    # The moving frame's convective term (docstring): energy-inert,
+    # part of the pressure's source.
+    frame = frame_term(delta, kx)
+    if frame is not None:
+        n_hat = n_hat + frame
     # The solver's own discrete divergence
     # (``_cartesian_primitive_imm._imm_iteration_vp`` stage 1).
     div_n = (

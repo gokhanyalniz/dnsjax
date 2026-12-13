@@ -123,13 +123,14 @@ from jax import Array, jit, lax
 from jax import numpy as jnp
 
 from ...fft import chunked_transform
-from ...parameters import derived_params, params
+from ...parameters import params
 from ...sharding import register_dataclass_pytree, sharding
 from ...solvers import DenseJAXSolver, PerModeBandedPallasOperator
 from ._base import (
     apply_y_matrix,
     extract_mean_mode,
     extract_mean_modes,
+    frame_term,
     phys_to_spec,
     spec_to_phys,
 )
@@ -403,9 +404,9 @@ def convective_nonlinear(
     )
     if reference is not None:
         n_hat = n_hat - mean_advect(prof_delta, reference, kx, kz)
-    u_grid = derived_params.u_grid
-    if u_grid:
-        n_hat = n_hat + (1j * u_grid) * kx * delta
+    frame = frame_term(delta, kx)
+    if frame is not None:
+        n_hat = n_hat + frame
     div_n = (
         1j * kx * n_hat[0] + apply_y_matrix(d1, n_hat[1]) + 1j * kz * n_hat[2]
     )

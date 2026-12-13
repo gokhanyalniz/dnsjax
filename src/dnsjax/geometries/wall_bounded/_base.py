@@ -60,7 +60,8 @@ collective) and with the rank count on a slower fabric (the latency
 argument of :func:`extract_mean_modes`).  It is not a measured win,
 and a re-measurement on a small machine should not expect one.
 
-**The moving frame's convective form.**  The frame term is applied as
+**The moving frame's convective form.**  The frame term
+(:func:`frame_term`) is applied as
 `$+ i k_0 U_{grid} \mathbf{u}'$`, mode-diagonal and divergence-free,
 hence projection-neutral and non-stiff.  The rotational split
 `$\boldsymbol{\omega}' \times \mathbf{c} + \nabla(\mathbf{c} \cdot
@@ -779,6 +780,41 @@ def base_shear(
     return padded(curl_base_flow[2]), swirl, padded(-curl_base_flow[0])
 
 
+def frame_term(state: Array, k0: Array) -> Array | None:
+    r"""The moving frame's term on *state*; ``None`` in the laboratory frame.
+
+    `$+\mathrm{i}k_0 U_{grid}\,\mathbf{u}'$`, the advection by the
+    frame velocity ``derived_params.u_grid`` along component 0
+    (Cartesian `$x$`, cylindrical `$z$`).  It is diagonal in the modes
+    and in the components, hence the same expression on the physical
+    triad, on the solver basis and on a tensor slot (module docstring,
+    Design notes: "The moving frame's convective form").  Each
+    geometry's ``_get_rhs_core`` and ``_l_bf`` add it on a line of
+    their own, apart from the base-flow coupling: a total-field flow
+    forms no coupling (:func:`has_base_profile`) and keeps this term.
+
+    Parameters
+    ----------
+    state:
+        The spectral slots to advect, ``(n, N, ...)``: a state without
+        the pipe's trailing carried slots, which have no right-hand
+        side.
+    k0:
+        The wavenumber along component 0, broadcastable against a slot.
+
+    Returns
+    -------
+    :
+        The term, shaped as *state*, or ``None`` when the frame
+        velocity is zero.  The branch is taken at trace time: a jitted
+        caller keeps the frame it was traced in.
+    """
+    u_grid = derived_params.u_grid
+    if u_grid == 0:
+        return None
+    return (1j * u_grid) * k0 * state
+
+
 def add_base_advection(
     rhs: Array,
     state: Array,
@@ -823,8 +859,8 @@ def add_base_advection(
         `$k_z$`; cylindrical the axial `$k_z$` and `$m/r$`.  Arguments,
         since ``fourier.kz`` names a different axis in the two families.
     frame:
-        A further spectral term for the same pass (the moving frame's),
-        or ``None``.
+        A further spectral term for the same pass
+        (:func:`frame_term`'s), or ``None``.
     """
     advection = (k0 * base_flow[0]) * state + (k2 * base_flow[2]) * state
     total = rhs - 1j * advection
@@ -976,9 +1012,9 @@ def pad_base_flow(flow: object) -> None:
     ``base_flow`` / ``curl_base_flow`` (:func:`base_shear` pads the
     profiles its pointwise part takes into the physical product), and
     the frame term is its own convective term,
-    `$+ i k_0 U_{grid} \mathbf{u}'$`, added in each geometry's
-    ``_get_rhs_core`` / ``_l_bf`` (Design notes: "The moving frame's
-    convective form").
+    `$+ i k_0 U_{grid} \mathbf{u}'$` (:func:`frame_term`), added in
+    each geometry's ``_get_rhs_core`` / ``_l_bf`` (Design notes: "The
+    moving frame's convective form").
 
     Called by each flow subclass at the end of its
     ``__post_init__``, after ``base_flow`` is set.

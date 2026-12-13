@@ -231,6 +231,7 @@ from ._base import (
     convective_base_coupling_pm,
     extract_mean_mode,
     extract_mean_modes,
+    frame_term,
     from_pm_basis,
     frozen_profile_flow,  # noqa: F401 — re-exported
     get_inprod,  # noqa: F401 — re-exported
@@ -1329,9 +1330,8 @@ def _l_bf(
         )
         out = l_mf if out is None else out + l_mf
     # Moving frame: the convective frame term, as in the pipe's ``_l_bf``.
-    u_grid = derived_params.u_grid
-    if u_grid != 0:
-        frame = (1j * u_grid) * fourier_.kz * state
+    frame = frame_term(state, fourier_.kz)
+    if frame is not None:
         out = frame if out is None else out + frame
     out = l_bf_output(out)
     return zero_coupling() if out is None else out
@@ -1399,8 +1399,7 @@ def _get_rhs_core(
     )
     # Moving frame: the convective-form frame term, on the solver-basis
     # state as in the pipe's ``_get_rhs_core``, a line of its own.
-    u_grid = derived_params.u_grid
-    frame = (1j * u_grid) * fourier_.kz * state if u_grid != 0 else None
+    frame = frame_term(state, fourier_.kz)
     if profile:
         rhs = add_base_advection(
             rhs, state, flow_.base_flow, fourier_.kz, fourier_.m * inv_r, frame

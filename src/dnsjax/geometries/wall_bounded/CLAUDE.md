@@ -47,9 +47,10 @@ guard: `test_no_cross_geometry_import` in `lab/tests/`).
   per `step.implicit_mean_coupling` the mean flow) that cnab2 and the
   split corrector keep implicit; `_get_rhs_core` adds the same base-flow
   and frame terms beside `rhs.get_nonlin`'s self-advection. Keep the
-  frame term a line of its own, never folded into the profile or the
-  advective coefficient: a total-field flow forms no base-flow coupling
-  (`_base.has_base_profile`) but keeps its frame term.
+  frame term (`_base.frame_term`) a line of its own, never folded into
+  the profile or the advective coefficient: a total-field flow forms no
+  base-flow coupling (`_base.has_base_profile`) but keeps its frame
+  term.
 - Every geometry writes the base-flow coupling twice: whole in `_l_bf`
   (`_base.convective_base_coupling`; the pipe and the annulus on the
   solver basis, `_base.convective_base_coupling_pm`), and in two parts

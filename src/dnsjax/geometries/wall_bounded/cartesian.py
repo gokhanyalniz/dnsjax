@@ -151,6 +151,7 @@ from ._base import (
     convective_base_coupling,
     extract_mean_mode,
     extract_mean_modes,
+    frame_term,
     frozen_profile_flow,  # noqa: F401 — re-exported
     get_inprod,  # noqa: F401 — re-exported
     get_norm,  # noqa: F401 — re-exported
@@ -1096,41 +1097,6 @@ def _curl_fn(
     return jnp.array([omega_x, omega_y, omega_z])
 
 
-def _linear_coupling(
-    state: Array,
-    fourier_: Fourier,
-    base_flow: Array | None = None,
-    curl_base_flow: Array | None = None,
-) -> Array | None:
-    r"""The base-flow coupling and the moving-frame term, spectral.
-
-    `$L(\mathbf{U}; \mathbf{u}') = -\mathrm{i}(k_x U_x + k_z U_z)
-    \mathbf{u}' + v'\,(c_z, 0, -c_x)$`
-    (:func:`._base.convective_base_coupling`) about the profile pair
-    *base_flow*, *curl_base_flow*, plus the frame term
-    `$+ i k_x U_{grid} \mathbf{u}'$` in a moving frame
-    (``derived_params.u_grid``): mode-diagonal, FFT-free and free of
-    wall-normal derivatives.  The two terms :func:`_get_rhs_core` and
-    :func:`_l_bf` share (the former takes the frame term alone, and
-    forms the coupling through :func:`._base.base_shear` and
-    :func:`._base.add_base_advection`), the frame term on a line of its
-    own so that it survives for a flow without a profile, which passes
-    no pair.  ``None`` when neither applies.  :func:`_l_bf` passes the
-    pair an optimization barrier returned
-    (:func:`._base.l_bf_operands`).
-    """
-    out = None
-    if base_flow is not None:
-        out = convective_base_coupling(
-            state, base_flow, curl_base_flow, fourier_.kx, fourier_.kz
-        )
-    u_grid = derived_params.u_grid
-    if u_grid != 0:
-        frame = (1j * u_grid) * fourier_.kx * state
-        out = frame if out is None else out + frame
-    return out
-
-
 def _l_bf(
     state: Array,
     fourier_: Fourier,
@@ -1138,9 +1104,10 @@ def _l_bf(
 ) -> Array:
     r"""The linear coupling, FFT-free.
 
-    The base-flow coupling and the moving-frame term
-    (:func:`_linear_coupling`), the same expressions :func:`_get_rhs_core`
-    adds, and with ``params.step.implicit_mean_coupling`` (default on) the
+    The base-flow coupling (:func:`._base.convective_base_coupling`) and
+    the moving-frame term (:func:`._base.frame_term`), the same
+    expressions :func:`_get_rhs_core` adds, and with
+    ``params.step.implicit_mean_coupling`` (default on) the
     *instantaneous mean-flow* coupling `$L_{mf} = \mathbf{u}' \times
     \nabla\times\bar{\mathbf{u}}' + \bar{\mathbf{u}}' \times
     \boldsymbol{\omega}'$` (:func:`._base.base_flow_coupling`), the mean
@@ -1162,11 +1129,17 @@ def _l_bf(
     for the split-consistency argument.  A flow with nothing to form
     (no profile, mean coupling off, laboratory frame) gets zeros.
     """
+    out, operand = None, state
     if has_base_profile():
         operand, base_flow, curl_base_flow = l_bf_operands(state, flow_)
-        out = _linear_coupling(operand, fourier_, base_flow, curl_base_flow)
-    else:
-        out = _linear_coupling(state, fourier_)
+        out = convective_base_coupling(
+            operand, base_flow, curl_base_flow, fourier_.kx, fourier_.kz
+        )
+    # Moving frame: the convective frame term, on a line of its own, on
+    # the operand the coupling reads.
+    frame = frame_term(operand, fourier_.kx)
+    if frame is not None:
+        out = frame if out is None else out + frame
     if params.step.implicit_mean_coupling:
         # One collective for the pair: this runs once per corrector
         # iteration under cnab2 / the split corrector, and the psum is
@@ -1206,7 +1179,7 @@ def _get_rhs_core(
     untouched (see
     :func:`~dnsjax.geometries.wall_bounded._base.pad_base_flow`).
     :func:`_l_bf` forms the same coupling whole, spectrally
-    (:func:`_linear_coupling`).
+    (:func:`._base.convective_base_coupling`).
     """
     profile = has_base_profile()
     rhs = get_nonlin(
@@ -1224,8 +1197,8 @@ def _get_rhs_core(
         ),
     )
     nonlin, measurements = (rhs, None) if measure_fn is None else rhs
-    # The frame term alone: ``None`` in the laboratory frame.
-    frame = _linear_coupling(state, fourier_)
+    # Moving frame: the convective frame term, a line of its own.
+    frame = frame_term(state, fourier_.kx)
     if profile:
         nonlin = add_base_advection(
             nonlin, state, flow_.base_flow, fourier_.kx, fourier_.kz, frame
