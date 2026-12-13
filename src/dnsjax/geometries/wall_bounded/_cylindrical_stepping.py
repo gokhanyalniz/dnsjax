@@ -174,6 +174,7 @@ from ._base import (
     base_flow_coupling,
     build_wall_bounded_stepper,
     convective_base_coupling,
+    convective_base_coupling_pm,
     extract_mean_mode,
     extract_mean_modes,
     from_pm_basis,
@@ -323,28 +324,18 @@ def _curl_fn(
     return jnp.array([omega_z, omega_r, omega_theta])
 
 
-def _base_coupling(
-    physical: Array,
-    fourier_: Fourier,
-    flow_: CylindricalFlow,
-    base_flow: Array | None = None,
-    curl_base_flow: Array | None = None,
-) -> Array | None:
-    r"""The convective base-flow coupling on the physical triad.
+def _coupling_wavenumbers(
+    fourier_: Fourier, flow_: CylindricalFlow
+) -> tuple[Array, Array, Array]:
+    r"""`$k_z$`, `$m/r$` and `$1/r$` of the base-flow coupling.
 
-    `$L(\mathbf{U}; \mathbf{u}')$` of :func:`._base.convective_base_coupling`
-    on `$(u_z, u_r, u_\theta)$`, with the axial `$k_z$` and `$m/r$` as the
-    wavenumbers and the metric term `$2(U_\theta/r)u_\theta$` on the
-    radial component; ``None`` for a total-field flow, which has no
-    profile.  It is the straight geometry's coupling, so a flow with a
-    metric (``to_physical`` or ``metric_rhs`` set) must be total-field:
-    refused at trace time otherwise.  *base_flow* and *curl_base_flow*
-    default to the flow's own; the callers pass the ones an optimization
-    barrier returned (:func:`._base.add_base_coupling`,
-    :func:`._base.l_bf_operands`).
+    The trailing arguments of :func:`._base.convective_base_coupling`
+    (the right-hand side, on the physical triad) and of
+    :func:`._base.convective_base_coupling_pm` (:func:`_l_bf`, on the
+    solver basis).  The coupling is the straight geometry's, so a flow
+    with a metric (``to_physical`` or ``metric_rhs`` set) must be
+    total-field: one with a profile is refused here, at trace time.
     """
-    if not has_base_profile():
-        return None
     if flow_.to_physical is not None or flow_.metric_rhs is not None:
         raise ValueError(
             "the base-flow coupling is the straight cylindrical "
@@ -352,14 +343,7 @@ def _base_coupling(
             "(FlowSpec.total_field)."
         )
     inv_r = flow_.inv_r[:, None, None]
-    return convective_base_coupling(
-        physical,
-        flow_.base_flow if base_flow is None else base_flow,
-        flow_.curl_base_flow if curl_base_flow is None else curl_base_flow,
-        fourier_.kz,
-        fourier_.m * inv_r,
-        inv_r,
-    )
+    return fourier_.kz, fourier_.m * inv_r, inv_r
 
 
 def _l_bf(
@@ -369,15 +353,16 @@ def _l_bf(
 ) -> Array:
     r"""Linear coupling (FFT-free), in `$(u_z, u_+, u_-)$`.
 
-    The Cartesian :func:`~.cartesian._l_bf` on the physical
-    `$(u_z, u_r, u_\theta)$` triad: the state is converted as
-    :func:`_get_rhs_core` converts it, and the base-flow coupling
-    (:func:`_base_coupling`, the expression :func:`_get_rhs_core` adds),
-    the moving-frame term and, with ``params.step.implicit_mean_coupling``
+    The Cartesian :func:`~.cartesian._l_bf` in this basis: the
+    base-flow coupling (:func:`._base.convective_base_coupling_pm`, the
+    solver-basis form of the expression :func:`_get_rhs_core` adds), the
+    moving-frame term and, with ``params.step.implicit_mean_coupling``
     (default on), the *instantaneous mean-flow* coupling
     (:func:`base_flow_coupling` of the `$m = k_z = 0$` mean profiles of the
     state and of the spectral :func:`_curl_fn`, the mean part of the
-    rotational self-advection) are evaluated -- no Fourier transform.
+    rotational self-advection, on the physical `$(u_z, u_r, u_\theta)$`
+    triad, the state converted as :func:`_get_rhs_core` converts it) are
+    evaluated -- no Fourier transform.
     That curl is the same subexpression ``get_rhs`` builds, so
     evaluating both at one state costs one curl (XLA CSE, see
     ``_cnab2_lbf_core``); with the mean coupling off there is no curl.
@@ -387,25 +372,29 @@ def _l_bf(
     pass's trailing slots is read for its velocity only, and a flow with
     nothing to form gets zeros.
     """
-    state_rthz = from_pm_basis(state)
-    linear = None
+    out = None
     if has_base_profile():
         operand, base_flow, curl_base_flow = l_bf_operands(state, flow_)
-        linear = _base_coupling(
-            from_pm_basis(operand), fourier_, flow_, base_flow, curl_base_flow
+        out = convective_base_coupling_pm(
+            operand,
+            base_flow,
+            curl_base_flow,
+            *_coupling_wavenumbers(fourier_, flow_),
         )
     if params.step.implicit_mean_coupling:
         # One collective for the pair, as in ``cartesian._l_bf``.
+        state_rthz = from_pm_basis(state)
         omega = _curl_fn(state_rthz, fourier_, flow_)
         mean_u, mean_om = extract_mean_modes(state_rthz, omega)
-        l_mf = base_flow_coupling(
-            state_rthz,
-            omega,
-            mean_u[:, :, None, None],
-            mean_om[:, :, None, None],
+        l_mf = to_pm_basis(
+            base_flow_coupling(
+                state_rthz,
+                omega,
+                mean_u[:, :, None, None],
+                mean_om[:, :, None, None],
+            )
         )
-        linear = l_mf if linear is None else linear + l_mf
-    out = None if linear is None else to_pm_basis(linear)
+        out = l_mf if out is None else out + l_mf
     # Moving frame: the convective frame term (the same expression
     # ``_get_rhs_core`` adds, diagonal in the solver basis), on a line
     # of its own.  Velocity only: the carried slots have no RHS.
@@ -437,8 +426,9 @@ def _get_rhs_core(
     2. Compute the rotational self-advection via
        :func:`~dnsjax.rhs.get_nonlin` with the cylindrical
        curl (and the optional physical-space *measure_fn*), and add the
-       convective base-flow coupling spectrally (:func:`_base_coupling`,
-       through :func:`._base.add_base_coupling`).
+       convective base-flow coupling spectrally
+       (:func:`._base.convective_base_coupling` through
+       :func:`._base.add_base_coupling`).
     3. Convert `$(NL_z, NL_r, NL_\theta)
        \to (NL_z, NL_+, NL_-)$`.
     """
@@ -463,11 +453,12 @@ def _get_rhs_core(
         # predicted state, with its two carried slots, one array held
         # across the transforms (the ``_base`` Design notes, "The
         # base-flow coupling's memory").
+        wavenumbers = _coupling_wavenumbers(fourier_, flow_)
         nonlin_rthz = add_base_coupling(
             nonlin_rthz,
             state[:3],
-            lambda s, U, c: _base_coupling(
-                from_pm_basis(s), fourier_, flow_, U, c
+            lambda s, U, c: convective_base_coupling(
+                from_pm_basis(s), U, c, *wavenumbers
             ),
             flow_,
         )

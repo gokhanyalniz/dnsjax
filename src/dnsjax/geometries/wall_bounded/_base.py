@@ -69,13 +69,15 @@ of it, which is wall-stiff and unstable.
 
 **The base-flow coupling's form.**  Each geometry adds the linear
 coupling to the base profile spectrally, in the convective form of
-:func:`convective_base_coupling`, beside the rotational self-advection
+:func:`convective_base_coupling` (the pipe's and the annulus's ``_l_bf``
+on the solver basis, :func:`convective_base_coupling_pm`), beside the
+rotational self-advection
 `$\mathbf{u}'\times\boldsymbol{\omega}'$` of :func:`dnsjax.rhs.get_nonlin`;
 the mean-flow part of ``_l_bf`` (``step.implicit_mean_coupling``) stays
 rotational (:func:`base_flow_coupling`), the mean part of that
-self-advection.  A trajectory stored before 2026-11-22, or a digit
-quoted from one, carries the rotational coupling below and differs
-from the convective one's at truncation level.
+self-advection.  Releases up to 0.1.0.1 form the coupling rotationally,
+inside the physical product: a trajectory stored by one, or a digit
+quoted from one, differs from the convective one's at truncation level.
 
 In the continuum the rotational coupling is the convective one plus a
 gradient the pressure absorbs,
@@ -112,44 +114,15 @@ streamwise-independent mode the continuum operator is block-triangular,
 the profile entering only through lift-up, `$-v' U'$`, so its spectrum
 does not depend on `$\mathbf{U}$`: in a plane channel, the Squire modes
 `$-(k^2 + (n\pi/2)^2)/Re$` and the Stokes rolls.  The convective
-coupling keeps that structure discretely.  An azimuthal profile has no
-such mode: at `$m = 0$` the metric term `$2(U_\theta/r)\,u_\theta$`
-feeds `$u_r$` back from the `$u_\theta$` that lift-up forms, the loop of
-the centrifugal instability, so the annulus has no profile-independence
-criterion.  Its measure is an independent eigenvalue solve instead
-(``tests/_transient_growth.ccf_spectrum``, converged): the leading three
-eigenvalues' largest relative departure from it, through the same
-diagnostic (Taylor-Couette with the outer cylinder at rest, and the
-counter-rotating case of Maretzke et al. 2014, table 3, row 1; the
-default scheme, ``tg.dt = 0.01``):
-
-=======================  ===========  ======  ==========  ==========
-`$Re_1, Re_2, \eta$`     `$(m, k)$`   nr / p  rotational  convective
-=======================  ===========  ======  ==========  ==========
-100, 0, 0.5              (0, 2)       24 / 6  7.4e-5      8.9e-6
-100, 0, 0.5              (0, 2)       48 / 6  1.1e-6      1.4e-7
-591, -2588, 0.881        (10, 1.997)  32 / 8  4.2e-3      6.2e-4
-591, -2588, 0.881        (10, 1.997)  64 / 8  1.6e-5      3.0e-6
-=======================  ===========  ======  ==========  ==========
-
-The exact-gradient form below matches the convective column to
-`$10^{-11}$`.  The rotational column is the diagnostic's rebuilt
-coupling; the transient-growth driver of a tree whose solver carried the
-rotational coupling gives the same eigenvalues to `$1.4\times10^{-8}$`
-on the first row and `$5\times10^{-11}$` on the others.  The driver
-forms the profile's curl from its profile file where the diagnostic
-takes the flow's closed form, and the current driver differs from the
-convective column by the same order, `$4.2\times10^{-8}$` on the
-first row.
-The rotational one's `$\delta$` closes the loop from `$u'$` back to
-`$v'$`, and with an `$O(1)$` lift-up across an `$O(1/Re)$` streak-roll
-eigenvalue gap, the eigenvalues move by about `$Re$` times the defect.
-Measured through the transient-growth driver, which extracts the
-solver's own linear step (a zero profile file against the laminar one;
-``lab/scripts/diagnostics/base_coupling_spectrum.py``, which builds the
-rotational coupling beside the solver's): the leading six eigenvalues'
-relative departure from the same step's at `$\mathbf{U} = 0$` (on the
-first row those match the closed forms to `$1.3\times10^{-7}$`):
+coupling keeps that structure discretely.  The rotational one's
+`$\delta$` closes the loop from `$u'$` back to `$v'$`, and with an
+`$O(1)$` lift-up across an `$O(1/Re)$` streak-roll eigenvalue gap, the
+eigenvalues move by about `$Re$` times the defect.  The leading six
+eigenvalues' relative departure from the same linear step's at
+`$\mathbf{U} = 0$`
+(``lab/scripts/diagnostics/base_coupling_spectrum.py``, which runs the
+transient-growth driver's pipeline on the solver's coupling and on the
+rotational one built beside it; the default scheme, ``tg.dt = 0.01``):
 
 ================  =========  =======  ==================  ==================
 flow, `$Re$`      mode       ny / p   rotational          convective
@@ -161,29 +134,33 @@ pipe, 3000        (0, 1)     72 / 6   8.6e-7 to 1.2e-4    1.1e-10 to 4.8e-10
 ================  =========  =======  ==================  ==================
 
 (``ny / p``: ``res.ny`` or ``res.nr``, and ``res.fd_order``; the mode
-is `$(k_x, k_z)$`, or the pipe's `$(\alpha, m)$`; the default scheme,
-at ``tg.dt = 0.01``).  The convective column is the eigensolver's
-floor, which the rotational coupling reaches only at the second row's
-resolution.  The first row's rotational departure is the same at
-``tg.dt`` 0.001 and 0.1, where the convective floor moves to
-`$1.0\times10^{-9}$` and `$2.2\times10^{-11}$`.  Under the legacy
-``res.consistent_imm = False`` scheme the first, third and fourth rows
-reach the same rotational maxima and sit at the floor convectively
-(`$9.0\times10^{-13}$` to `$1.7\times10^{-9}$` over the three); at the
-second row's resolution its driver finds no clean rank gap, with either
-coupling.  The convective coupling also brings the two schemes'
-`$G_{\max}$` together: `$1.7\times10^{-8}$`, `$3.4\times10^{-9}$` and
-`$6.5\times10^{-6}$` apart on the first, third and fourth rows, against
-`$2.8\times10^{-7}$`, `$4.5\times10^{-8}$` and `$2.5\times10^{-4}$`
-rotationally.  Against the convective coupling the rotational one moves
-`$G_{\max}$` by `$1.05\times10^{-4}$` on the first row, by
-`$1.1\times10^{-9}$` on the second, and by `$1.2\times10^{-4}$` at the
-Butler-Farrell plane-Couette mode `$(k_x, k_z) = (0.035, 1.6)$`, whose
-leading six it moves by up to `$1.0\times10^{-2}$` (both under either
-scheme); at Orszag's plane-Poiseuille mode (`$Re = 10^4$`,
-`$k_x = 1$`, ``ny = 160``, ``fd_order = 8``) the leading eigenvalues
-agree to `$1.5\times10^{-7}$` (`$1.9\times10^{-7}$` on the legacy
-scheme).
+is `$(k_x, k_z)$`, or the pipe's `$(\alpha, m)$`.)  The convective
+column is the eigensolver's floor, which the rotational coupling
+reaches only at the second row's resolution.  Neither ``tg.dt`` (0.001
+to 0.1 on the first row) nor the legacy ``res.consistent_imm = False``
+scheme (first, third and fourth rows) moves the rotational maxima.
+Against the convective coupling the rotational one moves `$G_{\max}$`
+by `$1.05\times10^{-4}$` on the first row and by `$1.2\times10^{-4}$`
+at the Butler-Farrell plane-Couette mode `$(k_x, k_z) = (0.035, 1.6)$`.
+
+An azimuthal profile has no such mode: at `$m = 0$` the metric term
+`$2(U_\theta/r)\,u_\theta$` feeds `$u_r$` back from the `$u_\theta$`
+that lift-up forms, the loop of the centrifugal instability, so the
+annulus has no profile-independence criterion.  Its measure is an
+independent eigenvalue solve instead
+(``tests/_transient_growth.ccf_spectrum``, converged): the leading three
+eigenvalues' largest relative departure from it, through the same
+diagnostic (Taylor-Couette with the outer cylinder at rest, and the
+counter-rotating case of Maretzke et al. 2014, table 3, row 1):
+
+=======================  ===========  ======  ==========  ==========
+`$Re_1, Re_2, \eta$`     `$(m, k)$`   nr / p  rotational  convective
+=======================  ===========  ======  ==========  ==========
+100, 0, 0.5              (0, 2)       24 / 6  7.4e-5      8.9e-6
+100, 0, 0.5              (0, 2)       48 / 6  1.1e-6      1.4e-7
+591, -2588, 0.881        (10, 1.997)  32 / 8  4.2e-3      6.2e-4
+591, -2588, 0.881        (10, 1.997)  64 / 8  1.6e-5      3.0e-6
+=======================  ===========  ======  ==========  ==========
 
 *Energy.*  Per mode, with `$\langle f, g\rangle = \sum_j W_j\,
 \mathrm{Re}(f_j^* g_j)$`, the rotational coupling's work on
@@ -196,116 +173,70 @@ flow it sums to zero, the rotational form's pointwise
 coupling's advective part is exactly skew, so its work is `$P_{RO}$`
 exactly.  With `$G q$` removed, the advective terms' total-energy defect
 is `$-D_q$` rotationally and `$-(D_q + D_\delta)$` convectively: the same
-order.  Medians over 12 seeds at ``ny = 65``, relative to `$|P_{RO}|$`,
-on random solenoidal fields of Chebyshev degree ``coef + 3``
-(``lab/scripts/diagnostics/base_coupling_energy.py``; the three
-identities hold to `$1.1\times10^{-13}$` of `$|P_{RO}|$` or better):
-
-==========  ===  =====  ===========  ======================
-flow        p    coef   `$|D_q|$`    `$|D_q + D_\delta|$`
-==========  ===  =====  ===========  ======================
-Poiseuille  6    6      5.6e-5       5.9e-5
-Poiseuille  6    10     8.7e-4       1.1e-3
-Poiseuille  8    6      1.9e-6       2.1e-7
-Poiseuille  8    10     6.9e-5       6.1e-5
-Couette     6    6      1.5e-5       9.8e-6
-Couette     6    10     1.9e-4       1.3e-4
-Couette     8    6      4.7e-7       2.5e-8
-Couette     8    10     2.1e-5       8.5e-6
-==========  ===  =====  ===========  ======================
-
-The ratio of the two medians runs from 0.79 to 18.6.  So on resolved
-fields the convective coupling keeps total-energy conservation at the
-order it had and makes the Reynolds-Orr balance exact.
+order.  On random solenoidal fields at ``ny = 65`` (plane Poiseuille
+and plane Couette, ``fd_order`` 6 and 8, Chebyshev degrees 9 and 13,
+medians over 12 seeds;
+``lab/scripts/diagnostics/base_coupling_energy.py``) both defects lie
+between `$2.5\times10^{-8}$` and `$1.1\times10^{-3}$` of `$|P_{RO}|$`,
+the rotational one 0.79 to 18.6 times the convective.  So on resolved
+fields the convective coupling conserves total energy to the order the
+rotational one does, and makes the Reynolds-Orr balance exact.
 
 *Stiffness.*  The rotational coupling's `$\mathbf{U}\times
 \boldsymbol{\omega}'$` carries `$U D_1\mathbf{u}'$`, whose `$W$`-weighted
-norm grows as `$N^2$` where the wall moves: plane Couette,
-``fd_order = 8``, 1187, 4847 and 19490 at ``ny`` 65, 129 and 257, on
-the interior rows and columns
-(``lab/scripts/diagnostics/base_coupling_energy.py``), against 38,
-69 and 140 for plane Poiseuille.  The defect operator is bounded,
-`$\|\delta\| \approx 16\max|U'|$` at ``fd_order = 8`` and
-`$8\max|U'|$` at 6, at every ``ny`` and for both profiles.  The
-convective coupling takes no wall-normal derivative of `$\mathbf{u}'$`
-at all.  What bounds the implicit coupling's corrector is the
-advection both forms share once the pressure elimination has removed
-the gradient: the two need the same iterations at every ``dt`` of the
-:mod:`dnsjax.timestep` Design notes' measurement ("The cnab2
-fallback"), the limit included.
+norm grows as `$N^2$` where the wall moves (plane Couette,
+``fd_order = 8``: 1187, 4847 and 19490 at ``ny`` 65, 129 and 257; the
+same script), while the defect operator is bounded, about
+`$16\max|U'|$` at ``fd_order = 8``.  The convective coupling takes no
+wall-normal derivative of `$\mathbf{u}'$` at all.  Neither bounds the
+implicit coupling's corrector, which iterates the advection both forms
+share once the pressure elimination has removed the gradient: the two
+need the same iterations at every ``dt`` of the :mod:`dnsjax.timestep`
+Design notes' measurement ("The cnab2 fallback"), the limit included.
 
 *Under-resolution.*  On a wall-normal grid too coarse for the flow the
-two forms part ways.  Plane Poiseuille at `$Re = 3000$` in the minimal
-channel of ``tests/test_energy_budget.py`` (`$L_x = 2$`,
-`$L_z = 0.8$`, ``nx = nz = 16``, ``fd_order = 8``, constant bulk
-velocity, a random IC of amplitude 0.2, ``dt = 0.01``), run to
-`$t = 60$` under the default scheme: at ``ny = 33`` the convective
-coupling blows up in each of seeds 1 to 6, between `$t = 13.7$` and
-`$31.8$`, where the rotational one reaches `$t = 60$` in all six with
-the dissipation at most 17 times the laminar one; at ``ny = 49`` the
-convective coupling reaches it in all six, at most 10.5 times.  The
-cause is spatial: on seed 1 the cnab2 scheme fails the same way (at
-`$t = 31.8$`), and halving ``dt`` moves the failure only to
-`$t = 34.8$`.  The force that holds the bulk drifts to the wrong sign
-first, and its gap to the wall-shear estimate of
-:mod:`dnsjax.flows.wall_bounded.plane_poiseuille` is the bulk of the
-self-advection's mean-mode streamwise term, which under the solver's
-exact discrete continuity is
-
-.. math::
-    b = -\frac{1}{\sum_j W_j}\,\mathrm{Re}\sum_{\mathbf{k} \neq 0}
-    v_{\mathbf{k}}^{H} \left(W D_1 + D_1^{T} W\right) u_{\mathbf{k}}
-    \qquad (W = \mathrm{diag}\,W_j) ,
-
-zero for a summation-by-parts pair, which `$D_1$` and the
-Clenshaw-Curtis weights are not.  On seed 1, every 2.5 time units,
-`$b$` matches the gap to within 2 % convectively and to `$4\times
-10^{-5}$` rotationally; rotationally it changes sign and stays within
-`$1.5\times10^{-3}$`, convectively it keeps its sign and grows from
-`$1.4\times10^{-3}$` at `$t = 5$` to `$4.0\times10^{-2}$` at
-`$t = 30$` (``lab/scripts/diagnostics/mean_mode_residual.py``).
-Under the default scheme the pressure elimination removes the gradient
-part exactly (above), so `$\delta$` is the only dynamical difference
-between the two forms there: the rotational coupling's survival on
-that grid rests on its defect.  The residual `$b$` is the
-self-advection's, under either coupling.
-
-Taylor-Couette parts the same way.  At `$Re_i = 3000$`,
-`$\eta = 0.714$`, the outer cylinder at rest, a wedge of
+convective coupling fails where the rotational one survives.  Plane
+Poiseuille at `$Re = 3000$` in the minimal channel of
+``tests/test_energy_budget.py`` (``nx = nz = 16``, ``fd_order = 8``,
+constant bulk velocity, a random IC of amplitude 0.2, ``dt = 0.01``, to
+`$t = 60$`, six seeds): at ``ny = 33`` the convective coupling blows up
+in every seed and the rotational one in none; at ``ny = 49`` the
+convective one completes all six.  Taylor-Couette at `$Re_i = 3000$`,
+`$\eta = 0.714$`, the outer cylinder at rest (a wedge of
 ``geo.m0 = 10``, `$L_z = 2.0944$`, ``nz = ntheta = 32``,
-``fd_order = 8`` on the CGL grid, a random IC of amplitude 0.1 and
-``dt = 0.005``, run to `$t = 100$` under the default scheme with seeds
-1 to 4: at ``nr = 33`` both couplings reach `$t = 100$` in every seed,
-the dissipation averaged over `$t \ge 20$` being 6.9 to 7.2 times the
-laminar one convectively and 6.8 to 7.0 rotationally; at ``nr = 25``
-the convective coupling's corrector stops converging in every seed,
-between `$t = 20.7$` and `$23.2$`, with the dissipation at 1000 to
-4700 times laminar, where the rotational one reaches `$t = 100$` in
-one seed and fails between `$t = 88.9$` and `$96.2$` in three; at
-``nr = 17`` both fail in every seed by `$t = 10.4$`, inside the
-initial transient.  Halving ``dt`` moves the convective failures at
-``nr = 25`` only to `$t = 23.7$` to `$25.3$`, so the time step does
-not cause them; the rotational coupling then reaches `$t = 100$` in
-all four seeds, its mean dissipation 15.3 to 18.1 times laminar, more
-than twice its value at ``nr = 33``.  The two couplings start from one
-state, and their dissipations differ by 1 % from `$t \approx 5$` and
-by 10 % from `$t \approx 10$`, the transient's peak.  Whether the
-self-advection's mean-mode residual drives the annular failure, as
-`$b$` does in the channel, is not measured.
+``fd_order = 8``, amplitude 0.1, ``dt = 0.005``, to `$t = 100$`, four
+seeds): at ``nr = 25`` the convective coupling's corrector stops
+converging in every seed, where the rotational one completes one and
+fails after `$t = 88$` in three; at ``nr = 33`` both complete every
+seed, their mean dissipations within 3 %; at ``nr = 17`` both fail.
+The cause is spatial in both flows: halving ``dt`` delays the
+convective failures by two to three time units, and in the channel
+``cnab2`` fails as ``iterative-cn`` does.  There the force that holds
+the bulk drifts to the wrong sign first, and its gap to the wall-shear
+estimate of :mod:`dnsjax.flows.wall_bounded.plane_poiseuille` is the
+bulk residual `$b$` of the self-advection's mean-mode streamwise term
+(``lab/scripts/diagnostics/mean_mode_residual.py``, which states and
+measures it), zero for a summation-by-parts pair, which `$D_1$` and the
+Clenshaw-Curtis weights are not: rotationally `$b$` changes sign and
+stays within `$1.5\times10^{-3}$`, convectively it keeps its sign and
+grows from `$1.4\times10^{-3}$` at `$t = 5$` to `$4.0\times10^{-2}$` at
+`$t = 30$`.  The residual is the self-advection's under either
+coupling, and under the default scheme `$\delta$` is the only dynamical
+difference between the two forms, so the rotational coupling's survival
+on that grid rests on its defect.  Whether the same residual drives the
+annular failure is not measured.
 
 Rejected:
 
 - the rotational coupling (above);
 - the exact-gradient rotational form, the rotational coupling with its
-  wall-normal gradient part formed as `$D_1 q$`, which removes the
-  departure as well (`$6.6\times10^{-11}$` to `$2.6\times10^{-10}$` on
-  the first row): under the default scheme it is the same propagator as
-  the convective coupling (to `$4.1\times10^{-18}$` there), at the cost
-  of a `$D_1$`, and the legacy Poisson solve does not cancel its head
-  `$\mathbf{U}\cdot\mathbf{u}'$` exactly -- the right-hand side
-  `$(D_1 D_1 - k^2) q$` against the operator `$D_2 - k^2$` -- which
-  leaves `$4.9\times10^{-9}$` to `$2.4\times10^{-7}$` on the first
-  row;
+  wall-normal gradient part formed as `$D_1 q$`: under the default
+  scheme it is the same propagator as the convective coupling (to
+  `$4.1\times10^{-18}$` on the first row above) at the cost of a
+  `$D_1$`, and the legacy Poisson solve does not cancel its
+  `$\mathbf{U}\cdot\mathbf{u}'$` exactly (`$(D_1 D_1 - k^2) q$` against
+  the operator `$D_2 - k^2$`), which leaves up to `$2.4\times10^{-7}$`
+  in the spectrum there;
 - a convective mean part of ``_l_bf``: it would free ``_l_bf`` of its
   curl but put `$\delta(\bar{\mathbf{u}}'; \cdot)$`, of norm about
   `$16\max|\partial_y\bar{\mathbf{u}}'|$` at ``fd_order = 8``, into
@@ -327,11 +258,12 @@ transforms of the self-advection.  Left to itself, XLA forms the
 coupling as soon as its operands exist, before those transforms, and
 holds it across their peak, and it computes the advective coefficient
 `$-\mathrm{i}(k_0 U_0 + k_2 U_2)$` once and keeps it as a full field
-for the whole step.  :func:`add_base_coupling` in ``_get_rhs_core`` and
-:func:`l_bf_operands` / :func:`l_bf_output` in ``_l_bf`` order the
-program with optimization barriers instead.  No value changes: twenty
-steps from one random state are bit-identical with and without them,
-under both schemes, for plane Couette, plane Poiseuille,
+for the whole step.  The optimization barriers of
+:func:`add_base_coupling` (``_get_rhs_core``) and of
+:func:`l_bf_operands` / :func:`l_bf_output` (``_l_bf``) order the
+program instead; their docstrings say what each orders.  No value
+changes: twenty steps from one random state are bit-identical with and
+without them, under both schemes, for plane Couette, plane Poiseuille,
 Taylor-Couette and the pipe at ``16x33x16``.
 
 Allocated temporaries per device at production size
@@ -339,85 +271,89 @@ Allocated temporaries per device at production size
 ``--measured`` for the measured step), in fields `$F$` (one component
 of the state, ``8 nx ny (nz - 1)`` bytes), over the rotational coupling
 formed in the physical product (rejected in "The base-flow coupling's
-form"); plain / measured step, without and with the barriers:
+form"); plain / measured step:
 
 ================  ===========  ===========  ===========  ===========
-iterative-cn      none, 1x1    with, 1x1    none, 2x2    with, 2x2
+scheme            iterative-cn              cnab2
+----------------  ------------------------  ------------------------
+layout            1x1          2x2          1x1          2x2
 ================  ===========  ===========  ===========  ===========
-plane Poiseuille  +7.9 / +7.9  -3.0 / -0.1  +8.0 / +7.9  -3.0 / -0.1
-plane Couette     +5.9 / +5.0   0.0 /  0.0  +4.0 / +4.0  -4.0 / -1.0
-Taylor-Couette    +4.9 / +4.4   0.0 /  0.0  +4.9 / +4.4   0.0 /  0.0
-pipe              +3.1 / +3.0  +0.3 / +1.0  +3.7 / +4.1   0.0 / +2.3
-================  ===========  ===========  ===========  ===========
-
-================  ===========  ===========  ===========  ===========
-cnab2             none, 1x1    with, 1x1    none, 2x2    with, 2x2
-================  ===========  ===========  ===========  ===========
-plane Poiseuille  +1.0 / +1.0   0.0 /  0.0  +1.0 / +4.0  +1.0 / +3.0
-plane Couette     +2.9 / -2.0  -3.0 / -3.0  +2.9 / -0.9  -2.0 /  0.0
-Taylor-Couette    +4.0 / +4.0  -3.0 / -3.0  +4.0 / +4.0  -3.0 / -3.0
-pipe              +0.9 / +3.8  +0.9 / +2.8  +0.9 / +4.1   0.0 /  0.0
+plane Poiseuille  -3.0 / -0.1  -3.0 / -0.1   0.0 /  0.0  +1.0 / +3.0
+plane Couette      0.0 /  0.0  -4.0 / -1.0  -3.0 / -3.0  -2.0 /  0.0
+Taylor-Couette     0.0 /  0.0   0.0 /  0.0  -3.0 / -3.5  -3.0 / -3.0
+pipe              +0.3 / +1.0   0.0 / +2.3  +0.9 /  0.0   0.0 /  0.0
 ================  ===========  ===========  ===========  ===========
 
 The plane flows at ``1280x385x320`` (`$F$` = 1.17 GiB on one device),
 Taylor-Couette at ``eta = 0.5``, ``re1 = 400``, ``re2 = -400`` on the
-same grid, the pipe at ``Re = 2300`` on ``256x48x96`` (`$F$` = 8.7 MiB,
-so its 2x2 figures resolve 0.5 `$F$`).  Where a row stays above zero
-with the barriers, its live temporaries are within 0.3 `$F$` of the
-rotational coupling's (0.9 `$F$` for the pipe's cnab2 step): the rest
-is how XLA packs the step's buffers into one allocation, which moves by
-up to 4 `$F$` between the plain and the measured variant of one
-program.  The one row above its figure without the barriers, plane
-Couette's measured cnab2 step at 2x2, holds 5.9 `$F$` fewer live
-temporaries than without them and 3.0 `$F$` fewer than the rotational
-coupling's.
+same grid, the pipe at ``Re = 2300`` on ``256x48x96`` (`$F$` = 8.9 MiB,
+so its 2x2 figures resolve 0.5 `$F$`).  Without the barriers the rows
+are +3.0 to +8.0 `$F$` under iterative-cn and -2.0 to +4.1 `$F$` under
+cnab2 (one is lower than with them, plane Couette's measured cnab2 step
+at 2x2, by 0.9 `$F$`, while holding 5.9 `$F$` more live temporaries).
+Where a row stays above zero with the barriers, its live temporaries
+are within 0.3 `$F$` of the rotational coupling's (0.9 `$F$` for the
+pipe's cnab2 step): the rest is how XLA packs the step's buffers into
+one allocation, which moves by up to 4 `$F$` between the plain and the
+measured variant of one program.
 ``lab/scripts/performance/memory_peak.py`` reads a ``--dump`` of either
-for the buffers behind a figure.  The guard, on the annulus against a
+for the buffers behind a figure, and its ``--diff`` compares a
+placement with another.  The guard, on the annulus against a
 total-field flow on the same steppers, where a reduced size reproduces
 these figures: ``lab/tests/test_base_coupling_memory.py``.
 
-What each barrier buys, by the placements that lack it (plain
-iterative-cn step at 1x1, `$F$` over the rotational coupling; all
+In passes over a field, against the same rotational coupling (which the
+physical product fused at no pass of its own): per right-hand side an
+iterative-cn step writes 6 `$F$` more on the plane flows (the coupling
+and the sum, each an array behind its barrier), 9 `$F$` more on the
+pipe (those and the copy of its velocity slots) and no more on the
+annulus, and reads up to 14 `$F$` more.  Outside its coupling loop a
+cnab2 step writes 0 `$F$` (Taylor-Couette), 3 `$F$` (plane Couette),
+6 `$F$` (plane Poiseuille) or 14 `$F$` (the pipe: its right-hand side's
+9 `$F$`, and the predicted state and its coupling as arrays) more; an
+iteration of that loop writes the same and reads up to 30 `$F$` less.
+No transform, wall-normal derivative or collective is added.  (Counted
+on the optimized HLO of a ``--dump`` at 1x1: the outputs and operands
+of the instructions that produce half a field or more.)
+
+Each barrier is kept for what a placement without it costs (all
+rejected; `$F$` over the rotational coupling as in the table, the plain
+iterative-cn step at 1x1 unless stated).  With any of
+:func:`add_base_coupling`'s three missing, or with the profile pair
+kept out of the first, a plane flow or Taylor-Couette is 0.9 to
+6.0 `$F$` higher; the one placement lower on some row, without the
+coupling's own barrier, is 1.0 to 3.0 `$F$` lower on the plane flows'
+cnab2 steps at 2x2 and 2 to 4 `$F$` higher on all of their iterative-cn
+rows.  Without :func:`l_bf_operands`'s, every cnab2 row is 1.0 `$F$`
+higher (the pipe's measured step at 1x1 apart, 0.2 `$F$` lower).
+:func:`l_bf_output`'s changes no row and saves a pass: without it each
+coupling iteration of a cnab2 step writes 3 `$F$` more and reads
+12 `$F$` more (plane Couette, Taylor-Couette), 21 (plane Poiseuille) or
+53 (the pipe), every consumer of the coupling fusing its terms where it
+would read one array.
+
+What passes the barriers differs by geometry (the alternatives
 rejected):
 
-- the sum's barrier alone: plane Poiseuille +2.9, Taylor-Couette +1.9;
-- the first barrier alone: plane Poiseuille +3.0, plane Couette +6.0;
-- the first and the sum's, without the coupling's own: plane
-  Poiseuille +0.9, plane Couette +3.9, Taylor-Couette 0.0.  The
-  instruction forming the sum is then the state's last read, so the
-  sum cannot take the donated state's buffer, where the rotational
-  coupling's plane Couette step keeps its right-hand side.  It is 2 to
-  4 `$F$` above the three barriers on every iterative-cn row of the
-  plane flows, and below them only on their cnab2 steps at 2x2, by
-  1.0 `$F$` (plain) and 3.0 `$F$` (measured): no placement measured is
-  lowest on every row;
-- the first and the sum's, the profile pair kept out of the first:
-  plane Poiseuille +1.9, Taylor-Couette +1.0, the advective coefficient
-  held for the whole step;
-- the first and the coupling's, without the sum's: plane Poiseuille
-  +3.0, plane Couette +6.0, the self-advection and the coupling then
-  both live until the sum's last consumer, past the next transforms;
-- in the pipe, the whole solver state through the first barrier,
-  +4.1 / +6.0: the predicted state, its two carried slots included,
-  becomes one array live across the inverse transforms; its three
-  velocity slots as separate operands put cnab2's measured step at
-  +5.7;
-- in ``_l_bf``, Taylor-Couette cnab2 at 1x1 with the right-hand side's
-  first and sum barriers in place: +4.0 with neither of its barriers,
-  +3.0 with the operand barrier alone, -2.0 with the output barrier
-  alone, -3.0 with both.  The operand barrier removes the held
-  coefficient; without the output barrier, ``_l_bf`` at the old state
-  is held across the first transforms of cnab2's step as two 3 `$F$`
-  pieces.  Without both, every cnab2 row is higher: Taylor-Couette by
-  7.0 `$F$` (back to its figures without any barrier), the plane flows
-  by 1.0 `$F$` in both variants and on both layouts, the pipe by
-  1.0 `$F$` at 1x1.  Advecting each component as
-  `$-\mathrm{i}(U_0 (k_0 u) + U_2 (k_2 u))$` instead of through the
-  coefficient does as the operand barrier alone;
-- a barrier around the whole right-hand side in ``timestep.py``
-  (unmeasured): it would reach every flow, total-field and
-  triply-periodic included, and order nothing inside the right-hand
-  side, where the coupling meets the transforms.
+- The pipe passes its three velocity slots through the first, a copy
+  of 3 `$F$`.  The whole state there (+4.1 / +6.0) makes the predicted
+  state, its two carried slots included, one array live across the
+  inverse transforms; the state kept out of it puts 3.0 `$F$` more
+  live temporaries on every row.
+- The annulus maps the sum to the solver basis before the third
+  (*finish* of :func:`add_base_coupling`): one pass over the field
+  where the conversion after the barrier makes two, at equal
+  temporaries on every row.  The pipe's conversion stays a pass of its
+  own: before the barrier it lowers the plain cnab2 rows by 2.0 `$F$`
+  and raises the measured ones by 3.0 `$F$`.
+- ``_l_bf`` of the pipe and the annulus forms the coupling on the
+  solver basis (:func:`convective_base_coupling_pm`).  The triad form
+  there writes 6 `$F$` more per evaluation, a conversion each way, and
+  puts the pipe's measured cnab2 step 2.8 `$F$` higher (under
+  ``solver.wall_normal_matvec = "dense"`` it puts Taylor-Couette's
+  cnab2 step 1.0 `$F$` lower, at equal live temporaries).  In the
+  right-hand side the solver-basis form puts the measured iterative-cn
+  step of both 3.0 `$F$` higher.
 """
 
 import copy
@@ -734,11 +670,59 @@ def convective_base_coupling(
     return jnp.array([adv * u[0] + u[1] * c2, radial, adv * u[2] - u[1] * c0])
 
 
+def convective_base_coupling_pm(
+    state: Array,
+    base_flow: Array,
+    curl_base_flow: Array,
+    k0: Array,
+    k2: Array,
+    inv_r: Array,
+) -> Array:
+    r"""The convective base-flow coupling on the solver basis.
+
+    :func:`convective_base_coupling` of the cylindrical triad, carried
+    to `$(u_z, u_+, u_-)$`, `$u_\pm = u_r \pm \mathrm{i}u_\theta$`
+    (:func:`to_pm_basis`).  With `$u_r = (u_+ + u_-)/2$` and
+    `$u_\theta = -\mathrm{i}(u_+ - u_-)/2$`,
+
+    .. math::
+        L_z = -\mathrm{i}a\,u_z + \tfrac{1}{2}c_2\,(u_+ + u_-), \qquad
+        L_\pm = -\mathrm{i}a\,u_\pm - \mathrm{i}\,(U_2/r)\,(u_+ - u_-)
+                 \mp \tfrac{\mathrm{i}}{2}c_0\,(u_+ + u_-),
+
+    with the same `$a = k_0 U_0 + k_2 U_2$`.  The pipe's and the
+    annulus's ``_l_bf`` form the coupling here, on the state they are
+    handed: the triad form would cost them a basis conversion each way.
+    Their ``_get_rhs_core`` adds the triad form, to a self-advection it
+    holds in that triad.  The two agree to rounding (the split check of
+    ``tests/_cnab2.py``).
+
+    Arguments as :func:`convective_base_coupling`'s, *inv_r* required;
+    *state* is read for its three velocity slots.  Returns
+    `$(L_z, L_+, L_-)$`, ``(3, N, ...)``.
+    """
+    U0, U2 = base_flow[0], base_flow[2]
+    c0, c2 = curl_base_flow[0], curl_base_flow[2]
+    adv = -1j * (k0 * U0 + k2 * U2)
+    u_plus, u_minus = state[1], state[2]
+    both = u_plus + u_minus
+    swirl = (-1j * U2 * inv_r) * (u_plus - u_minus)
+    shear = (0.5j * c0) * both
+    return jnp.array(
+        [
+            adv * state[0] + (0.5 * c2) * both,
+            adv * u_plus + swirl - shear,
+            adv * u_minus + swirl + shear,
+        ]
+    )
+
+
 def add_base_coupling(
     nonlin: Array,
     state: Array,
     coupling: Callable[[Array, Array, Array], Array],
     flow_: object,
+    finish: Callable[[Array], Array] | None = None,
 ) -> Array:
     r"""``nonlin + coupling(state, U, c)``, formed after the transforms.
 
@@ -747,8 +731,11 @@ def add_base_coupling(
     geometry adds it there, the moving-frame term) from a state and the
     profile pair ``U = flow_.base_flow``, ``c = flow_.curl_base_flow``.
     Each geometry's ``_get_rhs_core`` calls it, only for a flow with a
-    profile (:func:`has_base_profile`), so a total-field flow's program
-    is left as it was.
+    profile (:func:`has_base_profile`): a total-field flow's program
+    holds no coupling and no barrier.  *finish*, when given, maps the
+    sum before it is returned (the annulus's body force and basis
+    conversion), so that the map is part of the sum's pass over the
+    field rather than a pass of its own.
 
     Three :func:`jax.lax.optimization_barrier` calls order the step's
     program and change no value (a step is bit-identical without them):
@@ -762,9 +749,9 @@ def add_base_coupling(
     - the coupling passes the second on its own, so the state's last
       read precedes the sum, which can then take the buffer of a
       donated state;
-    - the sum passes the third, so its consumers read the one array;
-      fused into each of them instead, the sum keeps both its operands
-      live until the last.
+    - the sum (*finish* applied) passes the third, so its consumers
+      read the one array; fused into each of them instead, the sum
+      keeps both its operands live until the last.
 
     Measurements, and the placements rejected: the module docstring,
     Design notes, "The base-flow coupling's memory".
@@ -775,7 +762,10 @@ def add_base_coupling(
     linear = lax.optimization_barrier(
         coupling(state, base_flow, curl_base_flow)
     )
-    return lax.optimization_barrier(nonlin + linear)
+    total = nonlin + linear
+    if finish is not None:
+        total = finish(total)
+    return lax.optimization_barrier(total)
 
 
 def l_bf_operands(state: Array, flow_: object) -> tuple[Array, Array, Array]:
@@ -787,8 +777,7 @@ def l_bf_operands(state: Array, flow_: object) -> tuple[Array, Array, Array]:
     the step and every corrector iteration (the same ordering as
     :func:`add_base_coupling`'s first barrier).  Each geometry's
     ``_l_bf`` calls it only for a flow with a profile
-    (:func:`has_base_profile`), so a total-field flow's program is left
-    as it was.  No value changes.
+    (:func:`has_base_profile`).  No value changes.
     """
     return lax.optimization_barrier(
         (state, flow_.base_flow, flow_.curl_base_flow)
@@ -811,7 +800,7 @@ def l_bf_output(out: Array | None) -> Array | None:
 
 
 def zero_coupling() -> Array:
-    """A zero three-component spectral field, as :func:`init_state`'s.
+    """A zero three-component spectral field.
 
     What a geometry's ``_l_bf`` returns when it has no term to form (a
     total-field flow with the mean-flow coupling off, in the laboratory
