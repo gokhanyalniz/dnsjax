@@ -3,22 +3,9 @@
 The repository's second package (the root note's "Core and lab"):
 flows, `dnsjax-twin`, the `[probes]` / `[force]` sections and analyses
 in development, built on the core. The human overview: `README.md` here;
-the lab flows' maths and checks: `docs/`.
-
-## Layout (`src/dnsjax_lab/`)
-
-```
-flows/            SPECS; wall_bounded/: the flow modules and specs/
-geometries/       wall_bounded/: the curved, viscoelastic, forced-annulus
-                  operators and stepping
-parameters.py     FIELDS: the lab flows' fields in the core sections
-extensions/       [probes] and [force]: sections and their streams
-twin/             dnsjax-twin (its own CLAUDE.md)
-analysis/         twin/ (the twin streams' readers, JAX-free),
-                  response/, toroidal.py, streamio.py (the readers'
-                  rate-capped reads)
-harmonics.py      the curved pipe's metric harmonics
-```
+the lab flows' maths and checks: `docs/`. Module paths below start at
+`src/dnsjax_lab/`; what a module holds is the first line of its
+docstring.
 
 ## Meeting the core
 
