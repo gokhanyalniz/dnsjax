@@ -94,6 +94,22 @@ def _physical(state, cylindrical: bool):
     return from_pm_basis(state) if cylindrical else state
 
 
+def with_mean_flow(state, spec, flow_):
+    r"""*state* (physical triad) plus a smooth mean profile pair.
+
+    The random initial condition of a perturbation flow has no mean
+    mode, on which every check of the mean-flow coupling compares zero
+    with zero.  Added are `$0.1\,p$` to component 0 and `$0.1\,y\,p$` to
+    component 2, `$p = (y - y_0)(1 - y/y_1)$` vanishing at the walls:
+    `$1 - y^2$` in the channel and, with `$y_0 = -1$`, in the pipe,
+    where the pair has the parities of `$u_z$` and `$u_\theta$`.
+    """
+    y = flow_.ys if spec.geometry == "cartesian" else flow_.rs
+    y0 = y[0] if spec.geometry == "annular" else -1.0
+    profile = 0.1 * (y - y0) * (1.0 - y / y[-1])
+    return state.at[0, :, 0, 0].add(profile).at[2, :, 0, 0].add(y * profile)
+
+
 def check_coupling_identity(gmod, spec, state, l_bf, fourier_, flow_):
     r"""The convective coupling is the rotational one less its gradient.
 
@@ -302,9 +318,10 @@ def worker(system: str, case: dict) -> None:
     # and the steppers work in the geometry's solver basis (the same
     # single crossing ``__main__`` performs).
     to_solver = getattr(fmod, "to_solver_basis", lambda s: s)
-    state = to_solver(
-        generate_random_state(AMP, SMOOTH, WALL_SMOOTH, WALL_CONF, SEED)
+    random_state = generate_random_state(
+        AMP, SMOOTH, WALL_SMOOTH, WALL_CONF, SEED
     )
+    state = to_solver(random_state)
     fourier_, flow_ = gmod.fourier, fmod.flow
     wall_bounded = system not in periodic_systems
     cartesian = system in cartesian_systems
@@ -315,7 +332,8 @@ def worker(system: str, case: dict) -> None:
     elif wall_bounded:
         from dnsjax.parameters import derived_params, params
 
-        rhs = np.asarray(gmod._get_rhs(state, fourier_, flow_))
+        split_state = to_solver(with_mean_flow(random_state, spec, flow_))
+        rhs = np.asarray(gmod._get_rhs(split_state, fourier_, flow_))
         scale = np.max(np.abs(rhs))
         assert np.isfinite(scale) and scale > 0
 
@@ -323,10 +341,10 @@ def worker(system: str, case: dict) -> None:
         # (the param is read at trace time; _l_bf runs un-jitted here,
         # so flipping it takes effect immediately).
         assert params.step.implicit_mean_coupling
-        l_bf_on = np.asarray(gmod._l_bf(state, fourier_, flow_))
+        l_bf_on = np.asarray(gmod._l_bf(split_state, fourier_, flow_))
         params.step.implicit_mean_coupling = False
         try:
-            l_bf = np.asarray(gmod._l_bf(state, fourier_, flow_))
+            l_bf = np.asarray(gmod._l_bf(split_state, fourier_, flow_))
         finally:
             params.step.implicit_mean_coupling = True
 
@@ -334,7 +352,7 @@ def worker(system: str, case: dict) -> None:
         # (u, v, w) or cylindrical/annular (u_z, u_r, u_theta) -- with
         # the mean profiles read directly off the single device's
         # ``[:, :, 0, 0]`` (mean-mode) entry.
-        basis = _physical(state, not cartesian)
+        basis = _physical(split_state, not cartesian)
         omega = gmod._curl_fn(basis, fourier_, flow_)
         u_np, om_np = np.asarray(basis), np.asarray(omega)
         u_m = u_np[:, :, :1, :1]
@@ -353,6 +371,9 @@ def worker(system: str, case: dict) -> None:
             l_mf = np.stack(
                 [l_mf[0], l_mf[1] + 1j * l_mf[2], l_mf[1] - 1j * l_mf[2]]
             )
+        assert np.max(np.abs(l_mf)) > 1e-3 * scale, (
+            f"{system}: the test state has no mean flow to couple to"
+        )
         diff_mf = np.max(np.abs(l_bf_on - (l_bf + l_mf)))
         assert diff_mf <= SPLIT_RTOL * scale, (
             f"{system}: mean-flow coupling != manual L_mf reference "
@@ -388,12 +409,14 @@ def worker(system: str, case: dict) -> None:
                 frozen_profile_flow,
             )
 
-            check_coupling_identity(gmod, spec, state, l_bf, fourier_, flow_)
+            check_coupling_identity(
+                gmod, spec, split_state, l_bf, fourier_, flow_
+            )
             if spec.geometry != "annular":
                 params.step.implicit_mean_coupling = False
                 try:
                     check_streamwise_independent(
-                        spec, state, gmod._l_bf, fourier_, flow_
+                        spec, split_state, gmod._l_bf, fourier_, flow_
                     )
                 finally:
                     params.step.implicit_mean_coupling = True
@@ -410,7 +433,9 @@ def worker(system: str, case: dict) -> None:
             u_grid = derived_params.u_grid
             derived_params.u_grid = 0
             try:
-                self_adv = np.asarray(gmod._get_rhs(state, fourier_, flow0))
+                self_adv = np.asarray(
+                    gmod._get_rhs(split_state, fourier_, flow0)
+                )
             finally:
                 derived_params.u_grid = u_grid
             diff = np.max(np.abs(rhs - l_bf - self_adv))
