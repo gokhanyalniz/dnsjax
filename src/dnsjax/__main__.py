@@ -1614,9 +1614,9 @@ def _peak_host_kib() -> tuple[int, int, int] | None:
     the file-backed and shared-memory pages resident now
     (``RssFile + RssShmem``: library text such as jaxlib's, and MPI's
     on-node segments), which every process on a node maps but the node
-    holds once.  Falls back to ``getrusage`` (the peak alone: no shared
-    part, and ``-1`` for the resident figure) where ``/proc`` is absent,
-    and to ``None`` where neither exists.
+    holds once.  Falls back to ``getrusage`` (the peak alone, and ``-1``
+    for the two figures it does not give) where ``/proc`` is absent, and
+    to ``None`` where neither exists.
     """
     try:
         with open("/proc/self/status") as fh:
@@ -1636,7 +1636,7 @@ def _peak_host_kib() -> tuple[int, int, int] | None:
     except (ImportError, OSError):
         return None
     # Linux reports KiB, macOS bytes.
-    return (peak // 1024 if sys.platform == "darwin" else peak), 0, -1
+    return (peak // 1024 if sys.platform == "darwin" else peak), -1, -1
 
 
 def _peak_host_memory_line(jax) -> str | None:
@@ -1654,8 +1654,11 @@ def _peak_host_memory_line(jax) -> str | None:
     A second line, ``Resident host memory at the end``, sums what each
     rank still holds (``VmRSS``) the same way, at one moment: what the
     run settles at, where a high-water mark keeps any start-up
-    transient (Design notes: "Peak versus resident host memory").  It
-    is absent where the platform has no ``/proc``.
+    transient (Design notes: "Peak versus resident host memory").
+
+    Where the platform has no ``/proc`` the shared part is unknown: the
+    first line then leaves it out, its node total counts every page a
+    rank maps, and the second line is absent.
 
     Collective on a multi-process run (an all-gather of four ``int32``
     per rank -- three KiB figures and a node key -- so the payload is
@@ -1685,6 +1688,20 @@ def _peak_host_memory_line(jax) -> str | None:
         rows[:, i].astype(np.int64) for i in range(4)
     )
 
+    measured = bool(np.all(shared >= 0))
+    if not measured:
+        shared = np.zeros_like(shared)
+    of_it = (
+        f", {np.max(shared) / 2**20:.2f} GiB of it shared pages"
+        if measured
+        else ""
+    )
+    counted = (
+        "shared pages counted once"
+        if measured
+        else "shared pages counted in every rank"
+    )
+
     def per_node(held: np.ndarray) -> list[int]:
         """Each node's *held* minus shared pages, plus its largest share."""
         return [
@@ -1697,9 +1714,8 @@ def _peak_host_memory_line(jax) -> str | None:
     peaks = per_node(peak)
     lines = [
         f"Peak host memory: {np.max(peak) / gib:.2f} GiB per rank (max of "
-        f"{len(peak)}, {np.max(shared) / gib:.2f} GiB of it shared pages), "
-        f"{max(peaks) / gib:.2f} GiB per node (fullest of "
-        f"{len(peaks)}, shared pages counted once)."
+        f"{len(peak)}{of_it}), {max(peaks) / gib:.2f} GiB per node "
+        f"(fullest of {len(peaks)}, {counted})."
     ]
     if np.all(resident >= 0):
         held = per_node(resident)

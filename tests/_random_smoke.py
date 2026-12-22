@@ -3,9 +3,9 @@ r"""The runner of the random-IC smoke tests, core and lab.
 Each script's table (``tests/test_random_smoke.py``,
 ``lab/tests/test_random_smoke.py``) holds its rows and its account of
 them; :func:`main` runs one.  Per row, beyond :mod:`_smoke`'s criteria:
-the exit code is 0, and on CPU the closing ``Peak host memory`` and
-``Resident host memory`` lines are there and count every rank (their
-all-gather is a collective each rank must reach).
+the exit code is 0, and on CPU the closing ``Peak host memory`` line
+and, where there is a ``/proc``, the ``Resident host memory`` one count
+every rank (their all-gather is a collective each rank must reach).
 
 Row keys this runner reads, beyond ``name`` and ``args``: ``force_np``
 / ``force_np0`` / ``res`` / ``oversubscribe`` / ``max_sim_time`` /
@@ -258,10 +258,11 @@ def run_smoke_test(system: dict, args: argparse.Namespace) -> None:
 
         if args.platform == "cpu":
             n_ranks = system.get("force_np", args.np)
-            for line in (
-                "Peak host memory",
-                "Resident host memory at the end",
-            ):
+            closing = ["Peak host memory"]
+            # Read from /proc, which macOS does not have.
+            if Path("/proc/self/status").exists():
+                closing.append("Resident host memory at the end")
+            for line in closing:
                 mem = re.search(
                     rf"{line}: [\d.]+ GiB per rank \(max of (\d+)[,)]",
                     result.stdout,
