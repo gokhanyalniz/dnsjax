@@ -83,10 +83,10 @@ multi-process runs (a lone process needs none, even across GPUs).
   do not "fix" it), so concurrent suites oversubscribe and abort
   spuriously. A failure that does not reproduce on a clean serial rerun
   was contention: say so rather than re-running silently.
-- A heavy suite can take the machine down. First record in persistent
-  memory what resuming the work needs: goal, changes, what is
-  verified, commands and log paths (logs outside the scratchpad), what
-  is left. Keep it current; delete it when done.
+- Before a heavy suite, record in persistent memory what resuming the
+  work needs: goal, changes, what is verified, commands and log paths
+  (logs outside the scratchpad), what is left. Keep it current; delete
+  it when done.
 - Background a long run with its output captured (`> log 2>&1`), queue
   suites with `&&` inside one background command, and read the verdict
   by grepping the log, never from a `tail` of a run you have not seen
