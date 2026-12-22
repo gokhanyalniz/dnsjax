@@ -1910,7 +1910,7 @@ class Solver(BaseModel):
         description=(
             "Split the batched inverse FFT of the nonlinear term "
             "into k chunks: ~k times smaller transform transient at "
-            "k times the FFT dispatches; results identical."
+            "k times the FFT dispatches; results agree to round-off."
         ),
     )
 

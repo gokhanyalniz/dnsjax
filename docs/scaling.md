@@ -42,8 +42,8 @@ the default backends:
   triply-periodic ones. How much of this coexists is decided by XLA's
   buffer reuse, so treat the upper end as the sizing estimate.
   `solver.rhs_transform_chunks = k` cuts the batch's transform-stage share
-  $k$-fold at identical results; it bites where a flow's batch is several
-  times the velocity's.
+  $k$-fold and changes results only at round-off; it bites where a flow's
+  batch is several times the velocity's.
 - **Wall-normal operators** — the Pallas backend stores no-pivot banded LU
   factors: $(2p + 1) \cdot n_y$ reals per matrix per Fourier mode, with the
   half-bandwidth $p$ equal to `fd_order`, over the $(n_z - 1)(n_x/2)$ mode

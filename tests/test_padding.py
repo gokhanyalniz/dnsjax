@@ -16,10 +16,10 @@ Singleton-dependent cases run in subprocesses (the
 capture ``params`` at import time); each asserts its rounding
 diagnostic is printed exactly once, or that none appears where the
 natural padded size must pass through unrounded.  Cases 4 and 5
-also pin :func:`dnsjax.fft.chunked_transform` bit-exactly against the
-fused batch (``_chunked_parity``), single-device and on the (2, 2)
-mesh (per-chunk reshards + the component-axis concatenate of sharded
-outputs).
+also hold :func:`dnsjax.fft.chunked_transform` to the fused batch
+within round-off (``_chunked_parity``), single-device and on the
+(2, 2) mesh (per-chunk reshards + the component-axis concatenate of
+sharded outputs).
 
 1. Unit: ``round_up_padded`` -- divisibility, no-op, and the
    ``divisor <= 1`` passthrough.
@@ -229,13 +229,17 @@ def _fft_exactness(sharding) -> None:
 
 
 def _chunked_parity(sharding) -> None:
-    """``chunked_transform`` reproduces the fused batch bit-exactly.
+    """``chunked_transform`` reproduces the fused batch to round-off.
 
     A 6-field random spectral stack (the ``get_nonlin`` batch size)
     through the batched inverse transform, at ``k = 2`` (balanced
     velocity/vorticity split) and ``k = 7`` (> the field count:
     empty groups skipped, per-field degradation).  Per-field
-    transforms are independent, so any difference is a chunking bug.
+    transforms are independent, so a larger difference is a chunking
+    bug; the last bits may follow the batch size (the
+    :mod:`dnsjax.fft` Design notes, "Chunking and round-off").  The
+    bound is relative to the input: a physical value is at most twice
+    the sum of its plane's spectral magnitudes.
     """
     import jax
     import numpy as np
@@ -246,18 +250,23 @@ def _chunked_parity(sharding) -> None:
 
     rng = np.random.default_rng(11)
     shape = (6, *sharding.spec_shape)
-    stack = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+    spec = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
+    spec = spec.astype(sharding.complex_type)
+    # 16 eps of the input's largest plane sum: the measured differences
+    # stay under 1.4 over seeds and grids.
+    scale = np.abs(spec).sum(axis=(-2, -1)).max()
+    bound = 16.0 * np.finfo(spec.dtype).eps * scale
     stack = jax.device_put(
-        stack.astype(sharding.complex_type),
-        NamedSharding(sharding.mesh, sharding.spec_vector_shard),
+        spec, NamedSharding(sharding.mesh, sharding.spec_vector_shard)
     )
     fused = np.asarray(spec_to_phys_2d(stack))
     for k in (2, 7):
         chunked = np.asarray(chunked_transform(spec_to_phys_2d, stack, k))
-        if not np.array_equal(chunked, fused):
-            err = float(np.abs(chunked - fused).max())
+        err = float(np.abs(chunked - fused).max())
+        if not err <= bound:
             raise AssertionError(
-                f"chunked (k={k}) != fused batch (max err {err:.2e})"
+                f"chunked (k={k}) != fused batch (max err {err:.2e}, "
+                f"bound {bound:.2e})"
             )
 
 

@@ -75,6 +75,18 @@ radix-r input subsequence is again 3/2-padded), so pruning only a
 first stage saves nothing, and a full kernel would have to beat cuFFT
 to reclaim at most about 17 % of the transform stage's live memory
 (under 10 % of the step time), which chunking already caps.
+
+**Chunking and round-off.**  Fields are transformed independently, yet
+the last bits of one may depend on the batch it is transformed in.
+XLA's CPU FFT (ducc) takes the lines of a batch in groups as wide as a
+vector register, and a line left over goes through another code path,
+which rounds differently.  Observed with JAX 0.11.2 on an ARM CPU, where
+the lines go in pairs: chunked and whole batches agree exactly wherever
+every chunk holds an even number of lines, and otherwise differ by at
+most 1.4 eps of the largest sum of spectral magnitudes over a
+wall-parallel plane (2 to 100 seeds on each of five grids up to
+`$64 \times 65 \times 62$`, one on a (2, 2) mesh, 2 to 7 chunks).
+``tests/test_padding.py`` holds the two to 16 eps of that sum.
 """
 
 from collections.abc import Callable
@@ -102,11 +114,11 @@ def chunked_transform(
     Splits *fields* along axis 0 (the component axis, replicated in
     every pipeline stage, so slicing and re-concatenating it is
     sharding-safe) into *n_chunks* balanced groups and concatenates
-    the per-group results of *fn*.  Bit-identical to ``fn(fields)``
-    (per-field transforms are independent), but the transform-stage
-    transient (the module docstring's memory note) scales with the
-    largest group instead of the whole batch, at the cost of
-    ``n_chunks``-times the FFT dispatches (and as many smaller
+    the per-group results of *fn*.  Equal to ``fn(fields)`` to
+    round-off (Design notes, "Chunking and round-off"), but the
+    transform-stage transient (the module docstring's memory note)
+    scales with the largest group instead of the whole batch, at the
+    cost of ``n_chunks``-times the FFT dispatches (and as many smaller
     reshard rounds per pipeline stage on multi-device runs).
 
     Parameters
