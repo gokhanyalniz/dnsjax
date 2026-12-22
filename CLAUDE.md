@@ -28,6 +28,9 @@ multi-process runs (a lone process needs none, even across GPUs).
   (everything), each over both suites; one script: `uv run python
   tests/<name>.py` (`lab/tests/` for the lab's). Which script a change
   needs: `tests/CLAUDE.md`.
+- Launching the solver, its laminar smoke, twin and transient-growth
+  runs, and the check each kind of change needs: the `verify` skill
+  (`.claude/skills/verify/SKILL.md`).
 - Figures: `uv run --group plots python scripts/<name>.py`
   (`scripts/CLAUDE.md`).
 - A flow's parameter surface: `uv run dnsjax --help <system>` and
@@ -35,43 +38,6 @@ multi-process runs (a lone process needs none, even across GPUs).
 - A snapshot's clock, parameters and stats, its state unread: `uv run
   dnsjax-info [--time] [--provenance] [--stats] [--raw] state*.tar`
   (`--raw` for JSON; the `tools.snapshot_info` docstring).
-
-## Running the solver
-
-- Launch from a scratch directory: a run reads `./parameters.toml` and
-  writes its `.dat` streams and snapshots to the cwd. Templates:
-  `examples/*/parameters.toml`.
-- Stop a live run with `rm RUNNING` (or SIGUSR1): it ends on a final
-  snapshot. Status files, exit codes: the `run_status` docstring.
-- Several processes: `mpirun -np N .venv/bin/dnsjax ...` (`uv run` does
-  not compose with `mpirun`; `python -m dnsjax` is the same entry
-  point). One process: `uv run dnsjax ...`; it may span several GPUs
-  (`--dist.np0 4`) but not several CPU devices. `np0 * np1` counts
-  devices. The launch contract, SLURM and the per-task-visibility trap:
-  the `parameters.Distribution` docstring.
-- Laminar smoke on a 1D and a 2D mesh (any `ny` runs; one that `np0`
-  divides skips the y auto-pad).
-  Expect `c/it = 0.00` (`c` counts corrections past the first), a
-  stepping error of O(1e-18) or less and `E'` of O(1e-32) or less:
-
-  `mpirun -np 2 .venv/bin/dnsjax --dist.np1 2 --phys.system plane-couette --init.start_from_laminar True --stop.max_sim_time 0.04 --outs.it_stats 1 --res.nx 4 --res.nz 4 --res.ny 27`
-
-  `mpirun -np 4 .venv/bin/dnsjax --dist.np0 2 --dist.np1 2 --phys.system plane-couette --init.start_from_laminar True --stop.max_sim_time 0.04 --outs.it_stats 1 --res.nx 4 --res.nz 4 --res.ny 28`
-
-- Twin runs (the lab's; Cartesian wall-bounded flows, fixed `dt`,
-  launched like the solver; `lab/src/dnsjax_lab/twin/CLAUDE.md`):
-
-  `.venv/bin/dnsjax-twin --init.snapshot parent.tar --twin.e0 1e-6 --twin.seed 3 --stop.max_sim_time 10`
-
-- Transient growth (base-flow wall-bounded flows, one device):
-  `uv run python -m dnsjax.analysis.transient_growth`. Converge `ny` /
-  `nr` first: an unconverged `G_max` is an artefact (the module
-  docstring, "Converging N_y").
-- A flow that decays is a matter of regime or time, not a solver bug.
-  Sustained turbulence needs O(100) advective time units (smoke tests
-  reach at most `t = 1`), `Re` above sustainment (plane Couette:
-  ~350-500) and a finite-amplitude perturbation in a domain at least the
-  minimal flow unit, which is itself only transiently turbulent.
 
 ## Test-run discipline
 
@@ -118,11 +84,11 @@ multi-process runs (a lone process needs none, even across GPUs).
 
 ## Documentation rules
 
-- The agent notes (every `CLAUDE.md` and `.claude/rules/*.md`) are an
-  index, not documentation: how and why a module works, measured
-  numbers and history belong in its docstring, and code never points
-  into a note. Writing a note: `.claude/rules/agent-notes.md`, which
-  loads with any note you open.
+- The agent notes (every `CLAUDE.md`, `.claude/rules/*.md` and
+  `.claude/skills/*/SKILL.md`) are an index, not documentation: how and
+  why a module works, measured numbers and history belong in its
+  docstring, and code never points into a note. Writing a note:
+  `.claude/rules/agent-notes.md`, which loads with any note you open.
 - Keep docstrings, comments, type hints and these notes current, at 79
   columns.
 - The human-facing docs change in the same pass as what they describe:
