@@ -343,8 +343,6 @@ fields of their own ([`lab/README.md`](https://github.com/gokhanyalniz/dnsjax/bl
   there.
 - **One wall-bounded direction.** The discretization admits at most one
   non-periodic direction.
-- **CPU collectives over MPI are untested on macOS**, where the library
-  search cannot fire — [docs/cpu-collectives.md](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/cpu-collectives.md).
 
 ## References
 

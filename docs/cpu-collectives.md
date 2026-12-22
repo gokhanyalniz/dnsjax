@@ -32,6 +32,25 @@ which backend it ended up with. Without the wrapper it stays on `gloo`
 and says so; `JAX_CPU_COLLECTIVES_IMPLEMENTATION` overrides the choice
 either way.
 
+## On macOS
+
+Homebrew's Open MPI needs one more option at the first `cmake` call:
+
+```bash
+cmake -S . -B build -DMPIEXEC_EXECUTABLE=mpiexec \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_INSTALL_PREFIX=$HOME/mpiwrapper \
+  -DMPI_Fortran_LINK_FLAGS=-Wl,-twolevel_namespace
+```
+
+Its `mpifort` links with `-flat_namespace`, under which the wrapper's MPI
+calls would resolve to MPItrampoline's own, and MPIwrapper's build
+refuses such a library ("does not use a two-level namespace"). The result
+is called `libmpiwrapper.so` there too, and both ways of naming it work;
+`DYLD_LIBRARY_PATH` is not searched. Observed with JAX 0.11.2, MPIwrapper
+2.11.1 and Open MPI 5.0.11 on Apple silicon: runs of two and four
+processes work, start-up to shutdown, and so do the tests of the
+communicators and of stopping a run.
+
 ## On a cluster
 
 Every rank looks for the wrapper on its own filesystem, so export the
@@ -48,12 +67,6 @@ process has failed (the `Distribution` docstring of
 [`src/dnsjax/parameters.py`](../src/dnsjax/parameters.py)). Neither
 ends a run whose processes are all alive but wait for one another;
 `--dist.max_stall_time` does ([Stopping a run](running.md#stopping-a-run)).
-
-On macOS the search cannot fire at all — it scans `LD_LIBRARY_PATH` for a
-`.so`, where macOS has `DYLD_LIBRARY_PATH`, a `.dylib` convention, and
-SIP stripping that variable from spawned processes — so set
-`MPITRAMPOLINE_LIB` explicitly there. Whether the macOS jaxlib wheel
-includes the MPI collectives at all is untested.
 
 ## A distribution's Python
 

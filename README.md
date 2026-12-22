@@ -364,8 +364,6 @@ fields of their own ([`lab/README.md`](lab/README.md#flows)).
   there.
 - **One wall-bounded direction.** The discretization admits at most one
   non-periodic direction.
-- **CPU collectives over MPI are untested on macOS**, where the library
-  search cannot fire — [docs/cpu-collectives.md](docs/cpu-collectives.md).
 
 ## References
 

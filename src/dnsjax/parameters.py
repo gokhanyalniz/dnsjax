@@ -558,13 +558,10 @@ class Distribution(BaseModel):
     so it has to be visible identically on every node -- export
     ``MPITRAMPOLINE_LIB`` in the job script rather than relying on a
     path that some nodes may not mount, or a node that cannot see it
-    picks gloo while its peers pick MPI and the run hangs.  On macOS
-    the discovery cannot fire at all (it scans ``LD_LIBRARY_PATH`` for
-    ``libmpiwrapper.so``, where macOS has ``DYLD_LIBRARY_PATH``, a
-    ``.dylib`` convention, and SIP stripping that variable from
-    spawned processes), so an explicit ``MPITRAMPOLINE_LIB`` is the
-    only route there -- and whether the macOS wheel carries the MPI
-    collectives at all is untested.
+    picks gloo while its peers pick MPI and the run hangs.  macOS works
+    the same way, the library being a ``.so`` there too
+    (``docs/cpu-collectives.md``, "On macOS": building it against
+    Homebrew's Open MPI).
 
     This holds only while XLA is the first thing in the process to
     initialize MPI, which is why the rank bootstrap above reads the
