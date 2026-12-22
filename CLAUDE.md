@@ -21,7 +21,8 @@ multi-process runs (a lone process needs none, even across GPUs).
   lab/src lab/tests lab/scripts` (never a bare `ruff format`: it also
   rewrites the Python blocks in the Markdown docs and the example
   notebook, laid out for reading). Lines are at most 79 columns.
-  `prek.toml` runs both at commit.
+  `prek.toml` runs both at commit, refuses an email address in a
+  staged file and checks the PyPI copy of the README.
 - `uv run pytest -m "not slow and not mpi"` (the offline loop, a heavy
   suite), `-m "not slow"` (adds the quick `mpirun` rows), `uv run pytest`
   (everything), each over both suites; one script: `uv run python

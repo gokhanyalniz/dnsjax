@@ -26,8 +26,8 @@ The rules are the mechanical part of CONTRIBUTING.md's "Commits":
 - no banned word of `banned_words.TONE` or `banned_words.WORDS`
   outside a backticked code span, where it may name the code it
   describes;
-- no email address (the pattern of the email step of CI's lint job,
-  `.github/workflows/ci.yml`: change the two together).
+- no email address (the pattern of the `no-email` hook in `prek.toml`:
+  change the two together).
 
 Imperative mood, accuracy against the diff and the reason a body gives
 are left to the writer and the reviewer.

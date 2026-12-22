@@ -34,5 +34,5 @@ paths:
 - Em-dashes stay: a spaced hyphen ` - ` used as a dash becomes ` — `.
 - `docs/pypi/README.md`, the README as PyPI shows it, is generated:
   never edit it, and after any change to `README.md` rerun
-  `uv run python lab/scripts/release/pypi_readme.py` (CI's lint job
-  fails on a stale copy).
+  `uv run python lab/scripts/release/pypi_readme.py` (a commit hook
+  and CI's lint job fail on a stale copy).

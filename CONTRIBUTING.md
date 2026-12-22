@@ -58,12 +58,12 @@ tables and HTML excepted). Name the directories when formatting: a bare
 `uv run ruff format` also reformats the Python blocks in the Markdown
 docs and the example notebook, which are laid out to be read.
 
-`prek.toml` configures the two commit hooks: ruff check and format at
-commit, and the rules of [Commits](#commits) on the message, through
+`prek.toml` configures the hooks. At commit: ruff check and format, no
+email address in a changed file (no tracked file carries one, the
+package metadata included), and a current PyPI copy of the README. On
+the message: the rules of [Commits](#commits), through
 [`check_commit_message.py`](lab/scripts/docs/check_commit_message.py).
-
-No tracked file carries an email address, the package metadata
-included: CI's lint job fails on one.
+CI's lint job repeats the commit-time checks over the whole tree.
 
 ## Tests
 

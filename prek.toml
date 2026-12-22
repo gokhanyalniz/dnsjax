@@ -1,6 +1,7 @@
-# `prek install` installs both hooks: ruff at commit, and the commit
-# message check (lab/scripts/docs/check_commit_message.py) on the
-# message. A hook without `stages` runs at commit only.
+# `prek install` installs both git hooks. At commit: ruff, no email
+# address, and the PyPI copy of the README; on the message, the commit
+# message check (lab/scripts/docs/check_commit_message.py). A hook
+# without `stages` runs at commit only.
 default_install_hook_types = ["pre-commit", "commit-msg"]
 default_stages = ["pre-commit"]
 
@@ -14,6 +15,26 @@ hooks = [
 
 [[repos]]
 repo = "local"
+
+# No tracked file carries an email address: package metadata, docs,
+# notebooks and test fixtures included. CI's lint job runs this hook
+# over the whole tree. check_commit_message.py holds the same pattern
+# for messages: change the two together.
+[[repos.hooks]]
+id = "no-email"
+name = "no email address"
+language = "pygrep"
+entry = '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
+types = ["text"]
+
+# The PyPI copy of the README follows every change to the README.
+[[repos.hooks]]
+id = "pypi-readme"
+name = "PyPI copy of the README"
+language = "system"
+entry = "uv run python lab/scripts/release/pypi_readme.py --check"
+files = '^(README\.md|docs/pypi/README\.md)$'
+pass_filenames = false
 
 # The mechanical commit rules of CONTRIBUTING.md ("Commits").
 [[repos.hooks]]

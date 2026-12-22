@@ -47,14 +47,9 @@ jobs:
       # Each extra of dnsjax forwards to the jax extra of its name, which
       # a resolver meeting a renamed one would drop with a warning only.
       - run: uv run python lab/scripts/release/check_extras.py
-      # No tracked file carries an email address: package metadata,
-      # docs, notebooks and test fixtures included.
-      - name: No email address in the tree
-        run: |
-          if git grep -nIE '[[:alnum:]._%+-]+@[[:alnum:]-]+(\.[[:alnum:]-]+)*\.[[:alpha:]]{2,}'; then
-            echo "the lines above carry an email address"
-            exit 1
-          fi
+      # No tracked file carries an email address: the commit hook
+      # (prek.toml), here over the whole tree.
+      - run: uv run prek run no-email --all-files
 
   smoke:
     name: smoke (CPU, Python ${{ matrix.python }})
