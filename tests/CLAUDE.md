@@ -62,6 +62,8 @@ Banded solve and Pallas kernel:
 - `test_banded_solver.py` (parity, whole tiles, cuda lowering, the
   adjoint), `test_banded_solver_sharded.py` (a `(2, 2)` mesh, also for
   the wall-normal stencil).
+- `test_cuda_lowering.py` (both suites, `--only`): the whole step,
+  plain and measured, lowers for cuda per geometry, scheme and mesh.
 
 Geometry operators and grids:
 - `test_cylindrical.py` (both suites), `test_cartesian.py`,

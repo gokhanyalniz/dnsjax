@@ -37,6 +37,7 @@ uv run python lab/tests/test_transient_growth.py
 | On the toroidal pipe the applied mean-mode driving column agrees with the whole mean-momentum balance | `lab/tests/test_curved_pipe.py` |
 | On the annulus, the base-flow coupling adds at most one field to an iterative-CN step's temporaries over those of a total-field flow on the same steppers, and leaves a cnab2 step's at least two and a half fields below them | `lab/tests/test_base_coupling_memory.py` |
 | Laminar states step at machine precision, every lab flow with a closed-form laminar state (all but the curved pipe; the sPTT rows at $\epsilon = \kappa = 0$, where that state is exact) | `lab/tests/test_laminar_smoke.py` |
+| The whole time step of Dean flow, the curved pipe and the two viscoelastic flows lowers for CUDA with its Triton kernels, under every scheme the flow takes, on one device and on a `(2, 2)` mesh | `lab/tests/test_cuda_lowering.py` |
 | The viscoelastic operators and matvecs match independent NumPy constructions | `lab/tests/test_viscoelastic.py`, `lab/tests/test_viscoelastic_pipe.py` |
 | Host-built arrays reach the devices without JAX's cross-process gather, at every forcing kick and in the twin driver | `lab/tests/test_host_placement.py` |
 | A zero-energy twin perturbation reproduces the reference bit-for-bit, every stream included | `lab/tests/test_twin_driver.py` |

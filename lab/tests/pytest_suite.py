@@ -39,6 +39,9 @@ _SCRIPTS: list[Row] = [
     # ~1 min: four offline compiles of one step, nothing executed.
     ("test_base_coupling_memory.py", (), (), 1800),
     ("test_cnab2.py", (), (), 1800),
+    # Fourteen combinations, four processes at once, lowered and never
+    # executed; no GPU, no mpirun.
+    ("test_cuda_lowering.py", (), (), 1800),
     # One subprocess per case (the geometry captures kappa at import);
     # ~3 min, no mpirun.
     ("test_curved_pipe.py", (), (), 1800),

@@ -74,7 +74,7 @@ without preserving holes stores them as zeros and always passes.
 
 ## Tests
 
-38 standalone scripts in [`tests/`](tests/), laid out like the
+39 standalone scripts in [`tests/`](tests/), laid out like the
 solver's, one `uv run pytest` at the repository root running both
 suites. The conventions, and the split of a script covering both the
 solver's flows and the lab's: [`tests/README.md`](../tests/README.md).

@@ -39,6 +39,9 @@ _SCRIPTS: list[Row] = [
     ("test_bootstrap.py", (), (), 1800),
     ("test_cartesian.py", (), (), 1800),
     ("test_cnab2.py", (), (), 1800),
+    # Twelve combinations, four processes at once, lowered and never
+    # executed; no GPU, no mpirun.
+    ("test_cuda_lowering.py", (), (), 1800),
     ("test_cylindrical.py", (), (), 1800),
     # Offline (no mpirun), but it steps the solver in six subprocesses
     # (one step each, ten on the pipe), so it is a slow row.

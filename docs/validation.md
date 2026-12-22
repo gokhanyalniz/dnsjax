@@ -104,6 +104,7 @@ map to them as follows.
 | Reverse-mode gradients of a step match a central difference, and the default corrector still refuses | `tests/test_autodiff.py` |
 | The banded kernel's adjoint matches the portable sweep's own autodiff, and composes through the solve's `shard_map` on one device | `tests/test_banded_solver.py` |
 | Triton lowering does not regress on GPU-less machines | `tests/test_banded_solver.py` (CUDA-lowering rows) |
+| The whole time step lowers for CUDA with its Triton kernels, every core wall-bounded geometry and both schemes, on one device and on a `(2, 2)` mesh | `tests/test_cuda_lowering.py` |
 | Per-geometry operators and matvecs match independent NumPy constructions | `tests/test_cartesian.py`, `tests/test_cylindrical.py`, `tests/test_annular.py` |
 | Snapshots round-trip, resume across any device count, and carry lineage; a pipe-family resume continues the uninterrupted run to round-off | `tests/test_snapshot.py`, `tests/test_resume.py` |
 | `dnsjax-info` extracts a snapshot's two JSON members alone, and its raw view is the stored metadata byte for byte | `tests/test_snapshot_info.py`, `tests/test_snapshot.py` |
