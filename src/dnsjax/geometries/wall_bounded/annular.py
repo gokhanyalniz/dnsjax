@@ -83,9 +83,8 @@ The geometry supports two driving modes via the same infrastructure:
   flow `$U_\theta(r) = A_0 r + B_0/r$` and the perturbation
   `$\mathbf{u}'$` is integrated.  The base coupling is the convective
   one, read off ``base_flow`` and ``curl_base_flow``
-  (:func:`._base.convective_base_coupling_pm`; the right-hand side forms
-  it in two parts, :func:`_get_rhs_core`), beside the rotational
-  self-advection (see ``rhs.py``).
+  (:func:`._base.base_shear`), beside the rotational self-advection
+  (see ``rhs.py``).
 - **Force-driven** (a flow a plugin builds): both walls are stationary
   and the **total** velocity is integrated
   (``base_flow = curl_base_flow = 0``, and no base coupling is formed, so
@@ -225,12 +224,9 @@ from ._base import (
     YMatrix,
     add_base_advection,
     apply_y_matrix,
-    base_flow_coupling,
     base_shear,
     build_wall_bounded_stepper,
-    convective_base_coupling_pm,
     extract_mean_mode,
-    extract_mean_modes,
     frame_term,
     from_pm_basis,
     frozen_profile_flow,  # noqa: F401 — re-exported
@@ -239,14 +235,12 @@ from ._base import (
     get_norm2,
     has_base_profile,
     integrate_scalar,
-    l_bf_operands,
-    l_bf_output,
+    linear_coupling,
     pad_base_flow,  # noqa: F401 — re-exported
     phys_to_spec,  # noqa: F401 — re-exported
     quadrature_weights,
     spec_to_phys,  # noqa: F401 — re-exported
     to_pm_basis,
-    zero_coupling,
 )
 
 #: Role aliases for the basis boundary (see ``cylindrical.py``).
@@ -694,7 +688,7 @@ class AnnularFlow:
     `$[r_1, r_2]$`, the FD matrices, and all per-mode IMM operators.
     The pair is a parallel profile, ``(3, N, 1, 1)`` with component 1
     (radial) zero in both, which the convective base-flow coupling
-    assumes (:func:`._base.convective_base_coupling_pm`); a total-field
+    assumes (:func:`._base.base_shear`); a total-field
     flow sets both to zero.
 
     The velocity state is carried through the solver in decoupled form
@@ -1303,38 +1297,22 @@ def _l_bf(
     advection is implicit, as the base-flow coupling is for the
     perturbation-form flows.
     """
-    out = None
+    profile = None
     if has_base_profile():
-        operand, base_flow, curl_base_flow = l_bf_operands(state, flow_)
         inv_r = flow_.inv_r[:, None, None]
-        out = convective_base_coupling_pm(
-            operand,
-            base_flow,
-            curl_base_flow,
-            fourier_.kz,
+        profile = (
+            flow_.base_flow,
+            flow_.curl_base_flow,
             fourier_.m * inv_r,
             inv_r,
         )
-    if params.step.implicit_mean_coupling:
-        # One collective for the pair, as in ``cartesian._l_bf``.
-        state_rthz = from_pm_basis(state)
-        omega = _curl_fn(state_rthz, fourier_, flow_)
-        mean_u, mean_om = extract_mean_modes(state_rthz, omega)
-        l_mf = to_pm_basis(
-            base_flow_coupling(
-                state_rthz,
-                omega,
-                mean_u[:, :, None, None],
-                mean_om[:, :, None, None],
-            )
-        )
-        out = l_mf if out is None else out + l_mf
-    # Moving frame: the convective frame term, as in the pipe's ``_l_bf``.
-    frame = frame_term(state, fourier_.kz)
-    if frame is not None:
-        out = frame if out is None else out + frame
-    out = l_bf_output(out)
-    return zero_coupling() if out is None else out
+    return linear_coupling(
+        state,
+        lambda s: _curl_fn(s, fourier_, flow_),
+        fourier_.kz,
+        profile,
+        solver_basis=True,
+    )
 
 
 # Per-direction CFL column names, matching the physical-space component
@@ -1402,7 +1380,13 @@ def _get_rhs_core(
     frame = frame_term(state, fourier_.kz)
     if profile:
         rhs = add_base_advection(
-            rhs, state, flow_.base_flow, fourier_.kz, fourier_.m * inv_r, frame
+            rhs,
+            state,
+            flow_.base_flow,
+            fourier_.kz,
+            fourier_.m * inv_r,
+            frame,
+            barrier=measure_fn is None,
         )
     elif frame is not None:
         rhs = rhs + frame

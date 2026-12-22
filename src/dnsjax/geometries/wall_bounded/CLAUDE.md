@@ -51,12 +51,12 @@ guard: `test_no_cross_geometry_import` in `lab/tests/`).
   the profile or the advective coefficient: a total-field flow forms no
   base-flow coupling (`_base.has_base_profile`) but keeps its frame
   term.
-- Every geometry writes the base-flow coupling twice: whole in `_l_bf`
-  (`_base.convective_base_coupling`; the pipe and the annulus on the
-  solver basis, `_base.convective_base_coupling_pm`), and in two parts
-  in `_get_rhs_core` (`_base.base_shear` into the physical product,
-  `_base.add_base_advection` after the transforms). Change one with
-  the other (guard: the split check of `tests/test_cnab2.py`).
+- The base-flow coupling is formed twice from the same two helpers,
+  `_base.base_shear` and `_base.add_base_advection`: in each geometry's
+  `_get_rhs_core` (the first into the physical product, the second
+  after the transforms) and in `_base.linear_coupling`, which every
+  `_l_bf` calls. Change one use with the other (guard: the split and
+  coupling-identity checks of `tests/test_cnab2.py`).
 - In the plane flows and the pipe, a streamwise-independent mode's
   spectrum that moves with the base profile is a defect, not
   truncation; the annulus has no such criterion (the `_base` Design

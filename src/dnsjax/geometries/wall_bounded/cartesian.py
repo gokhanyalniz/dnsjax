@@ -145,10 +145,8 @@ from ._base import (
     YMatrix,
     add_base_advection,
     apply_y_matrix,
-    base_flow_coupling,
     base_shear,
     build_wall_bounded_stepper,
-    convective_base_coupling,
     extract_mean_mode,
     extract_mean_modes,
     frame_term,
@@ -159,13 +157,11 @@ from ._base import (
     get_pert_enstrophy,  # noqa: F401 — re-exported
     has_base_profile,
     integrate_scalar,  # noqa: F401 — re-exported
-    l_bf_operands,
-    l_bf_output,
+    linear_coupling,
     pad_base_flow,  # noqa: F401 — re-exported
     phys_to_spec,  # noqa: F401 — re-exported
     quadrature_weights,
     spec_to_phys,  # noqa: F401 — re-exported
-    zero_coupling,
 )
 
 
@@ -502,7 +498,7 @@ class CartesianFlow:
     (``y_weights``), the finite-difference matrices, and all per-mode
     IMM operators.  The pair is a parallel profile, ``(3, N, 1, 1)``
     with component 1 zero in both, which the convective base-flow
-    coupling assumes (:func:`._base.convective_base_coupling`); a
+    coupling assumes (:func:`._base.base_shear`); a
     total-field flow sets both to zero.
 
     Attributes
@@ -1104,20 +1100,13 @@ def _l_bf(
 ) -> Array:
     r"""The linear coupling, FFT-free.
 
-    The base-flow coupling (:func:`._base.convective_base_coupling`) and
-    the moving-frame term (:func:`._base.frame_term`), the same
-    expressions :func:`_get_rhs_core` adds, and with
+    :func:`._base.linear_coupling` with this geometry's curl and
+    wavenumbers: the base-flow coupling and the moving-frame term, the
+    same expressions :func:`_get_rhs_core` adds, and with
     ``params.step.implicit_mean_coupling`` (default on) the
-    *instantaneous mean-flow* coupling `$L_{mf} = \mathbf{u}' \times
-    \nabla\times\bar{\mathbf{u}}' + \bar{\mathbf{u}}' \times
-    \boldsymbol{\omega}'$` (:func:`._base.base_flow_coupling`), the mean
-    part of the rotational self-advection that
-    :func:`~dnsjax.rhs.get_nonlin` forms in physical space.
-    `$\bar{\mathbf{u}}' =$` ``extract_mean_mode(u')`` is a ``psum``
-    (FFT-free), and `$\nabla\times\bar{\mathbf{u}}' =
-    \overline{\boldsymbol{\omega}}'$` because the curl is linear and
-    mode-diagonal, so the mean coupling costs one :func:`_curl_fn` and one
-    collective; with it off, ``_l_bf`` forms neither.
+    *instantaneous mean-flow* coupling, the mean part of the rotational
+    self-advection that :func:`~dnsjax.rhs.get_nonlin` forms in physical
+    space.
 
     The CN/AB2 scheme (``step.scheme == "cnab2"``) and the split
     corrector advance this *linear* term implicitly (Crank-Nicolson)
@@ -1129,29 +1118,12 @@ def _l_bf(
     for the split-consistency argument.  A flow with nothing to form
     (no profile, mean coupling off, laboratory frame) gets zeros.
     """
-    out, operand = None, state
+    profile = None
     if has_base_profile():
-        operand, base_flow, curl_base_flow = l_bf_operands(state, flow_)
-        out = convective_base_coupling(
-            operand, base_flow, curl_base_flow, fourier_.kx, fourier_.kz
-        )
-    # Moving frame: the convective frame term, on a line of its own, on
-    # the operand the coupling reads.
-    frame = frame_term(operand, fourier_.kx)
-    if frame is not None:
-        out = frame if out is None else out + frame
-    if params.step.implicit_mean_coupling:
-        # One collective for the pair: this runs once per corrector
-        # iteration under cnab2 / the split corrector, and the psum is
-        # latency-bound (:func:`extract_mean_modes`).
-        omega = _curl_fn(state, fourier_, flow_)
-        mean_u, mean_om = extract_mean_modes(state, omega)
-        l_mf = base_flow_coupling(
-            state, omega, mean_u[:, :, None, None], mean_om[:, :, None, None]
-        )
-        out = l_mf if out is None else out + l_mf
-    out = l_bf_output(out)
-    return zero_coupling() if out is None else out
+        profile = (flow_.base_flow, flow_.curl_base_flow, fourier_.kz, None)
+    return linear_coupling(
+        state, lambda s: _curl_fn(s, fourier_, flow_), fourier_.kx, profile
+    )
 
 
 # Per-direction CFL column names, matching the physical-space
@@ -1178,8 +1150,8 @@ def _get_rhs_core(
     the frame term divergence-free, so the pressure projection is
     untouched (see
     :func:`~dnsjax.geometries.wall_bounded._base.pad_base_flow`).
-    :func:`_l_bf` forms the same coupling whole, spectrally
-    (:func:`._base.convective_base_coupling`).
+    :func:`_l_bf` forms the same two parts, both spectrally
+    (:func:`._base.linear_coupling`).
     """
     profile = has_base_profile()
     rhs = get_nonlin(
@@ -1201,7 +1173,13 @@ def _get_rhs_core(
     frame = frame_term(state, fourier_.kx)
     if profile:
         nonlin = add_base_advection(
-            nonlin, state, flow_.base_flow, fourier_.kx, fourier_.kz, frame
+            nonlin,
+            state,
+            flow_.base_flow,
+            fourier_.kx,
+            fourier_.kz,
+            frame,
+            barrier=measure_fn is None,
         )
     elif frame is not None:
         nonlin = nonlin + frame

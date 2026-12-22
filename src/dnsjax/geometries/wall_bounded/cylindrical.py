@@ -1004,7 +1004,7 @@ class CylindricalFlow:
     per-mode IMM operators.  The pair is a parallel profile,
     ``(3, N, 1, 1)`` with component 1 (radial) zero in both, which the
     convective base-flow coupling assumes
-    (:func:`._base.convective_base_coupling_pm`); a total-field flow
+    (:func:`._base.base_shear`); a total-field flow
     sets both to zero.
 
     The velocity state is carried through the solver in the decoupled

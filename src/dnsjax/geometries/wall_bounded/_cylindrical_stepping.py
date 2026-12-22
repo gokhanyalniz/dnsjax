@@ -171,20 +171,15 @@ from ._base import (
     YMatrix,
     add_base_advection,
     apply_y_matrix,
-    base_flow_coupling,
     base_shear,
     build_wall_bounded_stepper,
-    convective_base_coupling_pm,
     extract_mean_mode,
-    extract_mean_modes,
     frame_term,
     from_pm_basis,
     get_norm2,
     has_base_profile,
-    l_bf_operands,
-    l_bf_output,
+    linear_coupling,
     to_pm_basis,
-    zero_coupling,
 )
 
 if TYPE_CHECKING:
@@ -331,11 +326,11 @@ def _coupling_wavenumbers(
     r"""`$k_z$`, `$m/r$` and `$1/r$` of the base-flow coupling.
 
     What :func:`._base.base_shear` and :func:`._base.add_base_advection`
-    take (the right-hand side) and the trailing arguments of
-    :func:`._base.convective_base_coupling_pm` (:func:`_l_bf`, the
-    coupling whole).  The coupling is the straight geometry's, so a flow
-    with a metric (``to_physical`` or ``metric_rhs`` set) must be
-    total-field: one with a profile is refused here, at trace time.
+    take, in the right-hand side and, through
+    :func:`._base.linear_coupling`, in :func:`_l_bf`.  The coupling is
+    the straight geometry's, so a flow with a metric (``to_physical`` or
+    ``metric_rhs`` set) must be total-field: one with a profile is
+    refused here, at trace time.
     """
     if flow_.to_physical is not None or flow_.metric_rhs is not None:
         raise ValueError(
@@ -354,18 +349,13 @@ def _l_bf(
 ) -> Array:
     r"""Linear coupling (FFT-free), in `$(u_z, u_+, u_-)$`.
 
-    The Cartesian :func:`~.cartesian._l_bf` in this basis: the
-    base-flow coupling (:func:`._base.convective_base_coupling_pm`, the
-    solver-basis form of the expression :func:`_get_rhs_core` adds), the
-    moving-frame term and, with ``params.step.implicit_mean_coupling``
-    (default on), the *instantaneous mean-flow* coupling
-    (:func:`base_flow_coupling` of the `$m = k_z = 0$` mean profiles of the
-    state and of the spectral :func:`_curl_fn`, the mean part of the
-    rotational self-advection, on the physical `$(u_z, u_r, u_\theta)$`
-    triad, the state converted as :func:`_get_rhs_core` converts it) are
-    evaluated -- no Fourier transform.
-    That curl is the same subexpression ``get_rhs`` builds, so
-    evaluating both at one state costs one curl (XLA CSE, see
+    The Cartesian :func:`~.cartesian._l_bf` in this basis
+    (:func:`._base.linear_coupling`): the products are formed on the
+    physical `$(u_z, u_r, u_\theta)$` triad, the state converted as
+    :func:`_get_rhs_core` converts it, and the advection and the
+    moving-frame term on the solver basis -- no Fourier transform.
+    The mean-flow coupling's curl is the same subexpression ``get_rhs``
+    builds, so evaluating both at one state costs one curl (XLA CSE, see
     ``_cnab2_lbf_core``); with the mean coupling off there is no curl.
     As there, the CN/AB2 scheme makes this term implicit while the
     remainder `$\text{get\_rhs} - \text{\_l\_bf}$` stays explicit
@@ -373,37 +363,17 @@ def _l_bf(
     pass's trailing slots is read for its velocity only, and a flow with
     nothing to form gets zeros.
     """
-    out = None
+    profile = None
     if has_base_profile():
-        operand, base_flow, curl_base_flow = l_bf_operands(state, flow_)
-        out = convective_base_coupling_pm(
-            operand,
-            base_flow,
-            curl_base_flow,
-            *_coupling_wavenumbers(fourier_, flow_),
-        )
-    if params.step.implicit_mean_coupling:
-        # One collective for the pair, as in ``cartesian._l_bf``.
-        state_rthz = from_pm_basis(state)
-        omega = _curl_fn(state_rthz, fourier_, flow_)
-        mean_u, mean_om = extract_mean_modes(state_rthz, omega)
-        l_mf = to_pm_basis(
-            base_flow_coupling(
-                state_rthz,
-                omega,
-                mean_u[:, :, None, None],
-                mean_om[:, :, None, None],
-            )
-        )
-        out = l_mf if out is None else out + l_mf
-    # Moving frame: the convective frame term (the same expression
-    # ``_get_rhs_core`` adds, diagonal in the solver basis), on a line
-    # of its own.  Velocity only: the carried slots have no RHS.
-    frame = frame_term(state[:3], fourier_.kz)
-    if frame is not None:
-        out = frame if out is None else out + frame
-    out = l_bf_output(out)
-    return zero_coupling() if out is None else out
+        _, m_over_r, inv_r = _coupling_wavenumbers(fourier_, flow_)
+        profile = (flow_.base_flow, flow_.curl_base_flow, m_over_r, inv_r)
+    return linear_coupling(
+        state[:3],
+        lambda s: _curl_fn(s, fourier_, flow_),
+        fourier_.kz,
+        profile,
+        solver_basis=True,
+    )
 
 
 # Per-direction CFL column names, matching the physical-space
@@ -465,7 +435,13 @@ def _get_rhs_core(
     frame = frame_term(state[:3], fourier_.kz)
     if profile:
         rhs = add_base_advection(
-            rhs, state[:3], flow_.base_flow, kz, m_over_r, frame
+            rhs,
+            state[:3],
+            flow_.base_flow,
+            kz,
+            m_over_r,
+            frame,
+            barrier=measure_fn is None,
         )
     elif frame is not None:
         rhs = rhs + frame
