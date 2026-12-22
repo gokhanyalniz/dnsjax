@@ -99,46 +99,16 @@ multi-process runs (a lone process needs none, even across GPUs).
   `DRAFT:`, no empty section, no badge for a DOI that does not exist.
   Omit what cannot be finished truthfully.
 
-## Package map (`src/dnsjax/`)
+## Modules (`src/dnsjax/`)
 
-JAX-free leaves, importable before JAX is configured: `parameters.py`,
+What a module holds: the first line of its docstring. JAX-free leaves,
+importable before JAX is configured: `parameters.py`,
 `param_surface.py`, `flow_spec.py`, `harmonics.py`, `fd.py`,
 `adaptive.py`, `snapshot_meta.py`, `seeding.py`, `run_status.py`,
-`extensions/`, `flows/registry.py`,
-the flow `specs/`, `tools/`, and `analysis/` (bar the members its
-notes name).
-Reuse them (extract a helper into one rather than copying it), and put
-a module used only outside the solver in a subpackage, not at this
-level.
-
-```
-__main__.py       the `dnsjax` entry point: run loop, streams, resume
-bootstrap.py      setup for every entry point: parameters, JAX, ranks, seeds
-run_status.py     RUNNING / FINISHED / STOPPED / TERMINATED, the stop request
-parameters.py     pydantic models; params / derived_params / padded_res
-flow_spec.py      FieldSpec / DeferredSpec / FlowSpec
-param_surface.py  per-flow CLI/TOML surfaces, public names, params dump
-extensions/       extension sections: registry, run-loop hooks
-sharding.py       the (np0, np1) mesh singleton, layouts, pytree registration
-fft.py            real FFTs, 3/2 dealiasing, shard_map reshards, padding
-harmonics.py      integer wavenumber sequences of the spectral axes
-operators.py      wavenumbers (from harmonics.py), FFT wrappers
-rhs.py            rotational nonlinear term; measure_fn and metric hooks
-measurements.py   CFL
-timestep.py       make_stepper: the iterative-cn and cnab2 steppers
-adaptive.py       CFL time-step controller
-fd.py             FD weights, quadrature, interpolation, grids
-solvers.py        dense (reference) and banded Pallas per-mode solves
-snapshot.py       snapshot save/load
-snapshot_meta.py  snapshot tar metadata, stdlib only
-lowres.py         [lowres]: reduced-resolution snapshots (+ pressure)
-seeding.py        the seed contract
-ic/               random_field (the default IC), localized_rolls, mean_mode
-geometries/       wall_bounded/, triply_periodic/
-flows/            registry.py; per-family flow modules and specs/
-analysis/         snapshot API, transient_growth, snapshot_import
-tools/            console utilities: dnsjax-info (snapshot metadata)
-```
+`extensions/`, `flows/registry.py`, the flow `specs/`, `tools/`, and
+`analysis/` (bar the members its notes name). Reuse them (extract a
+helper into one rather than copying it), and put a module used only
+outside the solver in a subpackage, not at this level.
 
 ## Invariants everywhere
 

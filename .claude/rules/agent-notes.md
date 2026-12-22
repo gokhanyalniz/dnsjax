@@ -22,8 +22,8 @@ paths:
   edited or written. A procedure that only some sessions need goes in a
   skill, whose description alone loads until it is used: write there
   what it holds and when to use it. Before adding a line, check that no
-  note loaded alongside already says it. The indexes (the root's package
-  map, `tests/`, `scripts/`) are one line per file.
+  note loaded alongside already says it. The indexes (`tests/`,
+  `scripts/`) are one line per file.
 - No note has a line budget (the 79-column wrap makes line counts a
   poor measure); the line test decides what goes in. The root loads in
   every session, so before growing it, ask whether a directory note or
