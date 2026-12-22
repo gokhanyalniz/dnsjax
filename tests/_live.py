@@ -5,8 +5,8 @@
 streams the child's stdout/stderr line-by-line to this process's
 stdout/stderr *while* accumulating both, so callers keep reading
 ``result.stdout`` / ``result.stderr`` exactly as with
-``subprocess.run``, and an agent
-tailing the run sees progress immediately (and can abort early).
+``subprocess.run``, and whoever follows the run or its log sees
+progress immediately (and can abort early).
 
 The child environment gets ``PYTHONUNBUFFERED=1`` (prompt output from
 the child and its own children, e.g. ``mpirun`` ranks) and, unless the
@@ -64,7 +64,7 @@ def run_live(
     """Run *cmd* teeing its output live; mirrors ``subprocess.run``.
 
     *echo* prints a flushed ``+ <cmd>`` line before launching, so a
-    tailing agent knows what is running (no caller parses the
+    reader of the log knows what is running (no caller parses the
     parent's own stdout, only the child pipes returned here).
     """
     child_env = dict(os.environ if env is None else env)

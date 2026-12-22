@@ -54,13 +54,16 @@ multi-process runs (a lone process needs none, even across GPUs).
   work needs: goal, changes, what is verified, commands and log paths
   (logs outside the scratchpad), what is left. Keep it current; delete
   it when done.
-- Background a long run with its output captured (`> log 2>&1`), queue
-  suites with `&&` inside one background command, and read the verdict
-  by grepping the log, never from a `tail` of a run you have not seen
-  in full. Let the run's own completion signal reach you. **Never poll
-  with `until ! pgrep -f "tests/test_x"`**: the pattern matches the
-  polling shell itself. If a process check is unavoidable, bracket the
-  pattern (`tes[t]_x`) and cap the iterations.
+- Send the output of any test that steps the solver, a single script
+  included, to a log (`> log 2>&1`): one script can print tens of
+  kilobytes, and what reaches the conversation is reread at every later
+  turn. Run a long one in the background, suites queued with `&&` in
+  one command, and look at nothing until its own completion signal
+  arrives. **Take the verdict from the exit status and a `grep` of the
+  log for failures**, then read the lines around a failure, not the
+  whole log; a `tail` alone can miss one. A `pgrep -f` wait matches its
+  own shell: do without, or bracket the pattern (`tes[t]_x`) and cap
+  the loop.
 - While a suite runs, change only docstrings and comments: each script
   is a subprocess, so a behaviour change leaves the verdict covering no
   single tree.
