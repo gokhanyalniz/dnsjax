@@ -38,6 +38,10 @@ Their equations and conventions:
 
 ## Scripts
 
+Each script's module docstring is its manual. `solver_benchmark.py`,
+`node_benchmark.py`, `pallas_solve_profile.py` and `gds_probe.py` take
+`--cpu-smoke`, which checks the script itself at a tiny size on a CPU.
+
 Performance, in [`scripts/performance/`](scripts/performance/); none
 of them changes how a simulation runs:
 
@@ -60,6 +64,9 @@ Functionality checks, in [`scripts/diagnostics/`](scripts/diagnostics/):
 | `gds_probe.py` | cluster diagnostic for the snapshot's GPUDirect Storage path: whether it engages, and what limits its transfer rate |
 | `base_coupling_spectrum.py` | how far the solver's base-flow coupling moves a streamwise-independent mode's spectrum from its profile-independent value, against two forms of the coupling that differ from it by a gradient |
 | `snapshot_holes.py` | whether every byte of an archive written while the filesystem was failing reached it: the holes left in the archive's sparse layout, each placed by member, component, rows and writing devices, from metadata alone, with a sparse probe file as the control |
+
+Run `snapshot_holes.py` on the filesystem the run wrote to: a copy made
+without preserving holes stores them as zeros and always passes.
 
 ## Tests
 

@@ -81,9 +81,9 @@ multi-process runs (a lone process needs none, even across GPUs).
 - Commit a reusable, valuable tool a session writes (a check, a
   harness, a converter) rather than leave it in the scratchpad or
   `~/.cache`: in `lab/scripts/<topic>/` (`scripts/` if a solver user
-  needs it), its docstring the manual, with a line in the script index
-  and the README that list its directory, so a later session reruns
-  it, not rebuilds it.
+  needs it), its docstring the manual, with a line in the README that
+  lists its directory (for `scripts/`, in its `CLAUDE.md` too), so a
+  later session reruns it, not rebuilds it.
 
 ## Documentation rules
 
