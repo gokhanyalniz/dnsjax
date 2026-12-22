@@ -66,6 +66,7 @@ Functionality checks, in [`scripts/diagnostics/`](scripts/diagnostics/):
 | `base_coupling_spectrum.py` | how far a streamwise-independent mode's spectrum moves with the base profile under the solver's convective base-flow coupling and under the rotational and exact-gradient forms built beside it; on Taylor–Couette the eigenvalues whole, for comparison with an independent solve |
 | `base_coupling_energy.py` | the energy bookkeeping and the operator norms of the convective and rotational base-flow coupling forms on the solver's wall-normal grid, JAX-free |
 | `mean_mode_residual.py` | the bulk residual of the self-advection's mean streamwise term on a plane channel's snapshots, beside the gap between the applied and the wall-shear driving force it accounts for, JAX-free |
+| `mean_stress_forms.py` | on wall-normal grids of any size, coarse ones included, runs of plane Poiseuille and Taylor–Couette flow with the mean mode's force formed in the solver's way and in five others, and the accuracy of that force from the direct and from the adjoint wall-normal derivative |
 | `snapshot_holes.py` | whether every byte of an archive written while the filesystem was failing reached it: the holes left in the archive's sparse layout, each placed by member, component, rows and writing devices, from metadata alone, with a sparse probe file as the control |
 
 Run `snapshot_holes.py` on the filesystem the run wrote to: a copy made

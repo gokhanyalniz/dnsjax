@@ -216,20 +216,57 @@ fails after `$t = 88$` in three; at ``nr = 33`` both complete every
 seed, their mean dissipations within 3 %; at ``nr = 17`` both fail.
 The cause is spatial in both flows: halving ``dt`` delays the
 convective failures by two to three time units, and in the channel
-``cnab2`` fails as ``iterative-cn`` does.  There the force that holds
-the bulk drifts to the wrong sign first, and its gap to the wall-shear
-estimate of :mod:`dnsjax.flows.wall_bounded.plane_poiseuille` is the
-bulk residual `$b$` of the self-advection's mean-mode streamwise term
-(``lab/scripts/diagnostics/mean_mode_residual.py``, which states and
-measures it), zero for a summation-by-parts pair, which `$D_1$` and the
+``cnab2`` fails as ``iterative-cn`` does.  Under the default scheme
+`$\delta$` is the only dynamical difference between the two forms, so
+the rotational coupling's survival on that grid rests on its defect.
+
+What the coarse channel fails on is the wall-normal shape of the mean
+mode's force, which the solver takes from the rotational
+self-advection's own mean.  The bulk residual `$b$` of that force
+(``lab/scripts/diagnostics/mean_mode_residual.py`` states and measures
+it) is zero for a summation-by-parts pair, which `$D_1$` and the
 Clenshaw-Curtis weights are not: rotationally `$b$` changes sign and
 stays within `$1.5\times10^{-3}$`, convectively it keeps its sign and
 grows from `$1.4\times10^{-3}$` at `$t = 5$` to `$4.0\times10^{-2}$` at
-`$t = 30$`.  The residual is the self-advection's under either
-coupling, and under the default scheme `$\delta$` is the only dynamical
-difference between the two forms, so the rotational coupling's survival
-on that grid rests on its defect.  Whether the same residual drives the
-annular failure is not measured.
+`$t = 30$`.  That growth accompanies the failure without causing it:
+with `$b$` removed at every evaluation each seed still fails, within
+3.5 time units of when it did.  With the force formed instead as
+`$W^{-1} D_1^T W \tau_i$`, `$\tau_i = \sum_{\mathbf{k}\neq 0}
+\mathrm{Re}(v_{\mathbf{k}}^* u_{i,\mathbf{k}})$`, whose bulk vanishes
+identically and whose work on the mean is minus the mean shear's
+production, every seed completes.  On the annulus that force alone is
+not enough.  Seeds completed (or the times of failure) and the mean
+dissipation over the laminar one from `$t = 20$`, ``iterative-cn``
+(``lab/scripts/diagnostics/mean_stress_forms.py``, which defines the
+forms):
+
+==============================  ==================  ===========
+form                            completed           dissipation
+==============================  ==================  ===========
+plane Poiseuille, ``ny = 33``, to `$t = 60$`
+---------------------------------------------------------------
+the solver's                    0 of 6 (14 to 32)
+its bulk residual removed       0 of 6 (15 to 29)
+the mean split out (below)      0 of 6 (13 to 25)
+rotational coupling             6 of 6              3.1 to 4.3
+adjoint mean force              6 of 6              3.2 to 3.8
+the mean split out, adjoint     6 of 6              2.3 to 2.6
+plane Poiseuille, ``ny = 65``, to `$t = 60$`
+---------------------------------------------------------------
+the solver's                    4 of 4              4.5 to 5.0
+adjoint mean force              4 of 4              4.0 to 4.2
+Taylor-Couette, ``nr = 25``, to `$t = 40$`
+---------------------------------------------------------------
+the solver's                    0 of 4 (21 to 23)
+rotational coupling             4 of 4              19.6 to 23.1
+adjoint mean force              2 of 4 (10, 12)     12.0 to 13.2
+the mean split out, adjoint     4 of 4              14.7 to 17.2
+==============================  ==================  ===========
+
+Under a constant pressure gradient the channel's verdicts are the same
+(four seeds, the solver's and the adjoint force).  No form that
+completes the coarse channel reaches the dissipation of the resolved
+one: completing a run is no measure of its accuracy.
 
 Rejected:
 
@@ -250,12 +287,26 @@ Rejected:
 - splitting the instantaneous mean out of the physical product, the
   convective coupling to `$\mathbf{U} + \bar{\mathbf{u}}'$` in
   ``get_rhs``: it would remove the same defect about a turbulent mean
-  and for the total-field flows, but needs a collective per RHS, changes
-  the triad the rotational form conserves pointwise, and cannot be
-  formed for the curved pipe.  The self-advection
+  and for the total-field flows, but it fails the coarse channel as the
+  solver's form does (above), needs a collective per RHS, changes the
+  triad the rotational form conserves pointwise, and cannot be formed
+  for the curved pipe.  The self-advection
   `$\mathbf{u}'\times\boldsymbol{\omega}'$` therefore keeps
   `$\delta(\bar{\mathbf{u}}'; \cdot)$`, the defect about the
-  instantaneous mean profile.
+  instantaneous mean profile;
+- the adjoint mean force (above; the annulus's azimuthal one is
+  `$W^{-1}(D_1 - 1/r)^T W \tau_\theta$`): it helps only on grids too
+  coarse to resolve the flow, and every resolved run would pay for it in
+  accuracy.  At ``fd_order = 8``, the mean profile that a smooth stress
+  drives is 9 times further off than with the direct derivative on the
+  channel's Chebyshev grid (`$4.2\times10^{-5}$` against
+  `$4.7\times10^{-6}$` at ``ny = 49``, `$1.8\times10^{-7}$` against
+  `$2.0\times10^{-8}$` at 97), and converges at about second order on
+  its tanh grid (`$8.8\times10^{-6}$` against `$5.1\times10^{-8}$` at
+  97).  On the pipe the force does not converge near the axis
+  (relative error 0.04 at every ``nr`` from 33 to 97, half-CGL).  A
+  12th-order `$D_1$` in the adjoint alone fails the coarse channel by
+  `$t = 3$`.  (``mean_stress_forms.py accuracy`` prints these.)
 
 **The base-flow coupling's cost.**  The coupling is formed in two
 parts, each inside a pass its caller makes anyway.  In the right-hand
