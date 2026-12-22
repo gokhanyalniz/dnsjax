@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 
+from _fd_path import fd_path
 from _live import run_live
 
 sys.stdout.reconfigure(line_buffering=True)
@@ -662,7 +663,7 @@ def _save_retry(np, jax, snapshot, state, d: str) -> None:
     real_fsync = os.fsync
 
     def spy_fsync(fd):
-        synced.append(os.readlink(f"/proc/self/fd/{fd}"))
+        synced.append(fd_path(fd))
         real_fsync(fd)
 
     calls = dict.fromkeys(names, 0)

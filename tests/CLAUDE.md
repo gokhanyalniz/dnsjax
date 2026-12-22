@@ -42,6 +42,8 @@ half of the same name in `lab/tests/`.
   `lab/tests/response/_common.py`.
 - A launch across two hosts simulates the second one with
   `_fake_host.py` (gloo or the MPI collectives alike).
+- A test that names an open descriptor's file uses `_fd_path.fd_path`:
+  macOS has no `/proc`.
 - A script covering core and lab flows is split in two of one name:
   the shared runner in `tests/_<name>.py`, free of side effects at
   import; the core rows in `tests/test_<name>.py`; the lab rows in

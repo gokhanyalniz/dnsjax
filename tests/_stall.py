@@ -27,6 +27,8 @@ import sys
 import time
 from pathlib import Path
 
+from _fd_path import fd_path
+
 from dnsjax import run_status
 
 #: The lag of the other processes behind process 0, in seconds.
@@ -41,12 +43,13 @@ _stalls = os.environ.get("OMPI_COMM_WORLD_RANK", "0") == os.environ.get(
 
 
 def fsync_name(fd) -> str:
-    """The file name behind *fd* (an ``os.fsync`` argument), or ``""``."""
-    try:
-        n = fd if isinstance(fd, int) else fd.fileno()
-        return Path(os.readlink(f"/proc/self/fd/{n}")).name
-    except (OSError, AttributeError, ValueError):
-        return ""
+    """The file name behind *fd*, an ``os.fsync`` argument.
+
+    Raises where it cannot be named (:func:`_fd_path.fd_path`): an
+    unnamed file would leave the stall, or the error, unapplied, and
+    the case would report a hang that nothing caused.
+    """
+    return Path(fd_path(fd)).name
 
 
 def _stalling(fd) -> None:
