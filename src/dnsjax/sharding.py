@@ -92,8 +92,12 @@ reorders them (ranks interleaved across nodes) it is another
 communicator, opened too.  Those programs read host values, which are
 copied at once, so they would open it on this thread anyway; opening
 it here does not rest on that.  ``tests/test_mpi_communicators.py``
-runs both failing patterns, the second launch on an interleaved
-two-host layout.
+runs both failing patterns, on one host and on an interleaved two-host
+layout.  Over a group nothing opened, a rank may still open its
+communicator on the launching thread and then wait there for a peer
+that was refused (observed in 5 of 8 four-rank launches with JAX 0.11.2
+and Open MPI 5.0.11 on macOS), so one refusal is what its controls ask
+for.
 
 **Keeping the communicators alive at exit.**  The mesh is held in
 JAX's global state (``jax.set_mesh``) for the life of the process,

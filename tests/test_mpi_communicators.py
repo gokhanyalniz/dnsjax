@@ -7,8 +7,8 @@ initialized MPI: a collective first over its group anywhere else dies
 was initialized from``) and the run hangs (the why: its docstring).
 
 One four-rank launch (``mpirun -np 4``, a ``(2, 2)`` mesh, the MPI
-collectives) runs the two patterns that put a collective off that
-thread, first on the solver mesh, where each must work:
+collectives) runs the two patterns that can put a collective off that
+thread, on the solver mesh, where each must work:
 
 - **in-program maxima**: ``solvers._factor_checked`` with the
   cross-device maxima of its measures taken in the same program;
@@ -17,11 +17,15 @@ thread, first on the solver mesh, where each must work:
   issues -- an ``all_to_all`` and a ``ppermute`` along each axis, a
   ``psum`` over the whole mesh.
 
-Then, as controls, the same two patterns over the mesh's diagonal
-pairs, a device group the solver never uses and so nothing opened:
-each must be refused, or the cases above prove nothing.
+As controls, the same two patterns run over the mesh's diagonal pairs,
+a device group the solver never uses and so nothing opened: each must
+be refused, or the cases above prove nothing.  Which thread a rank's
+collective lands on is the runtime's choice, so one refusal is enough:
+a rank whose collective stayed on the launching thread waits in it for
+its refused peer.  Each control therefore has a launch of its own,
+which the first rank refused ends by leaving with an error.
 
-A second launch puts the odd ranks on a simulated second host
+A further launch puts the odd ranks on a simulated second host
 (``_fake_host.py``).  The mesh then groups each node's devices, so the
 id-ordered group ``jax.experimental.multihost_utils`` gathers over --
 the wall-clock stop's ``any_process``, the snapshot barrier, the
@@ -33,9 +37,9 @@ reversed order, which nothing opens, is the control (each on one row
 of the block: ``psum_w``).  Where the namespaces cannot be made the
 launch is skipped with a notice.
 
-Each launch must also exit 0, the guard of the communicators kept
-alive at exit (the same Design notes, "Keeping the communicators alive
-at exit").
+A launch of cases must also exit 0, the guard of the communicators
+kept alive at exit (the same Design notes, "Keeping the communicators
+alive at exit").
 
 Needs ``mpirun``, coreutils ``timeout`` and the MPIwrapper library the
 MPI collectives load (``docs/cpu-collectives.md``); without the
@@ -87,8 +91,17 @@ _HOST_CASES = (
 _HOST_CONTROLS = ("two hosts: control pending psum, reversed order",)
 
 
-def _child(two_hosts: bool) -> None:
-    """One rank: build the mesh as the solver does, run every case."""
+#: What one launch runs: a set of cases, or a single control.
+_MESH, _HOSTS = "mesh", "hosts"
+
+
+def _child(part: str) -> None:
+    """One rank: build the mesh as the solver does, run *part*.
+
+    *part* is :data:`_MESH` or :data:`_HOSTS`, the cases on the solver
+    mesh without or with the simulated second host, or the name of one
+    control.
+    """
     from dnsjax.parameters import padded_res, params
 
     params.phys.system = "plane-couette"
@@ -113,8 +126,7 @@ def _child(two_hosts: bool) -> None:
         print(f"RESULT {rank} {case} | {status} | {detail}", flush=True)
 
     if jax.config.jax_cpu_collectives_implementation != "mpi":
-        cases = _HOST_CASES + _HOST_CONTROLS if two_hosts else _CASES
-        for case in cases + (() if two_hosts else _CONTROLS):
+        for case in {_MESH: _CASES, _HOSTS: _HOST_CASES}.get(part, (part,)):
             emit(case, "skipped", "the run is not on the MPI collectives")
         return
 
@@ -125,6 +137,9 @@ def _child(two_hosts: bool) -> None:
             text = " ".join(str(exc).split())
             status = "refused" if _REFUSAL in text else "error"
             emit(case, status, text[:160])
+            if status == "refused" and case == part:
+                # mpirun then ends the ranks waiting for this one.
+                os._exit(1)
             return
         emit(case, "ok", note or "")
 
@@ -203,7 +218,14 @@ def _child(two_hosts: bool) -> None:
         # pending.
         return jax.lax.psum(b[:1], "w")
 
-    if two_hosts:
+    if part in _HOST_CONTROLS:
+        reversed_ = one_d(jax.devices()[::-1])
+        jax.set_mesh(reversed_)
+        attempt(part, pending(reversed_, psum_w))
+        jax.set_mesh(sharding.mesh)
+        return
+
+    if part == _HOSTS:
         ids = [d.id for d in jax.devices()]
         order = [d.id for d in sharding.mesh.devices.flat]
         if order != ids:
@@ -227,13 +249,28 @@ def _child(two_hosts: bool) -> None:
             return ""
 
         attempt(_HOST_CASES[2], agree)
-        reversed_ = one_d(jax.devices()[::-1])
-        jax.set_mesh(reversed_)
-        attempt(_HOST_CONTROLS[0], pending(reversed_, psum_w))
-        jax.set_mesh(sharding.mesh)
         return
 
     mesh = sharding.mesh
+    if part in _CONTROLS:
+        # Axis "b" pairs the solver grid's diagonals, which are neither
+        # an np0 group nor an np1 group.
+        grid = mesh.devices
+        diagonal = Mesh(
+            np.array([[grid[0, 0], grid[1, 1]], [grid[0, 1], grid[1, 0]]]),
+            ("a", "b"),
+            axis_types=(AxisType.Explicit, AxisType.Explicit),
+        )
+        jax.set_mesh(diagonal)
+        run = (
+            in_program(band_on(diagonal, P("b", None, None, None)))
+            if part == _CONTROLS[0]
+            else pending(diagonal, lambda b: jax.lax.psum(b, "b"))
+        )
+        attempt(part, run)
+        jax.set_mesh(mesh)
+        return
+
     attempt(
         "in-program maxima",
         in_program(band_on(mesh, P("np0", "np1", None, None))),
@@ -245,24 +282,6 @@ def _child(two_hosts: bool) -> None:
     attempt(
         "pending psum mesh",
         pending(mesh, lambda b: jax.lax.psum(b, ("np0", "np1"))),
-    )
-
-    # The controls: axis "b" pairs the solver grid's diagonals, which
-    # are neither an np0 group nor an np1 group.
-    grid = mesh.devices
-    diagonal = Mesh(
-        np.array([[grid[0, 0], grid[1, 1]], [grid[0, 1], grid[1, 0]]]),
-        ("a", "b"),
-        axis_types=(AxisType.Explicit, AxisType.Explicit),
-    )
-    jax.set_mesh(diagonal)
-    attempt(
-        "control in-program maxima",
-        in_program(band_on(diagonal, P("b", None, None, None))),
-    )
-    attempt(
-        "control pending psum",
-        pending(diagonal, lambda b: jax.lax.psum(b, "b")),
     )
 
 
@@ -284,6 +303,8 @@ def _verdicts(stdout: str) -> dict[str, list[tuple[str, str]]]:
         if not record.startswith("RESULT "):
             continue
         line = record.splitlines()[0]
+        if line.count("|") < 2:
+            continue  # cut short by the end of a control's launch
         head, status, detail = (p.strip() for p in line.split("|", 2))
         case = head.split(" ", 2)[2]
         seen.setdefault(case, []).append((status, detail))
@@ -291,23 +312,22 @@ def _verdicts(stdout: str) -> dict[str, list[tuple[str, str]]]:
 
 
 def _judge(
-    res: subprocess.CompletedProcess,
-    cases: tuple[str, ...],
-    controls: tuple[str, ...],
+    res: subprocess.CompletedProcess, cases: tuple[str, ...]
 ) -> tuple[int, list[tuple[str, str]]]:
-    """``(passed, failures)`` of one launch's cases and controls."""
+    """``(passed, failures)`` of one launch of *cases*.
+
+    Every rank must report every case ``ok``, and the launch exit 0.
+    """
     seen = _verdicts(res.stdout)
     passed = 0
     failures: list[tuple[str, str]] = []
-    for case in cases + controls:
+    for case in cases:
         got = seen.get(case, [])
         statuses = {status for status, _ in got}
-        control = case in controls
-        want = "refused" if control else "ok"
         if statuses == {"skipped"}:
             print(f"  SKIP  {case}: {got[0][1]}")
             continue
-        if len(got) == _RANKS and statuses == {want}:
+        if len(got) == _RANKS and statuses == {"ok"}:
             print(f"  PASS  {case}")
             passed += 1
             continue
@@ -316,13 +336,8 @@ def _judge(
                 f"{len(got)} of {_RANKS} ranks reported (exit "
                 f"{res.returncode}; 124 is a hang)"
             )
-        elif control and "ok" in statuses:
-            reason = (
-                "ran on the launching thread, so the cases above prove "
-                "nothing: the test can no longer detect the failure"
-            )
         else:
-            bad = next(d for s, d in got if s != want)
+            bad = next(d for s, d in got if s != "ok")
             reason = f"{sorted(statuses)}: {bad}"
         print(f"  FAIL  {case}: {reason}")
         failures.append((case, reason))
@@ -331,12 +346,36 @@ def _judge(
     return passed, failures
 
 
+def _judge_control(
+    res: subprocess.CompletedProcess, case: str
+) -> tuple[int, list[tuple[str, str]]]:
+    """``(passed, failures)`` of one control's launch: a rank refused."""
+    got = _verdicts(res.stdout).get(case, [])
+    statuses = {status for status, _ in got}
+    if statuses == {"skipped"}:
+        print(f"  SKIP  {case}: {got[0][1]}")
+        return 0, []
+    if "refused" in statuses:
+        print(f"  PASS  {case}")
+        return 1, []
+    if statuses == {"ok"}:
+        reason = (
+            "ran on the launching thread on every rank that reported, so "
+            "the cases above prove nothing: the test can no longer detect "
+            "the failure"
+        )
+    else:
+        reason = (
+            f"no rank refused: {got or 'none reported'} (exit "
+            f"{res.returncode}; 124 is a hang)"
+        )
+    print(f"  FAIL  {case}: {reason}")
+    return 0, [(case, reason)]
+
+
 def main() -> int:
     if "--child" in sys.argv:
-        _child(two_hosts=False)
-        return 0
-    if "--child-two-hosts" in sys.argv:
-        _child(two_hosts=True)
+        _child(sys.argv[sys.argv.index("--child") + 1])
         return 0
     if shutil.which("mpirun") is None or shutil.which("timeout") is None:
         print("mpirun and coreutils timeout are needed")
@@ -365,15 +404,29 @@ def main() -> int:
         "--oversubscribe",
     ]
     launch += ["-np", str(_RANKS)]
-    try:
-        res = run_live(
-            [*launch, sys.executable, __file__, "--child"],
-            env=env,
-            timeout=_TIMEOUT + 60,
-        )
-    except subprocess.TimeoutExpired:
-        return report(0, [("launch", "outlived its backstop")])
-    passed, failures = _judge(res, _CASES, _CONTROLS)
+
+    passed = 0
+    failures: list[tuple[str, str]] = []
+
+    def run(part: str, env: dict[str, str], wrap=lambda child: child) -> None:
+        """Launch *part* and add its verdicts."""
+        nonlocal passed
+        try:
+            res = run_live(
+                [*launch, *wrap([sys.executable, __file__, "--child", part])],
+                env=env,
+                timeout=_TIMEOUT + 60,
+            )
+        except subprocess.TimeoutExpired:
+            failures.append((part, "outlived its backstop"))
+            return
+        cases = {_MESH: _CASES, _HOSTS: _HOST_CASES}.get(part)
+        more, also = _judge(res, cases) if cases else _judge_control(res, part)
+        passed += more
+        failures.extend(also)
+
+    for part in (_MESH, *_CONTROLS):
+        run(part, env)
 
     with tempfile.TemporaryDirectory(prefix="mpi_communicators_") as tmp:
         boot_id = _fake_host.write_boot_id(Path(tmp))
@@ -381,23 +434,14 @@ def main() -> int:
         if why is not None:
             print(f"  SKIP  two hosts: {why}")
             return report(passed, failures)
-        child = [sys.executable, __file__, "--child-two-hosts"]
         two_env = {
             **env,
             "DNSJAX_TEST_SECOND_HOST": "rank % 2",
             "DNSJAX_TEST_BOOT_ID": str(boot_id),
         }
-        try:
-            res = run_live(
-                [*launch, *_fake_host.wrap(child)],
-                env=two_env,
-                timeout=_TIMEOUT + 60,
-            )
-        except subprocess.TimeoutExpired:
-            failures.append(("two hosts", "outlived its backstop"))
-            return report(passed, failures)
-    more, also = _judge(res, _HOST_CASES, _HOST_CONTROLS)
-    return report(passed + more, failures + also)
+        for part in (_HOSTS, *_HOST_CONTROLS):
+            run(part, two_env, _fake_host.wrap)
+    return report(passed, failures)
 
 
 if __name__ == "__main__":

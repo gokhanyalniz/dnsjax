@@ -89,8 +89,9 @@ _SCRIPTS: list[Row] = [
     # wedge, a regrid resume) -- not a SLOW row.
     ("test_host_placement.py", (), MPI, 1800),
     ("test_laminar_smoke.py", (), MPI + SLOW, 3600),
-    # Under 10 s: two 4-rank launches, the second over a simulated
-    # second host, no stepping -- not a SLOW row.
+    # About 10 s: 4-rank launches without stepping, one of the cases
+    # and one per control, on one host and over a simulated second one
+    # -- not a SLOW row.
     ("test_mpi_communicators.py", (), MPI, 1800),
     # Multi-device, and specifically on the np1 (k_x / axial) axis:
     # every entry runs at the runner default --np 1 otherwise, which
