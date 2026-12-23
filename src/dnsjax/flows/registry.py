@@ -138,6 +138,7 @@ GLOBAL_FIELDS: tuple[tuple[str, str], ...] = (
     ("outs", "stats_precision"),
     ("outs", "snapshot_pad_width"),
     ("outs", "snapshot_embed_stats"),
+    ("outs", "snapshot_embed_carry"),
     ("outs", "snapshot_save_initial"),
     ("outs", "snapshot_save_final"),
     ("outs", "snapshot_write_mode"),

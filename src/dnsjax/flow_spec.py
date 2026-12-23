@@ -210,7 +210,7 @@ class FlowSpec:
     ``CARRIED_FIELDS`` names the solver state's trailing slots past the
     ``n_components`` physical ones (the pipe's spin-quad differences),
     which ``from_solver_basis`` drops and ``outs.snapshot_embed_carry``
-    stores as the snapshot's ``carry/`` member; absent, there are none.
+    stores in the snapshot's ``carry/`` member; absent, there are none.
 
     ``n_components`` is the leading state-axis size (3 velocity
     components unless the flow carries more); the snapshot writer and

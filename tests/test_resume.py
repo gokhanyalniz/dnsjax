@@ -68,6 +68,12 @@ Two layers:
    without it re-derives the fields from the velocity and lands
    measurably off that run (``CARRY_REDERIVED_MIN``).  A resume that
    re-grids re-derives them too.
+4. **The ``cnab2`` history** (the same member): on a Cartesian, a pipe
+   and a Kolmogorov run, a resume from a snapshot at step 5 lands on the
+   uninterrupted run's step 10 to round-off, also with a change of
+   ``dt`` pending at the snapshot.  One without the member, or with
+   another ``step.implicit_mean_coupling``, says so and starts with
+   ``iterative-cn``.
 
 Run as a script::
 
@@ -215,6 +221,46 @@ PIPE_ARGS: list[str] = [
 # each bound sits more than two decades from both.
 CARRY_RESTORED_TOL = 1e-12
 CARRY_REDERIVED_MIN = 1e-9
+
+# The ``cnab2`` history: per flow, ten steps from a random IC with a
+# snapshot at the fifth, and the fields its ``carry/`` member names.
+# Couette adapts ``dt`` at every step, so the ratio of the first resumed
+# step to the stored one is not 1.
+_HISTORY = [f"previous_nonlinear_{i}" for i in range(3)]
+HISTORY_ARGS: list[str] = [
+    *("--step.scheme", "cnab2"),
+    *("--step.dt", str(DT)),
+    *("--init.random_amplitude", "0.1"),
+    *("--init.random_seed", "1"),
+    *("--outs.it_snapshot", "5"),
+    *("--stop.check_laminarization", "False"),
+]
+HISTORY_FLOWS: dict[str, tuple[list[str], list[str]]] = {
+    "plane-couette": (
+        [
+            *("--phys.re", "400", "--res.nx", "8"),
+            *("--res.ny", "17", "--res.nz", "8"),
+            *("--step.adaptive", "True", "--step.dt_max", "0.1"),
+            *("--step.cfl_cadence", "1", "--step.dt_threshold", "0"),
+            *("--step.dt_max_change", "1.05"),
+        ],
+        _HISTORY,
+    ),
+    "pipe": (
+        [
+            *("--phys.re", "1800", "--geo.lz", "5", "--res.nz", "8"),
+            *("--res.nr", "17", "--res.ntheta", "8"),
+        ],
+        ["d_phi", "d_omega", *_HISTORY],
+    ),
+    "kolmogorov": (
+        [
+            *("--phys.re", "50", "--res.nx", "8"),
+            *("--res.ny", "8", "--res.nz", "8"),
+        ],
+        _HISTORY,
+    ),
+}
 
 
 # ── unit test ────────────────────────────────────────────────────────
@@ -1205,6 +1251,91 @@ def run_carry_integration(timeout: float) -> str | None:
     return None
 
 
+def run_history_integration(timeout: float) -> str | None:
+    """The ``cnab2`` history in ``carry/``: written, resumed, declined."""
+    import numpy as np
+
+    from dnsjax.snapshot_meta import read_snapshot_meta, snapshot_carry_offsets
+
+    restored = "Resume: cnab2 history restored"
+    declined = "Resume: no usable cnab2 history"
+    with tempfile.TemporaryDirectory() as tmp:
+
+        def run(name: str, args: list[str]):
+            work = os.path.join(tmp, name)
+            os.makedirs(work)
+            return work, _run_dnsjax(work, args, timeout)
+
+        def off(work: str, reference) -> float:
+            """The state at it = 10 against the uninterrupted run's."""
+            return float(
+                np.linalg.norm(_final_spectral(work, 2) - reference)
+                / np.linalg.norm(reference)
+            )
+
+        for system, (flow, names) in HISTORY_FLOWS.items():
+            args = ["--phys.system", system, *flow, *HISTORY_ARGS]
+            # Past it = 10 at the smallest step either run takes.
+            args += ["--stop.max_sim_time", "0.2"]
+            full, res = run(f"{system}-full", args)
+            if res.returncode != 0:
+                return _fail(f"history: {system} uninterrupted", res)
+            mid = os.path.join(full, "state00001.tar")
+            meta = read_snapshot_meta(mid)
+            if meta.get("carried") != names:
+                return f"history: {system} snapshot names {meta['carried']}"
+            pending = meta["previous_dt"] != meta["params"]["step"]["dt"]
+            if pending != ("--step.adaptive" in flow):
+                return f"history: {system} change of dt pending: {pending}"
+            initial = os.path.join(full, "state00000.tar")
+            if snapshot_carry_offsets(initial) is not None:
+                return f"history: {system} IC snapshot has a carry/ member"
+            reference = _final_spectral(full, 2)
+
+            resume = [*args, "--init.snapshot", mid]
+            if pending:  # the adapted step, not the flag's
+                at = resume.index("--step.dt")
+                del resume[at : at + 2]
+            work, res = run(f"{system}-resumed", resume)
+            if res.returncode != 0:
+                return _fail(f"history: {system} resume", res)
+            if restored not in res.stdout:
+                return f"history: {system} resume did not restore it"
+            diff = off(work, reference)
+            print(f"  history: {system} resumed vs uninterrupted {diff:.2e}")
+            if diff > CARRY_RESTORED_TOL:
+                return f"history: {system} resume off by {diff:.2e}"
+            if system != "plane-couette":
+                continue
+
+            # Without the member, and with one formed under the other
+            # split of the coupling: a first step with iterative-cn.
+            bare, res = run(
+                "bare", [*args, "--outs.snapshot_embed_carry", "False"]
+            )
+            if res.returncode != 0:
+                return _fail("history: knob-off run", res)
+            source = os.path.join(bare, "state00001.tar")
+            if snapshot_carry_offsets(source) is not None:
+                return "history: knob-off snapshot has a carry/ member"
+            at = resume.index("--init.snapshot") + 1
+            without = [*resume[:at], source, *resume[at + 1 :]]
+            other = [*resume, "--step.implicit_mean_coupling", "False"]
+            for tag, extra in (("without", without), ("other split", other)):
+                work, res = run(tag, extra)
+                if res.returncode != 0:
+                    return _fail(f"history: resume {tag}", res)
+                if declined not in res.stdout or restored in res.stdout:
+                    return f"history: resume {tag} did not decline it"
+                if tag == "without":
+                    diff = off(work, reference)
+                    print(f"  history: {system} without it {diff:.2e}")
+                    if diff < CARRY_REDERIVED_MIN:
+                        return f"history: only {diff:.2e} off without it"
+    print("  PASS  cnab2 history: member, resume, declined")
+    return None
+
+
 if __name__ == "__main__":
     from dnsjax.bootstrap import _VALID_PLATFORMS
 
@@ -1252,6 +1383,7 @@ if __name__ == "__main__":
     if not cli.unit_only:
         results.append(("resume lineage", run_integration(cli.timeout)))
         results.append(("carried fields", run_carry_integration(cli.timeout)))
+        results.append(("cnab2 history", run_history_integration(cli.timeout)))
 
     failures = [(n, r) for n, r in results if r is not None]
     sys.exit(report(len(results) - len(failures), failures))

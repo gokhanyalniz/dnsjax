@@ -46,7 +46,7 @@ Three subcommands:
     - ``baseline``: ``mNNNN_p`` (perturbed) / ``mNNNN_b`` (the parent
       re-seeded through the same tool at zero amplitude, so the pair
       differs by the perturbation alone -- a parent snapshot can carry
-      solver state a seed does not, the pipe's ``carry/`` member);
+      solver state a seed does not, the ``carry/`` member);
       combination ``u_p - u_b``.
     - ``none``: perturbed members only; the background turbulence
       only cancels in the plain ensemble mean (slowest convergence).

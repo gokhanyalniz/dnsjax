@@ -24,6 +24,7 @@ sys.stdout.reconfigure(line_buffering=True)
 NX, NY, NZ = 8, 8, 8  # nx // 2 = 4 (shardable by 1, 2, 4)
 SEED = 1234
 T_SAVE, IT_SAVE = 1.5, 7
+DT_SAVE = 0.1 / 3  # the CN/AB2 history's step, not a short decimal
 ISNAP_SAVE = 7  # snapshot-lineage index round-tripped via metadata
 STATS_SAVE = {"D": -3.5, "E": 1.25}  # embedded _dnsjax_stats.json values
 
@@ -386,11 +387,31 @@ def _worker(
     tshape = _true_shape(system, ny)
     vshard = NamedSharding(sharding.mesh, sharding.spec_vector_shard)
 
+    if action in ("save", "roundtrip", "load") and not _periodic(system):
+        # What the geometry module records in a run; without a grid the
+        # carried fields are declined.
+        from dnsjax.fd import grid_nodes
+        from dnsjax.parameters import derived_params
+
+        derived_params.wall_normal_grid = grid_nodes(
+            snapshot.wall_regrid_geometry(), ny, None, 1.5, 1.0, 2.0
+        ).tolist()
+
     if action in ("save", "roundtrip"):
         ref_true = _make_reference(np, tshape)
         state_np = _embed_true_into_padded(ref_true, padded_shape, system)
         state = jax.device_put(state_np, vshard)
-        snapshot.save_snapshot(state, T_SAVE, IT_SAVE, d)
+        # Twice the state in reverse component order, so that a field
+        # returned under another's name or from ``state/`` shows.
+        snapshot.save_snapshot(
+            state,
+            T_SAVE,
+            IT_SAVE,
+            d,
+            carry=jax.device_put(2.0 * state_np[::-1], vshard),
+            carry_names=snapshot.cnab2_history_names(len(state_np)),
+            previous_dt=DT_SAVE,
+        )
         _check_slab_placement(state, snapshot, sharding)
         # The state must survive its own save: nothing in the write
         # path may donate or mutate the caller's array (``__main__``
@@ -614,6 +635,15 @@ def _worker(
     assert np.array_equal(got, reference), "loaded state mismatch"
     assert t == T_SAVE, (t, T_SAVE)
     assert it == IT_SAVE, (it, IT_SAVE)
+
+    # The carried fields, by name: the last two, in the other order.
+    names = snapshot.cnab2_history_names(len(reference))
+    carry = snapshot.load_snapshot_carry(d, (names[-1], names[-2]))
+    assert np.array_equal(np.asarray(carry), 2.0 * reference[:2]), (
+        "loaded carried fields mismatch"
+    )
+    assert snapshot.load_snapshot_carry(d, (names[0], "other")) is None
+    assert snapshot.read_metadata(d)["previous_dt"] == DT_SAVE
 
     _check_standard_tools(d, ref_true, system)
 

@@ -2,7 +2,8 @@
 
 Exercises the host (non-GDS) I/O path:
 
-- save -> load equality for ``walled`` and ``periodic`` layouts;
+- save -> load equality for ``walled`` and ``periodic`` layouts, of the
+  state and of the solver-carried fields, which are read by name;
 - **np-agnostic** resume: save at one ``(np0, np1)`` configuration,
   load at a different one (why it works: the ``snapshot`` docstring);
 - the snapshot is a single uncompressed tar wrapping a zarr3 store,

@@ -159,20 +159,30 @@ Solver-carried fields (optional ``carry/``)
 -------------------------------------------
 A second zarr3 array beside ``state``, in the same native layout and
 per-component chunking, holds state the **solver** carries beyond the
-velocity.  Only the pipe family's default scheme has any: two
-spin-quad difference halves it evolves rather than re-derives
-(``_cylindrical_stepping._imm_iteration_vw``; the metadata key
-``carried`` names them).  They are solver-internal: the stored state is
-the physical velocity, and nothing outside the solver's resume reads
-``carry/``.  With it a resumed run continues its trajectory to
-round-off; without it -- an older snapshot, one a script rewrote, or
-``outs.snapshot_embed_carry = False`` -- the resume re-derives the two
-fields from the velocity, a one-off truncation-sized change.  So does
-a resume that changes any trajectory-defining parameter
+velocity.  The metadata key ``carried`` names its fields, in order:
+
+- under ``step.scheme = "cnab2"``, the nonlinear term of the step
+  before the state (``previous_nonlinear_{i}``, one per component, in
+  the solver basis), which the scheme's Adams-Bashforth part weights by
+  that step's size, the key ``previous_dt``;
+- on the pipe family under its default scheme, the two spin-quad
+  difference halves it evolves rather than re-derives (``d_phi``,
+  ``d_omega``; ``_cylindrical_stepping._imm_iteration_vw``).
+
+They are solver-internal: the stored state is the physical velocity,
+and nothing outside the solver's resume reads ``carry/``.  With it a
+resumed run continues its trajectory to round-off.  Without it -- an
+initial condition, an older snapshot, one a script rewrote, or
+``outs.snapshot_embed_carry = False`` -- the resume starts without a
+history, by one ``iterative-cn`` step (``TimeStepping``), and re-derives
+the pipe's two fields from the velocity, a one-off truncation-sized
+change.  So does a resume that changes any trajectory-defining parameter
 (``__main__``): the stored fields belong to the trajectory they were
-evolved on, and a re-grid or an index-preserving ``geo.lz`` /
-``geo.m0`` change would pair them with a velocity whose modes now mean
-something else.
+evolved on, and a re-grid or an index-preserving ``geo.lz`` / ``geo.m0``
+change would pair them with a velocity whose modes now mean something
+else.  The history also belongs to the ``step.implicit_mean_coupling``
+it was formed under, since that decides which terms it holds.  A changed
+``step.dt`` keeps it: the first step weights it by the ratio of the two.
 
 Resolution changes at load
 --------------------------
@@ -1297,6 +1307,7 @@ def _metadata(
     isnap: int | None = 0,
     carried: tuple[str, ...] = (),
     *,
+    previous_dt: float | None = None,
     layout: StoredLayout | None = None,
     n_components: int | None = None,
 ) -> dict:
@@ -1312,7 +1323,8 @@ def _metadata(
     mapped back by readers via
     :func:`dnsjax.flows.registry.internalize_stored` /
     ``stored_value``.  *carried* names the optional ``carry/`` fields
-    (key ``carried``, present only with them).
+    (key ``carried``, present only with them), and *previous_dt* is the
+    step a CN/AB2 history among them belongs to.
 
     With *layout* the shape, grid and dump are the layout's (and
     *n_components* the stored array's), and its ``extra`` entries are
@@ -1344,6 +1356,8 @@ def _metadata(
     }
     if carried:
         meta["carried"] = list(carried)
+    if previous_dt is not None:
+        meta["previous_dt"] = previous_dt
     if layout is not None:
         meta.update(layout.extra)
     return meta
@@ -1850,6 +1864,7 @@ def save_snapshot(
     isnap: int | None = 0,
     carry: Array | None = None,
     carry_names: tuple[str, ...] = (),
+    previous_dt: float | None = None,
     layout: StoredLayout | None = None,
     pressure: Array | None = None,
 ) -> None:
@@ -1887,6 +1902,9 @@ def save_snapshot(
         Optional solver-carried fields, ``(len(carry_names),
         *spec_shape)`` in the state's own sharding, written as the
         ``carry/`` member (module docstring); ``None`` writes none.
+    previous_dt:
+        The time step before *t*, which a CN/AB2 history among *carry*
+        needs to be weighted by; ``None`` with no history.
     layout:
         ``None`` (a snapshot of this run) or the
         :class:`StoredLayout` of a reduced-resolution one: *state* is
@@ -1931,6 +1949,7 @@ def save_snapshot(
             it,
             isnap,
             carry_names if n_carry else (),
+            previous_dt=previous_dt if n_carry else None,
             layout=layout,
             n_components=n_components,
         )
@@ -2026,30 +2045,39 @@ def load_snapshot(
     return state, meta["t"], meta["it"]
 
 
-def load_snapshot_carry(path: str | Path) -> Array | None:
-    r"""The snapshot's solver-carried fields, or ``None``.
+def cnab2_history_names(n_components: int) -> tuple[str, ...]:
+    """The ``carried`` names of the CN/AB2 history, one per component."""
+    return tuple(f"previous_nonlinear_{i}" for i in range(n_components))
 
-    ``None`` when the archive has no ``carry/`` member, and when any
-    axis differs from the current run's: the stored fields were evolved
-    on the old grid, so a re-gridded resume re-derives them instead (the
-    module docstring; ``__main__`` also declines them on any
+
+def load_snapshot_carry(
+    path: str | Path, names: tuple[str, ...]
+) -> Array | None:
+    r"""The snapshot's solver-carried fields *names*, or ``None``.
+
+    ``None`` when the archive's ``carry/`` member does not hold them
+    all (it may hold others, or not exist), and when any axis differs
+    from the current run's: the stored fields were evolved on the old
+    grid, so a re-gridded resume does without them (the module
+    docstring; ``__main__`` also declines them on any
     trajectory-defining change).  Otherwise the fields in the solver
-    layout, ``(n_carried, *spec_shape)``, through the same engines and
+    layout, ``(len(names), *spec_shape)``, through the same engines and
     reshard as :func:`load_snapshot`.
     """
     path = Path(path)
     offsets = snapshot_carry_offsets(path)
-    if offsets is None:
-        return None
     meta = read_metadata(path)
+    held = meta.get("carried") or []
+    if offsets is None or not set(names) <= set(held):
+        return None
+    offsets = {i: offsets[held.index(name)] for i, name in enumerate(names)}
     comp_shape = tuple(meta["native_shape"][1:])
     # The judgement ``__main__._interpolate_if_needed`` makes for the
     # state (``same_wall_grid``), so the two never disagree about a
     # regrid.
-    same_grid = (
-        comp_shape == _true_spec_shape()
-        and meta.get("wall_normal_grid") is not None
-        and same_wall_grid(meta)
+    same_grid = comp_shape == _true_spec_shape() and (
+        _is_periodic()
+        or (meta.get("wall_normal_grid") is not None and same_wall_grid(meta))
     )
     if not same_grid:
         return None

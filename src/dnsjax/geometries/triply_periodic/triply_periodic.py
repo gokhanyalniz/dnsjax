@@ -657,9 +657,13 @@ def build_triply_periodic_stepper(
         flow.ab2_kappa = jnp.asarray(kappa, dtype=sharding.float_type)
         _dt_box[0] = new_dt
 
-    def reset_ab2_kappa() -> None:
-        """Reset the AB2 step ratio to 1 (one step after ``set_dt``)."""
-        flow.ab2_kappa = jnp.ones((), dtype=sharding.float_type)
+    def reset_ab2_kappa(ratio: float = 1.0) -> None:
+        """Set the AB2 step ratio: 1 one step after ``set_dt``.
+
+        *ratio* is ``dt`` over the previous step's, for a resume whose
+        ``dt`` differs from that of the history it restored.
+        """
+        flow.ab2_kappa = jnp.asarray(ratio, dtype=sharding.float_type)
 
     return (
         init_state_bound,

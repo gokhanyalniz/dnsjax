@@ -106,7 +106,7 @@ map to them as follows.
 | Triton lowering does not regress on GPU-less machines | `tests/test_banded_solver.py` (CUDA-lowering rows) |
 | The whole time step lowers for CUDA with its Triton kernels, every core wall-bounded geometry and both schemes, on one device and on a `(2, 2)` mesh | `tests/test_cuda_lowering.py` |
 | Per-geometry operators and matvecs match independent NumPy constructions | `tests/test_cartesian.py`, `tests/test_cylindrical.py`, `tests/test_annular.py` |
-| Snapshots round-trip, resume across any device count, and carry lineage; a pipe-family resume under `iterative-cn` continues the uninterrupted run to round-off | `tests/test_snapshot.py`, `tests/test_resume.py` |
+| Snapshots round-trip, resume across any device count, and carry lineage; a resume continues the uninterrupted run to round-off, under `cnab2` and on the pipe too, where the snapshot holds what the solver carries beside the velocity | `tests/test_snapshot.py`, `tests/test_resume.py` |
 | `dnsjax-info` extracts a snapshot's two JSON members alone, and its raw view is the stored metadata byte for byte | `tests/test_snapshot_info.py`, `tests/test_snapshot.py` |
 | Host-built arrays reach the devices without JAX's cross-process gather, at setup, in every flow family | `tests/test_host_placement.py` |
 | A run spans nodes: each `np1` group stays on one node whatever order the launcher numbers the ranks in, and a two-host run reproduces the one-host statistics and snapshot | `tests/test_device_grid.py` |

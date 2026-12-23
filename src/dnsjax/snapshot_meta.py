@@ -441,8 +441,9 @@ def _member_offsets(
 def snapshot_carry_offsets(path: str | Path) -> dict[int, int] | None:
     """Byte offsets of the optional ``carry/`` chunks, or ``None``.
 
-    ``None`` when the archive has none (every snapshot but a
-    pipe-family one written with ``outs.snapshot_embed_carry``).  The
+    ``None`` when the archive has none (an initial condition, a run
+    with ``outs.snapshot_embed_carry`` off, and one whose solver
+    carries nothing: ``iterative-cn`` outside the pipe family).  The
     chunks are checked like the state's: a contiguous ``0..N-1`` range,
     ``N`` the metadata's ``carried`` count, each exactly one component
     of ``native_shape[1:]``.

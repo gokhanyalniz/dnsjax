@@ -822,7 +822,7 @@ def _imm_iteration_vw(
     state in their own right, only the part of the evolved quad the
     velocity does not determine, so nothing outside the stepper reads
     them (``from_solver_basis`` drops them); a snapshot stores them
-    separately so that a resume continues exactly
+    separately so that a resume continues to round-off
     (``outs.snapshot_embed_carry``).  The measured orders and residuals:
     Design notes, "Carrying the difference halves".
 

@@ -1247,17 +1247,18 @@ class Outputs(BaseModel):
             "(_dnsjax_stats.json member)."
         ),
     )
-    # Pipe family only (the flows whose default ``res.consistent_imm``
-    # scheme carries solver state beyond the velocity): two more fields
-    # on a pipe snapshot's three.  What the ``carry/`` member holds, what
-    # a resume without it does, and its resume rules:
-    # :mod:`dnsjax.snapshot`.
+    # What the ``carry/`` member holds, what a resume without it does,
+    # and its resume rules: :mod:`dnsjax.snapshot`.
     snapshot_embed_carry: bool = Field(
         default=True,
         description=(
-            "Embed the solver's two carried fields in every snapshot "
-            "(carry/ member), so a resume continues exactly; False "
-            "saves their space and re-derives them on resume."
+            "Embed what the solver carries from step to step beside "
+            "the velocity (carry/ member), so that a resume continues "
+            "to round-off: under cnab2 the previous step's nonlinear "
+            "term, as large as the state itself (a snapshot of twice "
+            "the size), and on the pipe two fields more. False saves "
+            "the space; a cnab2 resume then takes its first step with "
+            "iterative-cn, and the pipe re-derives its two fields."
         ),
     )
     snapshot_save_initial: bool = Field(
@@ -1405,9 +1406,15 @@ class TimeStepping(BaseModel):
       **One** expensive nonlinear/FFT evaluation per step; the previous
       nonlinear RHS is carried by the main loop, primed while
       ``iterative-cn`` takes the first integration step (``step_cnab2``
-      in ``timestep.py``).  Explicit *self-advection*, so ``dt`` is
-      advective-CFL-limited -- a net win (~3x fewer FFTs) on
-      CFL-limited (turbulent) runs.
+      in ``timestep.py``).  Snapshots store that RHS and its ``dt``
+      (``outs.snapshot_embed_carry``), so a resume goes on with
+      ``cnab2`` and continues the run to round-off.  A resume that
+      finds none, or none it may use (:mod:`dnsjax.snapshot`,
+      "Solver-carried fields"), starts like a new run: it departs from
+      the uninterrupted one by the difference between the two schemes
+      over one step.
+      Explicit *self-advection*, so ``dt`` is advective-CFL-limited --
+      a net win (~3x fewer FFTs) on CFL-limited (turbulent) runs.
 
       Wall-bounded caveat and coupling corrector.  The nonlinear term
       includes the *linear* base-flow coupling, formed convectively,

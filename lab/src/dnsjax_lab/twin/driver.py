@@ -70,6 +70,10 @@ start mode is decided by two files -- the partner of
   (:class:`dnsjax.parameters.Termination`): to end a member restarted
   mid-horizon where it was meant to, set ``--stop.max_sim_time`` to what
   is left.
+  Under ``cnab2`` both states take their first step with
+  ``iterative-cn``, as a new pair does: the pair's snapshots hold the
+  velocity alone (no ``carry/``, whatever ``outs.snapshot_embed_carry``
+  says).
 - partner exists, no ``twin.json`` -> error (either a resume in a
   directory missing its member record, or a fresh start pointed at a
   twin run's own output; copy the reference tar out to seed a fresh
@@ -1809,7 +1813,7 @@ def run(
     while (
         t < t_stop
         and not out_of_time
-        and (fixed_corrector or last_error < params.step.corrector_tolerance)
+        and (fixed_corrector or last_error <= params.step.corrector_tolerance)
         and not laminarized
         and request is None
     ):

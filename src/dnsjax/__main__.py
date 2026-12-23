@@ -150,9 +150,13 @@ takes the snapshot's embedded parameters as a layer
 the trajectory (``t`` / ``it`` / ``isnap`` inherited) or starts a NEW
 one, and when a recorded section nothing installed here registers
 refuses it; the banner names a section resumed past under
-``init.force_resume``.  When the current wall-normal grid differs from
-the snapshot's, ``_interpolate_if_needed`` interpolates the state at
-load time (the interpolation methods: :mod:`dnsjax.fd`).
+``init.force_resume``.  What the solver carries from step to step
+beyond the state (the pipe's two extra fields, ``cnab2``'s previous
+nonlinear term) comes from the snapshot too, and one line says whether
+it did (:mod:`dnsjax.snapshot`, "Solver-carried fields").  When the
+current wall-normal grid differs from the snapshot's,
+``_interpolate_if_needed`` interpolates the state at load time (the
+interpolation methods: :mod:`dnsjax.fd`).
 
 Run status
 ----------
@@ -218,6 +222,7 @@ from .extensions import (
 from .flows.registry import (
     annular_systems,
     cylindrical_systems,
+    stored_value,
     walled_systems,
 )
 from .param_surface import print_resolved_parameters
@@ -443,6 +448,7 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     # Whether a snapshot's stored solver-carried fields may replace the
     # re-derived ones (no trajectory-defining change; see below).
     carry_restorable: bool = False
+    history_restorable: bool = False
     isnap_start: int = params.init.isnap0
 
     if params.init.snapshot is not None and is_snapshot_file(
@@ -469,6 +475,17 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         # Continuation vs new trajectory (the ``Initiation`` docstring).
         changes = trajectory_defining_changes(meta["params"])
         carry_restorable = not changes
+        # The CN/AB2 history further needs the split of the linear
+        # coupling it was formed under.
+        history_restorable = carry_restorable and (
+            stored_value(
+                meta["params"],
+                params.phys.system,
+                "step",
+                "implicit_mean_coupling",
+            )
+            in (None, params.step.implicit_mean_coupling)
+        )
         if changes and not params.init.force_resume:
             sharding.print(
                 "Resume: trajectory-defining parameters changed; "
@@ -602,18 +619,27 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     carried_names: tuple[str, ...] = tuple(
         getattr(_flow_mod, "CARRIED_FIELDS", ())
     )
-    embed_carry: bool = bool(carried_names) and bool(
-        getattr(params.outs, "snapshot_embed_carry", False)
-    )
+    # Under ``cnab2`` the solver also carries the previous step's
+    # nonlinear term, ``rhs_prev`` below, and that step's ``dt``, which
+    # is ``None`` until there is one.
+    from .snapshot import cnab2_history_names
 
-    def _save_numbered_snapshot(state, t, it, snap_stats, isnap, carry=None):
+    is_cnab2: bool = params.step.scheme == "cnab2"
+    history_names: tuple[str, ...] = cnab2_history_names(n_physical)
+    rhs_prev = None
+    previous_dt: float | None = None
+
+    def _save_numbered_snapshot(
+        state, t, it, snap_stats, isnap, solver_state=None
+    ):
         """Write ``state{isnap}.tar`` and return the next ``isnap``.
 
         Stats are embedded per ``outs.*``.  *state* is the physical
         view -- the on-disk basis is physical components (see the
-        component-basis boundary); *carry* the solver-carried slots,
-        embedded as the ``carry/`` member under
-        ``outs.snapshot_embed_carry`` (``None``: none).
+        component-basis boundary); *solver_state* the same state in the
+        solver basis, whose carried fields go into the ``carry/``
+        member with the CN/AB2 history (``outs.snapshot_embed_carry``;
+        ``None``: no member).
         """
         from .snapshot import save_snapshot
 
@@ -626,17 +652,34 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             name,
             stats=(snap_stats if params.outs.snapshot_embed_stats else None),
             isnap=isnap,
-            carry=carry if embed_carry else None,
-            carry_names=carried_names,
+            **(
+                _carried(solver_state)
+                if solver_state is not None
+                and params.outs.snapshot_embed_carry
+                else {}
+            ),
         )
         status.snapshot_written(name, t, it)
         return isnap + 1
 
-    def _carried(solver_state):
-        """The solver state's carried slots (``None`` if it has none)."""
-        if solver_state.shape[0] == n_physical:
-            return None
-        return solver_state[n_physical:]
+    def _carried(solver_state) -> dict:
+        """``save_snapshot``'s arguments for what the solver carries."""
+        names, fields = (), []
+        if solver_state.shape[0] > n_physical:
+            names += carried_names
+            fields.append(solver_state[n_physical:])
+        if previous_dt is not None:
+            names += history_names
+            fields.append(rhs_prev)
+        if not fields:
+            return {}
+        return {
+            "carry": fields[0]
+            if len(fields) == 1
+            else jnp.concatenate(fields),
+            "carry_names": names,
+            "previous_dt": previous_dt,
+        }
 
     # Reduced-resolution snapshots (``[lowres]``, :mod:`dnsjax.lowres`):
     # built once and only when enabled, since the pressure operator it
@@ -672,9 +715,10 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     fixed_corrector: bool = params.step.corrector_iterations > 0
 
     # Adaptive CFL controller (``step.adaptive``; the module docstring,
-    # "Diagnostic streams"): ``kappa_pending`` tracks the one step that
+    # "Diagnostic streams").  ``kappa_pending`` tracks the one step that
     # runs with the AB2 ratio ``dt_new/dt_old`` before
-    # ``reset_ab2_kappa`` restores 1 (see ``TimeStepping``).
+    # ``reset_ab2_kappa`` restores 1 (see ``TimeStepping``), after an
+    # adaptive change or a resume at another ``dt``.
     adaptive: bool = params.step.adaptive
     cfl_cadence: int = params.step.cfl_cadence
     kappa_pending: bool = False
@@ -764,22 +808,22 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     # physical view.
     state = to_solver_basis(state)
 
-    # A resumed state's carried slots: ``to_solver_basis`` derived them
-    # from the velocity; the snapshot's own (``carry/``) replace them
-    # only when no trajectory-defining parameter changed (why: the
-    # :mod:`dnsjax.snapshot` docstring, "Solver-carried fields"), and
+    # What the solver carries beyond the state's physical components
+    # comes from the snapshot's ``carry/`` member, only when no
+    # trajectory-defining parameter changed (why: the
+    # :mod:`dnsjax.snapshot` docstring, "Solver-carried fields");
     # :func:`dnsjax.snapshot.load_snapshot_carry` re-checks the grid.
-    if params.init.snapshot is not None and state.shape[0] > n_physical:
-        from .snapshot import load_snapshot_carry
+    # Without it ``to_solver_basis`` has derived the slots from the
+    # velocity.  The CN/AB2 history follows below, after the priming call.
+    from .snapshot import load_snapshot_carry
 
+    if params.init.snapshot is not None and state.shape[0] > n_physical:
         stored = (
-            load_snapshot_carry(params.init.snapshot)
+            load_snapshot_carry(params.init.snapshot, carried_names)
             if carry_restorable
             else None
         )
-        if stored is not None and stored.shape[0] == (
-            state.shape[0] - n_physical
-        ):
+        if stored is not None:
             state = jnp.concatenate([state[:n_physical], stored])
             sharding.print(
                 "Resume: solver-carried fields restored from the snapshot."
@@ -807,18 +851,42 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     # The priming call (state discarded) computes that history at
     # ``u^0`` and compiles ``step_cnab2`` outside the benchmark window;
     # the first *time step* is then iterative CN, which is
-    # self-starting (the loop's ``it > it0`` guard).  The steppers
-    # donate their array arguments, so every pre-loop call that must
-    # keep ``state`` / ``rhs_prev`` alive passes ``jnp.copy``-ies; the
-    # main loop rebinds and needs none.
-    scheme: str = params.step.scheme
-    is_cnab2: bool = scheme == "cnab2"
+    # self-starting.  A resume that finds the previous step's term in
+    # its snapshot takes that instead: its first step is ``cnab2`` like
+    # the next, at the ratio of its ``dt`` to that step's.  It is read
+    # after the priming call, so that the call never holds both.  The
+    # steppers donate their array arguments, so every pre-loop call
+    # that must keep ``state`` / ``rhs_prev`` alive passes
+    # ``jnp.copy``-ies; the main loop rebinds and needs none.
+    self_start: bool = is_cnab2
     if is_cnab2:
         # RHS-shaped: the RHS has the flow's physical components only,
         # not the state's carried slots.
         _, rhs_prev, *_ = step_cnab2(
             jnp.copy(state), jnp.zeros_like(state[:n_physical])
         )
+    if is_cnab2 and params.init.snapshot is not None:
+        stored = (
+            load_snapshot_carry(params.init.snapshot, history_names)
+            if history_restorable
+            else None
+        )
+        if stored is not None:
+            self_start = False
+            rhs_prev = stored
+            previous_dt = meta["previous_dt"]
+            if params.step.dt != previous_dt:
+                reset_ab2_kappa(params.step.dt / previous_dt)
+                kappa_pending = True
+            sharding.print("Resume: cnab2 history restored from the snapshot.")
+        else:
+            sharding.print(
+                "Resume: no usable cnab2 history in the snapshot (it "
+                "stores none, or was written on another grid, trajectory "
+                "or step.implicit_mean_coupling); the first step is "
+                "iterative-cn."
+            )
+        del stored
 
     # --- Measured stepper and the steps.dat stream ----------------------
     # The measured stepper serves two consumers: the ``steps.dat``
@@ -963,7 +1031,7 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     while (
         t < t_stop
         and not out_of_time
-        and (fixed_corrector or last_error < params.step.corrector_tolerance)
+        and (fixed_corrector or last_error <= params.step.corrector_tolerance)
         and not laminarized
         and request is None
     ):
@@ -1041,7 +1109,7 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             # before this snapshot is written (the module docstring).
             flush_all_buffers()
             isnap = _save_numbered_snapshot(
-                state_phys, t, it, snap_stats, isnap, _carried(state)
+                state_phys, t, it, snap_stats, isnap, state
             )
             last_saved_it = it
         if do_lowres:
@@ -1067,11 +1135,11 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         do_record = measure_steps and it % params.outs.it_steps == 0
         do_cfl = adaptive and it % cfl_cadence == 0
         do_measure = do_record or do_cfl
-        # CN/AB2 self-start: take the first step with the
-        # iterative-CN corrector (it needs no RHS history and is not
+        # CN/AB2 self-start: without a history, take the first step
+        # with the iterative-CN corrector (it needs none and is not
         # advective-CFL bound), then switch to CN/AB2 with the
-        # ``rhs_prev`` history the priming call above seeded at ``u^0``.
-        if is_cnab2 and it > params.init.it0:
+        # ``rhs_prev`` the priming call above seeded at ``u^0``.
+        if is_cnab2 and not (self_start and it == params.init.it0):
             if do_measure:
                 (
                     state,
@@ -1113,42 +1181,44 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
 
         t += params.step.dt
         it += 1
+        if is_cnab2:
+            previous_dt = params.step.dt
 
         # Adaptive-dt controller (the module docstring): consume the CFL
         # measured at the completed step's pre-step state (that step is
         # booked at the old dt above) and, on an accepted proposal,
         # switch the live dt.
-        if adaptive:
-            changed = False
-            if do_cfl:
-                cfl_host = float(meas["CFL"])  # host sync
-                if not math.isfinite(cfl_host):
-                    _abort_non_finite(
-                        f"non-finite CFL ({cfl_host}) at "
-                        f"t = {t:.6e}, it = {it}"
-                    )
-                new_dt = propose_dt(
-                    cfl_host,
-                    params.step.dt,
-                    cfl_target=params.step.cfl_target,
-                    dt_min=params.step.dt_min,
-                    dt_max=params.step.dt_max,
-                    dt_min_change=params.step.dt_min_change,
-                    dt_max_change=params.step.dt_max_change,
-                    dt_threshold=params.step.dt_threshold,
+        changed = False
+        if do_cfl:
+            cfl_host = float(meas["CFL"])  # host sync
+            if not math.isfinite(cfl_host):
+                _abort_non_finite(
+                    f"non-finite CFL ({cfl_host}) at t = {t:.6e}, it = {it}"
                 )
-                if new_dt != params.step.dt:
-                    set_dt(new_dt)
-                    sharding.print(
-                        f"[adaptive] t = {t:.6e}, it = {it}: "
-                        f"CFL = {cfl_host:.3f}, dt "
-                        f"{params.step.dt:.4e} -> {new_dt:.4e}"
-                    )
-                    params.step.dt = new_dt
-                    changed = True
-            if kappa_pending and not changed:
-                reset_ab2_kappa()
-            kappa_pending = changed
+            new_dt = propose_dt(
+                cfl_host,
+                params.step.dt,
+                cfl_target=params.step.cfl_target,
+                dt_min=params.step.dt_min,
+                dt_max=params.step.dt_max,
+                dt_min_change=params.step.dt_min_change,
+                dt_max_change=params.step.dt_max_change,
+                dt_threshold=params.step.dt_threshold,
+            )
+            if new_dt != params.step.dt:
+                set_dt(new_dt)
+                sharding.print(
+                    f"[adaptive] t = {t:.6e}, it = {it}: "
+                    f"CFL = {cfl_host:.3f}, dt "
+                    f"{params.step.dt:.4e} -> {new_dt:.4e}"
+                )
+                params.step.dt = new_dt
+                changed = True
+        # The ratio belongs to one step, after an adaptive change or a
+        # resume at another ``dt``.
+        if kappa_pending and not changed:
+            reset_ab2_kappa()
+        kappa_pending = changed
 
         # On-device accumulation (no host sync).
         c_sum = c_sum + c_dev
@@ -1280,9 +1350,7 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     ):
         # Flush first, checked, as before a periodic snapshot.
         flush_all_buffers()
-        isnap = _save_numbered_snapshot(
-            state_phys, t, it, stats, isnap, _carried(state)
-        )
+        isnap = _save_numbered_snapshot(state_phys, t, it, stats, isnap, state)
         last_saved_it = it
     # The final state's reduced snapshot, when it falls on the cadence.
     if (

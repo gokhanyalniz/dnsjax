@@ -46,17 +46,31 @@ field for a force-driven one. Each flow declares which
 (`FlowSpec.total_field`); the JAX-free registry lists the set as
 `dnsjax.flows.registry.total_field_systems`.
 
-The pipe (and any flow built on its stepping) can store one more array
-beside the state, `carry/`: two solver-internal fields its default time
-stepper evolves from step to step rather than deriving them from the
-velocity (the `_cylindrical_stepping` module documents them), which
-nothing that reads the state sees. With them, a resume continues the
-trajectory to round-off; without them, the solver re-derives both from
-the velocity, a one-off change of truncation size. That happens for a
-snapshot written with
-`outs.snapshot_embed_carry = false` (two fields fewer per snapshot, a
-pipe snapshot's size lower by two fifths), for one a script wrote, and
-for any resume that starts a new trajectory, a re-grid included.
+A snapshot can hold one more array beside the state, `carry/`: what the
+solver carries from one step to the next and the velocity does not
+determine. Nothing that reads the state sees it; the solver's own resume
+does, and then continues the trajectory to round-off.
+
+- Under `cnab2` it is the nonlinear term of the previous step, which the
+  scheme combines with the current one. It has as many components as the
+  state, so **a `cnab2` snapshot is twice the size of an `iterative-cn`
+  one** (on the pipe, eight fields instead of five).
+- On the pipe, and any flow built on its stepping, it is two fields that
+  the default time stepper evolves rather than deriving them from the
+  velocity (the `_cylindrical_stepping` module documents them), under
+  either scheme.
+
+`outs.snapshot_embed_carry = false` leaves the array out, where the disk
+space matters more than an exact continuation. A resume without it takes
+its first step with `iterative-cn`, as every new `cnab2` run does, and so
+departs from the uninterrupted run by the difference between the two
+schemes over that one step; the pipe re-derives its two fields from the
+velocity, a one-off change of truncation size. The same happens for a
+snapshot that a script or an older version wrote, for an initial
+condition, and for any resume that starts a new trajectory, a re-grid
+included. A line that starts with `Resume:` in the solver's output says
+which of the two a resume did. A changed `step.dt` still uses the stored
+term, weighted for the two step sizes.
 
 ### Other files in the same container
 
