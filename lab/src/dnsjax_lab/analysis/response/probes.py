@@ -97,15 +97,26 @@ class ProbeData:
 
     def mode_index(self, i2: int, i3: int) -> int:
         """Index of mode ``(i2, i3)`` along ``u``'s axis 1."""
-        hits = np.nonzero((self.modes[:, 0] == i2) & (self.modes[:, 1] == i3))[
-            0
-        ]
-        if hits.size == 0:
-            raise KeyError(
-                f"mode ({i2},{i3}) is not in this stream "
-                f"(probed: {self.modes.tolist()})"
-            )
-        return int(hits[0])
+        return _mode_index(self.modes, i2, i3)
+
+
+def _mode_index(modes: np.ndarray, i2: int, i3: int) -> int:
+    """Position of mode ``(i2, i3)`` in a stream's *modes*."""
+    pairs = [tuple(m) for m in modes.tolist()]
+    if (i2, i3) not in pairs:
+        raise KeyError(f"mode ({i2},{i3}) is not in this stream ({pairs})")
+    return pairs.index((i2, i3))
+
+
+def _whole_records(bin_path: Path, record_dtype: np.dtype, tag: str) -> int:
+    """How many whole records *bin_path* holds; a partial one is noted."""
+    n_rec, rem = divmod(bin_path.stat().st_size, record_dtype.itemsize)
+    if rem:
+        print(
+            f"[{tag}] {bin_path}: dropping a truncated trailing record "
+            f"({rem} of {record_dtype.itemsize} bytes)."
+        )
+    return n_rec
 
 
 def _check_format_version(json_path: Path, meta: dict, minimum: int) -> None:
@@ -150,12 +161,7 @@ def _layout(path: str | Path) -> tuple[Path, dict, np.dtype, int]:
         2,
     )
     record_dtype = np.dtype([("t", "<f8"), ("u", meta["value_dtype"], shape)])
-    n_rec, rem = divmod(bin_path.stat().st_size, record_dtype.itemsize)
-    if rem:
-        print(
-            f"[probes] {bin_path}: dropping a truncated trailing "
-            f"record ({rem} of {record_dtype.itemsize} bytes)."
-        )
+    n_rec = _whole_records(bin_path, record_dtype, "probes")
     return bin_path, meta, record_dtype, n_rec
 
 

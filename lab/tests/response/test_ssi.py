@@ -86,7 +86,6 @@ from dnsjax_lab.analysis.response.ensemble import (  # noqa: E402
 )
 from dnsjax_lab.analysis.response.ssi import (  # noqa: E402
     MIN_FORMAT_VERSION,
-    _discrete_lyapunov_eig,
     cross_propagators,
     identify_ssi,
     predicted_forced_variance,
@@ -96,6 +95,19 @@ from numpy.testing import assert_allclose  # noqa: E402
 
 DT = float(params.step.dt)
 DELTA = IT_PROBES * DT
+
+
+def _discrete_lyapunov_eig(e_mat: np.ndarray, q: np.ndarray) -> np.ndarray:
+    r"""Eigendecomposition closed form of `$X = E X E^H + Q$`.
+
+    With `$E = S\Lambda S^{-1}$`: `$\tilde{X}_{ij} = \tilde{Q}_{ij}
+    / (1 - \lambda_i\bar{\lambda}_j)$` in the eigenbasis.
+    """
+    lam, s = np.linalg.eig(e_mat)
+    s_inv = np.linalg.inv(s)
+    q_t = s_inv @ q @ s_inv.conj().T
+    x_t = q_t / (1.0 - lam[:, None] * np.conj(lam)[None, :])
+    return s @ x_t @ s.conj().T
 
 
 def _stable_generator(m: int, seed: int) -> np.ndarray:

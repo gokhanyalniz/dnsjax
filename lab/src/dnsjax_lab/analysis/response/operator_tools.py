@@ -33,10 +33,7 @@ float64 first, through
 they raise.  JAX is imported inside those functions only, so importing
 this module (and the Gramian path, which is NumPy/SciPy) stays
 JAX-free.  SciPy, a dependency of the lab (and of JAX), is likewise
-imported lazily; the eigendecomposition closed forms of the Lyapunov
-solves (:func:`_gramian_eig_closed_form`, the ``ssi`` module's
-``_discrete_lyapunov_eig``) are the tests' independent checks of
-SciPy's.
+imported lazily.
 
 CLI
 ---
@@ -240,21 +237,6 @@ def check_stream(op: OperatorData, probe_meta: dict, source: str) -> None:
 
 
 # ── Controllability ──────────────────────────────────────────────
-
-
-def _gramian_eig_closed_form(a: np.ndarray) -> np.ndarray:
-    r"""Lyapunov solution via the eigendecomposition closed form.
-
-    With `$A = E\Lambda E^{-1}$` and `$\tilde{X} = E^{-1} X E^{-H}$`,
-    `$AX + XA^H = -I$` becomes `$\tilde{X}_{ij} = -(E^{-1}E^{-H})_{ij}
-    / (\lambda_i + \bar{\lambda}_j)$`: the tests' independent check of
-    SciPy's Bartels-Stewart solve (less stable than it for a
-    near-defective `$A$`).
-    """
-    e_val, e_vec = np.linalg.eig(a)
-    g = np.linalg.inv(e_vec)
-    x_t = -(g @ g.conj().T) / (e_val[:, None] + np.conj(e_val)[None, :])
-    return e_vec @ x_t @ e_vec.conj().T
 
 
 def controllability_gramian(a: np.ndarray) -> np.ndarray:

@@ -96,6 +96,8 @@ from dnsjax_lab.analysis.response.ensemble import (
 from dnsjax_lab.analysis.response.probes import (
     ProbeData,
     _check_format_version,
+    _mode_index,
+    _whole_records,
     read_probes,
 )
 
@@ -142,15 +144,7 @@ class ForcingData:
 
     def mode_index(self, i2: int, i3: int) -> int:
         """Index of forced mode ``(i2, i3)`` along ``w``'s axis 1."""
-        hits = np.nonzero((self.modes[:, 0] == i2) & (self.modes[:, 1] == i3))[
-            0
-        ]
-        if hits.size == 0:
-            raise KeyError(
-                f"mode ({i2},{i3}) was not forced "
-                f"(forced: {self.modes.tolist()})"
-            )
-        return int(hits[0])
+        return _mode_index(self.modes, i2, i3)
 
 
 def read_forcing(
@@ -172,14 +166,7 @@ def read_forcing(
     modes = np.asarray(meta["modes"], dtype=int)
     m = int(meta["n_channels"])
     record_dtype = np.dtype([("t", "<f8"), ("w", "<f8", (len(modes), m, 2))])
-    # Sized read straight into the record dtype (no byte-array
-    # copies; the ``read_probes`` idiom).
-    n_rec, rem = divmod(bin_path.stat().st_size, record_dtype.itemsize)
-    if rem:
-        print(
-            f"[ssi] {bin_path}: dropping a truncated trailing record "
-            f"({rem} of {record_dtype.itemsize} bytes)."
-        )
+    n_rec = _whole_records(bin_path, record_dtype, "ssi")
     rec = streamio.read_records(
         bin_path,
         record_dtype,
@@ -353,22 +340,6 @@ def predicted_forced_variance(
 
     x = solve_discrete_lyapunov(e_mat, q_eff)
     return float(np.real(np.trace(p.conj().T @ x @ p)))
-
-
-def _discrete_lyapunov_eig(e_mat: np.ndarray, q: np.ndarray) -> np.ndarray:
-    r"""Eigendecomposition closed form of `$X = E X E^H + Q$`.
-
-    With `$E = S\Lambda S^{-1}$`: `$\tilde{X}_{ij} = \tilde{Q}_{ij}
-    / (1 - \lambda_i\bar{\lambda}_j)$` in the eigenbasis: the
-    independent check of SciPy's solve in the tests, as
-    :func:`.operator_tools._gramian_eig_closed_form` is of the
-    continuous one.
-    """
-    lam, s = np.linalg.eig(e_mat)
-    s_inv = np.linalg.inv(s)
-    q_t = s_inv @ q @ s_inv.conj().T
-    x_t = q_t / (1.0 - lam[:, None] * np.conj(lam)[None, :])
-    return s @ x_t @ s.conj().T
 
 
 # ── Pipeline ─────────────────────────────────────────────────────

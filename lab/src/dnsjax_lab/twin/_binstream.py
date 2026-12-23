@@ -27,9 +27,7 @@ time, so the indirection leaves the **on-disk layout** that of the
 records alone.
 """
 
-import json
 import os
-import shlex
 from pathlib import Path
 
 import numpy as np
@@ -39,7 +37,8 @@ from jax import numpy as jnp
 from dnsjax.param_surface import recorded_params_dump
 from dnsjax.parameters import params
 from dnsjax.sharding import sharding
-from dnsjax.snapshot_meta import git_hash, write_sidecar_json
+from dnsjax.snapshot_meta import git_hash
+from dnsjax_lab.extensions._stream import open_stream
 
 
 def perturbation_record(twin_values) -> dict:
@@ -85,8 +84,6 @@ class BinStream:
         float_type=None,
     ) -> None:
         self._fields = fields
-        self._match_keys = match_keys
-        self._sidecar = sidecar
         self.bin_path = bin_path
         self.json_path = json_path
         self.record_dtype = np.dtype(
@@ -102,65 +99,13 @@ class BinStream:
         self._nbuffer = nbuffer
         self._ts: list[float] = []
         self._idx: int = 0
-        self._open_files()
-
-    def _open_files(self) -> None:
-        """Validate/append or create the ``.bin``/``.json`` pair.
-
-        Validation runs identically on every rank (shared
-        filesystem); only the main process writes the sidecar.
-        """
-        if self.bin_path.exists() and not self.json_path.exists():
-            raise SystemExit(
-                f"[twin] {self.bin_path} exists without its "
-                f"{self.json_path.name} sidecar; move it away."
-            )
-        if self.json_path.exists():
-            with open(self.json_path) as f:
-                old = json.load(f)
-            mismatch = [
-                k for k in self._match_keys if old.get(k) != self._sidecar[k]
-            ]
-            if mismatch:
-                raise SystemExit(
-                    f"[twin] existing {self.json_path.name} does not "
-                    f"match this run (differs in: {', '.join(mismatch)}); "
-                    f"move the old {self.bin_path.name}/"
-                    f"{self.json_path.name} pair away to start a fresh "
-                    "stream."
-                )
-            n_bytes = (
-                self.bin_path.stat().st_size if self.bin_path.exists() else 0
-            )
-            n_records, rest = divmod(n_bytes, self.record_dtype.itemsize)
-            if rest:
-                raise SystemExit(self._incomplete(n_records, rest))
-            sharding.print(
-                f"[twin] appending to {self.bin_path} ({n_records} records)."
-            )
-        elif sharding.main_device:
-            # Atomic: every rank tested ``json_path.exists()`` above,
-            # so a path that exists must already be complete
-            # (:func:`~dnsjax.snapshot_meta.write_sidecar_json`).
-            write_sidecar_json(self.json_path, self._sidecar)
-
-    def _incomplete(self, n_records: int, rest: int) -> str:
-        """The refusal of a stream that ends inside a record.
-
-        The sidecar matched, so the record size is this run's, and a run
-        killed during an append leaves such a file.  Appending to it
-        would misplace every later record; cutting data is left to the
-        user, with the command that does it.
-        """
-        size = self.record_dtype.itemsize
-        path = shlex.quote(str(self.bin_path.resolve()))
-        return (
-            f"[twin] {self.bin_path} ends in an incomplete record ({rest} "
-            f"of its {size} B), as a run killed while writing it leaves it. "
-            f"Cut the file to the {n_records} whole record(s) before it, "
-            "then resume again:\n"
-            '  python3 -c "import os, sys; os.truncate(sys.argv[1], '
-            f'{n_records * size})" {path}'
+        open_stream(
+            bin_path,
+            json_path,
+            sidecar,
+            match_keys,
+            self.record_dtype.itemsize,
+            "twin",
         )
 
     def record(self, values: dict[str, Array], t: float) -> str | None:

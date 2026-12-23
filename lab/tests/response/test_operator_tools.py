@@ -57,6 +57,19 @@ NX, NY, NZ = 8, 33, 8
 # ── Analytic units ───────────────────────────────────────────────────
 
 
+def _gramian_closed_form(a: np.ndarray) -> np.ndarray:
+    r"""The solution of `$AX + XA^H = -I$` in the eigenbasis of `$A$`.
+
+    With `$A = E\Lambda E^{-1}$` and `$\tilde{X} = E^{-1} X E^{-H}$`:
+    `$\tilde{X}_{ij} = -(E^{-1}E^{-H})_{ij} / (\lambda_i +
+    \bar{\lambda}_j)$`.
+    """
+    e_val, e_vec = np.linalg.eig(a)
+    g = np.linalg.inv(e_vec)
+    x_t = -(g @ g.conj().T) / (e_val[:, None] + np.conj(e_val)[None, :])
+    return e_vec @ x_t @ e_vec.conj().T
+
+
 def test_gramian_closed_forms() -> None:
     r"""`$A = -aI \Rightarrow X = I/(2a)$`, by SciPy and the closed form.
 
@@ -66,7 +79,7 @@ def test_gramian_closed_forms() -> None:
     a_mat = -a * np.eye(r, dtype=complex)
     for x in (
         ot.controllability_gramian(a_mat),  # the SciPy solve
-        ot._gramian_eig_closed_form(a_mat),  # the independent closed form
+        _gramian_closed_form(a_mat),  # the independent closed form
     ):
         assert_allclose(x, np.eye(r) / (2 * a), atol=1e-12)
 
@@ -76,7 +89,7 @@ def test_gramian_closed_forms() -> None:
     m = rng.standard_normal((r, r)) + 1j * rng.standard_normal((r, r))
     a_mat = m - (np.max(np.linalg.eigvals(m).real) + 1.0) * np.eye(r)
     x1 = ot.controllability_gramian(a_mat)
-    x2 = ot._gramian_eig_closed_form(a_mat)
+    x2 = _gramian_closed_form(a_mat)
     assert_allclose(x1, x2, atol=1e-10)
     resid = a_mat @ x1 + x1 @ a_mat.conj().T + np.eye(r)
     assert np.max(np.abs(resid)) < 1e-12

@@ -272,6 +272,22 @@ def test_probe_stream_rejects_mismatch() -> None:
         else:
             raise AssertionError("mismatched sidecar was accepted")
 
+        # A record cut short by a killed run: refused, with the command
+        # that cuts the file back to its whole records.
+        sidecar.write_text(
+            tampered.replace('"it_probes": 2', '"it_probes": 1')
+        )
+        binary = Path(tmp) / "probes.bin"
+        size = binary.stat().st_size
+        with open(binary, "ab") as f:
+            f.write(b"torn")
+        try:
+            ProbeStream(state, tmp)
+        except SystemExit as e:
+            assert f"os.truncate(sys.argv[1], {size})" in str(e), e
+        else:
+            raise AssertionError("a torn probes.bin was appended to")
+
         sidecar.unlink()
         try:
             ProbeStream(state, tmp)
@@ -285,7 +301,7 @@ def test_sidecar_write_is_atomic() -> None:
     """The sidecar path never exists holding a partial write.
 
     Every rank tests the path while only the main process writes it,
-    in the ``_open_files`` of the probe, forcing and twin streams (the
+    in ``extensions._stream.open_stream`` for every stream (the
     race, and how often a plain ``open(path, "w")`` loses it: "Atomic
     sidecars" in the ``dnsjax.snapshot_meta`` Design notes).
 

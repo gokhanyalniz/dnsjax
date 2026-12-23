@@ -113,7 +113,6 @@ as is.
 """
 
 import hashlib
-import json
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -128,15 +127,14 @@ from jax.sharding import PartitionSpec as P
 from dnsjax.extensions import RunHooks
 from dnsjax.flows.registry import cartesian_systems, spec_for
 from dnsjax.harmonics import (
-    complex_harmonics,
     parse_mode_pairs,
-    real_harmonics,
 )
 from dnsjax.param_surface import recorded_params_dump
 from dnsjax.parameters import derived_params, params
 from dnsjax.sharding import sharding
-from dnsjax.snapshot_meta import git_hash, write_sidecar_json
+from dnsjax.snapshot_meta import git_hash
 from dnsjax_lab.extensions import force_params
+from dnsjax_lab.extensions._stream import mode_harmonics, open_stream
 from dnsjax_lab.extensions.probes import _component_labels
 
 #: Sidecar schema version.  Bumped whenever the stored *meaning*
@@ -302,17 +300,10 @@ class StochasticForcer:
         self.record_dtype = np.dtype(
             [("t", "<f8"), ("w", "<f8", (len(self.modes), self.m, 2))]
         )
-        # Axis-2 harmonics as physical wavenumbers, `$m = m_0 j$` on a
-        # wedge (the comment in ``ProbeStream.__init__``).
-        m0 = 1 if params.phys.system in cartesian_systems else params.geo.m0
-        q2 = complex_harmonics(params.res.nz) * m0
-        q3 = real_harmonics(params.res.nx)
         self._sidecar = {
             "format_version": FORMAT_VERSION,
             "modes": [[i2, i3] for i2, i3 in self.modes],
-            "wavenumbers": [
-                [int(q2[i2]), int(q3[i3])] for i2, i3 in self.modes
-            ],
+            "wavenumbers": mode_harmonics(self.modes),
             "n_channels": self.m,
             "amplitude": self.amplitude,
             "it_force": f.it_force,
@@ -337,7 +328,14 @@ class StochasticForcer:
         }
         self.bin_path = Path(directory) / "forcing.bin"
         self.json_path = Path(directory) / "forcing.json"
-        n_existing = self._open_files()
+        n_existing = open_stream(
+            self.bin_path,
+            self.json_path,
+            self._sidecar,
+            _MATCH_KEYS,
+            self.record_dtype.itemsize,
+            "force",
+        )
 
         # The record count must equal the kicks the state has been
         # through: one at every multiple of it_force below it0 (a kick
@@ -477,12 +475,8 @@ class StochasticForcer:
             column_differences,
         )
 
-        q2 = complex_harmonics(params.res.nz) * params.geo.m0
-        q3 = real_harmonics(params.res.nx)
-        m = np.array([float(q2[i2]) for i2, _ in placements])
-        kz = np.array(
-            [2.0 * np.pi * q3[i3] / params.geo.lx for _, i3 in placements]
-        )
+        m, q3 = np.array(mode_harmonics(placements), dtype=float).T
+        kz = 2.0 * np.pi * q3 / params.geo.lx
         rep = NamedSharding(sharding.mesh, P(None, None, None))
 
         def put(a: np.ndarray, dtype) -> Array:
@@ -511,51 +505,6 @@ class StochasticForcer:
             ),
             P(None, None, None),
         )
-
-    def _open_files(self) -> int:
-        """Validate/append or create the pair; return existing records.
-
-        As :meth:`dnsjax_lab.extensions.probes.ProbeStream._open_files`,
-        against this module's :data:`_MATCH_KEYS`.
-        """
-        if self.bin_path.exists() and not self.json_path.exists():
-            raise SystemExit(
-                f"[force] {self.bin_path} exists without its "
-                f"{self.json_path.name} sidecar; move it away."
-            )
-        n_existing = 0
-        if self.json_path.exists():
-            with open(self.json_path) as f:
-                old = json.load(f)
-            mismatch = [
-                k for k in _MATCH_KEYS if old.get(k) != self._sidecar[k]
-            ]
-            if mismatch:
-                raise SystemExit(
-                    "[force] existing forcing.json does not match this "
-                    f"run (differs in: {', '.join(mismatch)}); move the "
-                    "old forcing.bin/forcing.json pair away to start a "
-                    "fresh stream."
-                )
-            n_bytes = (
-                self.bin_path.stat().st_size if self.bin_path.exists() else 0
-            )
-            if n_bytes % self.record_dtype.itemsize != 0:
-                raise SystemExit(
-                    f"[force] {self.bin_path} size ({n_bytes} B) is not "
-                    f"a whole number of {self.record_dtype.itemsize}-B "
-                    "records; the file is corrupt or from another "
-                    "configuration."
-                )
-            n_existing = n_bytes // self.record_dtype.itemsize
-            sharding.print(
-                f"[force] appending to {self.bin_path} "
-                f"({n_existing} kicks recorded; PRNG advanced past "
-                "them)."
-            )
-        elif sharding.main_device:
-            write_sidecar_json(self.json_path, self._sidecar)
-        return n_existing
 
     def kick(self, state: Array, t: float) -> Array:
         r"""Apply one kick at time *t*; buffer its coefficients.
