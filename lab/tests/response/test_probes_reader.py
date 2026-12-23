@@ -140,8 +140,8 @@ def test_read_probes_truncated_and_nonmonotonic() -> None:
     """
     with tempfile.TemporaryDirectory() as tmp:
         _write_stream(tmp, np.array([0.0, 0.01, 0.005]), truncate_bytes=100)
-        data = rp.read_probes(tmp)  # prints two warnings
-        assert data.t.shape[0] == 3
+        data = rp.read_probes(tmp)  # prints two notes
+        assert_allclose(data.t, [0.0, 0.005], rtol=0)
 
 
 def test_read_probes_drops_resume_seams() -> None:
@@ -226,17 +226,26 @@ def test_read_cap_and_blocks() -> None:
                 assert "no probe samples" in str(exc), exc
             else:
                 raise AssertionError(f"empty window {window} was accepted")
-    # A resume that re-ran a segment: refused inside the window only.
-    with tempfile.TemporaryDirectory() as tmp:
-        _write_stream(tmp, np.array([0.0, 0.01, 0.02, 0.015, 0.025]))
-        try:
-            next(rp.iter_probes(tmp))
-        except ValueError as exc:
-            assert "do not rise strictly" in str(exc), exc
-        else:
-            raise AssertionError("a re-run segment was accepted")
-        got_t, _ = _concatenated(rp.iter_probes(tmp, t_min=0.021))
-        assert_allclose(got_t, [0.025], rtol=0)
+    # A resume from t = 0.01 went back over a killed run's 0.02 and
+    # 0.03: the later run's records, writes 0, 4, 5 and 6, are kept, its
+    # start row included; and one that stopped before the first did.
+    for t, writes in (
+        ([0.0, 0.01, 0.02, 0.03, 0.01, 0.02, 0.03], [0, 4, 5, 6]),
+        ([0.0, 0.01, 0.02, 0.03, 0.01, 0.02], [0, 4, 5]),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_stream(tmp, np.array(t))
+            whole = rp.read_probes(tmp)
+            assert_allclose(whole.t, np.array(t)[writes], rtol=0)
+            assert_allclose(
+                whole.u[:, 0, 0, 0].real,
+                (np.array(writes) + 1.0) * DELTA_U[0],
+            )
+            got_t, got_u = _concatenated(
+                rp.iter_probes(tmp, block_bytes=record)
+            )
+            assert np.array_equal(got_t, whole.t)
+            assert np.array_equal(got_u, whole.u)
 
 
 def _read_under_process_cap(path, mb_per_s: float) -> rp.ProbeData:

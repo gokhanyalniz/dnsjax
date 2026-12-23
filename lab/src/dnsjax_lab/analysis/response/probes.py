@@ -18,11 +18,12 @@ Conventions
   ``(0,0)`` therefore records the perturbation's instantaneous mean
   profile, and :func:`mean_profile` adds the closed-form laminar
   profile back to return the **total** streamwise mean.
-- Sample times are uniform (``t0 + k * it_probes * dt``) unless a
-  resume broke the grid: one from a snapshot off the probe cadence
-  records its initial state off the grid, and one that re-ran a
-  trajectory segment shows up as non-monotonic ``t`` and is flagged
-  with a warning (filter with ``t`` yourself in either case).
+- The records returned are one trajectory, ascending in ``t``: where a
+  resume went back over a stretch that a killed run had recorded, the
+  later run's.
+- Sample times are uniform (``t0 + k * it_probes * dt``) unless a run
+  resumed from a snapshot off the probe cadence, which records its
+  initial state off the grid (filter with ``t`` yourself).
 - A stream reaches several GB.  :func:`read_probes` holds all of it;
   :func:`iter_probes` reads it in blocks of records, in time order,
   for a single pass that holds one block at a time.  Both take
@@ -165,30 +166,23 @@ def _layout(path: str | Path) -> tuple[Path, dict, np.dtype, int]:
     return bin_path, meta, record_dtype, n_rec
 
 
-def _seam_mask(t: np.ndarray, bin_path: Path) -> np.ndarray:
-    """Which records to keep: the last of each run of equal times.
+def _kept(t: np.ndarray, bin_path: Path, tag: str) -> np.ndarray:
+    """Which records make one trajectory, ascending in *t* (a mask).
 
-    Exact-duplicate consecutive timestamps are a clean continuation's
-    seam (the :mod:`dnsjax_lab.extensions.probes` docstring); each
-    drop is noted, and non-monotonic times among the kept records (a
-    resume that re-ran a trajectory segment) are warned of and kept.
+    Where a resume went back over a stretch, the later run's records
+    (:func:`dnsjax_lab.analysis.streamio.current_rows`); of the two
+    copies at a clean continuation's seam (the
+    :mod:`dnsjax_lab.extensions.probes` docstring) the later one.  Both
+    drops are noted.
     """
-    keep = np.ones(t.size, dtype=bool)
-    if t.size > 1:
-        dup = np.diff(t) == 0.0
-        if dup.any():
-            keep[:-1][dup] = False  # keep the last of each seam
-            print(
-                f"[probes] {bin_path}: dropped {int(dup.sum())} "
-                "duplicate-timestamp record(s) (continuation-resume "
-                "seams)."
-            )
-    kept = t[keep]
-    if kept.size > 1 and not (np.diff(kept) > 0).all():
+    keep = streamio.current_rows(t, str(bin_path), tag)
+    rows = np.flatnonzero(keep)
+    seams = rows[:-1][np.diff(t[rows]) == 0.0]
+    if seams.size:
+        keep[seams] = False
         print(
-            f"[probes] {bin_path}: non-monotonic timestamps (a resume "
-            "re-ran a trajectory segment?); filter by t before "
-            "averaging."
+            f"[{tag}] {bin_path}: dropped {seams.size} "
+            "duplicate-timestamp record(s) (continuation-resume seams)."
         )
     return keep
 
@@ -221,11 +215,11 @@ def read_probes(
     Reconstructs the record dtype from the sidecar, reads every whole
     record (a truncated trailing record -- e.g. from a killed writer
     -- is dropped with a warning), and returns complex128 profiles.
-    Exact-duplicate consecutive timestamps (a clean continuation's
-    seam: the :mod:`dnsjax_lab.extensions.probes` docstring) are
-    dropped, keeping the last, with a note, so downstream consumers
-    see a uniform grid across such resumes; genuinely decreasing
-    timestamps (a re-run trajectory segment) still only warn.
+    What a resume repeats is there once, with a note: of the two
+    records at a clean continuation's seam (the
+    :mod:`dnsjax_lab.extensions.probes` docstring) the later one, and
+    of a stretch that a resume went back over the later run's, so
+    downstream consumers see a uniform grid across resumes.
 
     *read_cap* (MB/s) reads the stream by ``pread`` at most that fast
     (module docstring).  A stream too large to hold:
@@ -241,7 +235,7 @@ def read_probes(
         throttle=streamio.throttle(read_cap),
     )
     t = rec["t"].astype(np.float64)
-    keep = _seam_mask(t, bin_path)
+    keep = _kept(t, bin_path, "probes")
     if not keep.all():
         rec, t = rec[keep], t[keep]
     return _probe_data(meta, t, rec["u"])
@@ -257,7 +251,7 @@ def iter_probes(
 ) -> Iterator[ProbeData]:
     """A probe stream in blocks of records, in time order, read once.
 
-    The records :func:`read_probes` returns -- the same seams dropped,
+    The records :func:`read_probes` returns -- the same ones dropped,
     the same notes printed -- with ``t_min <= t <= t_max`` (either
     bound optional), as :class:`ProbeData` blocks of consecutive
     records, at most *block_bytes* of them and at least one record
@@ -271,17 +265,15 @@ def iter_probes(
     after its last is read.  *read_cap* as for :func:`read_probes`,
     one throttle for the whole pass.
 
-    Refused: a window holding no record (as :func:`mean_profile`
-    refuses one), and kept times inside it that do not rise strictly
-    -- a resume that re-ran a trajectory segment, whose overlap the
-    pass would count twice; raise *t_min* past it.
+    A window holding no record is refused, as :func:`mean_profile`
+    refuses one.
     """
     bin_path, meta, record_dtype, n_rec = _layout(path)
     limit = streamio.throttle(read_cap)
     t = streamio.read_column(
         bin_path, record_dtype, "t", throttle=limit
     ).astype(np.float64)
-    keep = _seam_mask(t, bin_path)
+    keep = _kept(t, bin_path, "probes")
     if t_min is not None:
         keep &= t >= t_min
     if t_max is not None:
@@ -296,12 +288,6 @@ def iter_probes(
         raise ValueError(
             f"{bin_path}: no probe samples with {t_min} <= t <= {t_max} "
             f"({covers})"
-        )
-    if rows.size > 1 and not (np.diff(t[rows]) > 0).all():
-        raise ValueError(
-            f"{bin_path}: the kept times between t = {t[rows[0]]:g} and "
-            f"{t[rows[-1]]:g} do not rise strictly (a resume re-ran a "
-            "trajectory segment); raise t_min past the overlap"
         )
     per = max(1, block_bytes // record_dtype.itemsize)
     first, last = int(rows[0]), int(rows[-1]) + 1

@@ -247,7 +247,9 @@ flow and in the pipe. A generator identified from such a run is
 $A + \mathrm{i} k_0 U_\mathrm{grid} I$, with $k_0$ the mode's wavenumber
 along the direction the grid moves in (the bundle's `mode_wn3`): every
 frequency is shifted by $k_0 U_\mathrm{grid}$, while growth rates, growth
-curves and variances are the same in both frames.
+curves and variances are the same in both frames. Each route saves both,
+`eigvals` in the frame of the run and `eigvals_lab` in the laboratory's,
+with `u_grid`, and refuses to pool runs of different frames.
 
 The fit needs $|\mathrm{Im}\,\lambda|\,\tau < \pi$ at every lag $\tau$,
 with $\lambda$ in the frame of the run. Past that it returns a wrong

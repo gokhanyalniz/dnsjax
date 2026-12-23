@@ -88,14 +88,19 @@ import numpy as np
 
 from dnsjax_lab.analysis import streamio
 from dnsjax_lab.analysis.response.ensemble import (
+    FRAME_README,
+    frame_line,
     identify_generator,
+    laboratory_frame,
     project_series,
+    run_frame,
     snap_sample_lags,
     stability_report,
 )
 from dnsjax_lab.analysis.response.probes import (
     ProbeData,
     _check_format_version,
+    _kept,
     _mode_index,
     _whole_records,
     read_probes,
@@ -152,6 +157,10 @@ def read_forcing(
 ) -> ForcingData:
     """Load a kick stream (a run directory or the ``forcing.bin``).
 
+    Kicks that a resume went back over are there once, the later run's,
+    as :func:`~dnsjax_lab.analysis.response.probes.read_probes` keeps
+    the samples.
+
     *read_cap* (MB/s) reads it by ``pread`` at most that fast
     (:mod:`dnsjax_lab.analysis.streamio`); unset, the process's cap
     applies, full speed unless one is set.
@@ -174,11 +183,9 @@ def read_forcing(
         throttle=streamio.throttle(read_cap),
     )
     t = rec["t"].astype(np.float64)
-    if n_rec > 1 and not (np.diff(t) > 0).all():
-        print(
-            f"[ssi] {bin_path}: non-monotonic kick times (a resume "
-            "re-ran a trajectory segment?); filter by t_min."
-        )
+    keep = _kept(t, bin_path, "ssi")
+    if not keep.all():
+        rec, t = rec[keep], t[keep]
     w = rec["w"][..., 0] + 1j * rec["w"][..., 1]
     return ForcingData(t=t, w=w.astype(np.complex128), modes=modes, meta=meta)
 
@@ -436,6 +443,7 @@ def identify_ssi(
     sample_lags: list[int] = []
     max_lag = 0
     windows = []
+    metas: list[dict | None] = []
     for r, fd in zip(runs, forcings, strict=True):
         pd = read_probes(r)
         check_stream(op, pd.meta, str(r))
@@ -452,7 +460,9 @@ def identify_ssi(
         windows.append(
             kick_response_windows(pd, fd, op.T_proj, i2, i3, max_lag, p, t_min)
         )
+        metas.append(pd.meta)
         del pd  # drop the full stream before reading the next run
+    u_grid = run_frame(metas)
     pairs, est_diag = cross_propagators(
         windows, sample_lags, delta, eps, demean
     )
@@ -481,6 +491,7 @@ def identify_ssi(
     return {
         "L": l_mat,
         "eigvals": report["eigvals"],
+        **laboratory_frame(report["eigvals"], op.wn[1], u_grid),
         "spectral_abscissa": report["spectral_abscissa"],
         "stable": report["stable"],
         "lags": np.asarray([tau for tau, _ in pairs]),
@@ -594,7 +605,7 @@ def main(argv: list[str] | None = None) -> int:
             "restricted to the same basis, on t_grid; G_proj: "
             "||P^H e^{tA} P||^2, what the fit measures in the "
             "noise-free linear limit; causality: ||M(0)||_2, the "
-            "estimator noise floor."
+            "estimator noise floor; " + FRAME_README
         ),
         t_grid=t_grid,
         G_id=g_id,
@@ -612,6 +623,7 @@ def main(argv: list[str] | None = None) -> int:
         f"variance measured {result['var_measured']:.3e} vs forced "
         f"prediction {result['var_forced_predicted']:.3e}."
     )
+    print(f"[ssi] {frame_line(result)}.")
     return 0
 
 

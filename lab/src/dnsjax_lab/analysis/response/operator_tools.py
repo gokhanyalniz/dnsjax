@@ -185,6 +185,17 @@ def load_operator(path: str | Path, i2: int, i3: int) -> OperatorData:
     )
 
 
+def box_lengths(cartesian: bool) -> list[tuple[str, str]]:
+    """The ``geo`` fields that set the wavenumbers: ``(public, internal)``.
+
+    A sidecar records the public names and an export the internal ones:
+    the axial length is ``geo.lz`` on the pipe and the annulus.
+    """
+    if cartesian:
+        return [("lx", "lx"), ("lz", "lz")]
+    return [("lz", "lx"), ("m0", "m0")]
+
+
 def check_stream(op: OperatorData, probe_meta: dict, source: str) -> None:
     r"""Refuse a probe stream whose coordinates *op* does not describe.
 
@@ -222,15 +233,8 @@ def check_stream(op: OperatorData, probe_meta: dict, source: str) -> None:
             f"({q2}, {q3}) in the probe stream but ({h2:.6g}, {h3:.6g}) "
             "in the operator bundle (another resolution or box)"
         )
-    # The stream's own box, under its public names: the axial length is
-    # ``geo.lz`` on the pipe and the annulus.
     p_geo = probe_meta.get("params", {}).get("geo", {})
-    pairs = (
-        [("lx", "lx"), ("lz", "lz")]
-        if cartesian
-        else [("lz", "lx"), ("m0", "m0")]
-    )
-    for public, internal in pairs:
+    for public, internal in box_lengths(cartesian):
         if public in p_geo and not np.isclose(
             float(p_geo[public]), float(geo[internal]), rtol=1e-12
         ):

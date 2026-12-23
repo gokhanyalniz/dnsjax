@@ -437,6 +437,16 @@ def test_read_forcing_errors() -> None:
             IT_PROBES,
             tmp / "none.npz",
         )
+        # Kicks that a resume went back over: the later run's are kept.
+        w = _cn_noise(rng, 6, 2)
+        again = tmp / "again"
+        again.mkdir()
+        t = np.array([0, 1, 2, 1, 2, 3]) * DELTA
+        _write_forcing_stream(again, t, w, 0.1, IT_PROBES, tmp / "none.npz")
+        data = read_forcing(again)
+        assert np.array_equal(data.t, t[[0, 3, 4, 5]])
+        assert np.array_equal(data.w[:, 0], w[[0, 3, 4, 5]])
+
         # Truncate the last record: it is dropped with a note.
         raw = (tmp / "forcing.bin").read_bytes()
         (tmp / "forcing.bin").write_bytes(raw[:-5])

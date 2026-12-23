@@ -102,8 +102,12 @@ from pathlib import Path
 import numpy as np
 
 from dnsjax_lab.analysis.response.ensemble import (
+    FRAME_README,
+    frame_line,
     identify_generator,
+    laboratory_frame,
     project_series,
+    run_frame,
     snap_sample_lags,
     stability_report,
 )
@@ -253,6 +257,7 @@ def identify_lim(
         raise ValueError("n_modes needs modes_npz (the basis to truncate)")
 
     segments: list[np.ndarray] = []
+    metas: list[dict | None] = []
     delta: float | None = None
     for path in probes:
         data = read_probes(path)
@@ -269,7 +274,9 @@ def identify_lim(
                 f"stream's {delta:g}; streams must share the cadence"
             )
         segments.append(b)
+        metas.append(data.meta)
 
+    u_grid = run_frame(metas)
     sample_lags = snap_sample_lags(lags, delta, "lim")
     pairs, est_diag = lagged_propagators(segments, sample_lags, delta)
     l_mat, fit_diag = identify_generator(pairs)
@@ -277,6 +284,7 @@ def identify_lim(
     return {
         "L": l_mat,
         "eigvals": report["eigvals"],
+        **laboratory_frame(report["eigvals"], op.wn[1], u_grid),
         "spectral_abscissa": report["spectral_abscissa"],
         "stable": report["stable"],
         "lags": np.asarray([tau for tau, _ in pairs]),
@@ -402,7 +410,7 @@ def main(argv: list[str] | None = None) -> int:
             "covariance; residuals: per-lag "
             "||e^{tau L} - M(tau)||_F/||M||_F (their growth with tau "
             "measures the whiteness hypothesis and, on a truncated "
-            "basis, the basis truncation)."
+            "basis, the basis truncation); " + FRAME_README
         ),
         t_grid=t_grid,
         G_id=g_id,
@@ -418,6 +426,7 @@ def main(argv: list[str] | None = None) -> int:
         f"{float(np.max(np.abs(g_id - g_ref) / g_ref)):.3g}, "
         f"lag residuals {np.round(result['residuals'], 4)}."
     )
+    print(f"[lim] {frame_line(result)}.")
     return 0
 
 

@@ -203,6 +203,57 @@ def stability_report(l_mat: np.ndarray) -> dict:
     }
 
 
+#: What :func:`laboratory_frame` adds to a bundle, for its ``readme``.
+FRAME_README = (
+    "u_grid: the speed of the runs' frame (nan: not recorded); "
+    "eigvals_lab: eigvals - i k_0 u_grid, the eigenvalues in the "
+    "laboratory frame, the reference operator's unless its export set "
+    "phys.u_grid."
+)
+
+
+def run_frame(metas: list[dict | None]) -> float:
+    """The ``phys.u_grid`` of the runs behind the sidecars *metas*.
+
+    NaN when one does not record it.  Runs in different frames identify
+    different generators, so a mixture is refused.
+    """
+    speeds = [
+        ((m or {}).get("params") or {}).get("phys", {}).get("u_grid")
+        for m in metas
+    ]
+    known = [float(u) for u in speeds if u is not None]
+    if known and not np.allclose(known, known[0], rtol=0, atol=1e-12):
+        raise ValueError(
+            f"the runs were recorded in frames moving at {sorted(set(known))} "
+            "(phys.u_grid); identify from runs in one frame"
+        )
+    return known[0] if known and len(known) == len(speeds) else float("nan")
+
+
+def laboratory_frame(eigvals: np.ndarray, k0: float, u_grid: float) -> dict:
+    r"""``u_grid`` and ``eigvals_lab``, for an identification's results.
+
+    A generator identified in a frame moving at *u_grid* is
+    `$A + \mathrm{i} k_0 U_\mathrm{grid} I$` (the response
+    ``README.md``, "Why the three are comparable"), *k0* the mode's
+    wavenumber along the motion (``OperatorData.wn[1]``).
+    """
+    return {"u_grid": u_grid, "eigvals_lab": eigvals - 1j * k0 * u_grid}
+
+
+def frame_line(result: dict) -> str:
+    """The least stable eigenvalue in both frames, for the summary."""
+    run = complex(result["eigvals"][0])
+    if not np.isfinite(result["u_grid"]):
+        return f"least stable eigenvalue {run:.4g} in the runs' frame"
+    return (
+        f"least stable eigenvalue {complex(result['eigvals_lab'][0]):.4g} "
+        f"in the laboratory frame, {run:.4g} in the runs' "
+        f"(phys.u_grid = {result['u_grid']:g})"
+    )
+
+
 # ── Aggregation ──────────────────────────────────────────────────
 
 
@@ -236,7 +287,9 @@ def _member_response(
         if pd.u.shape != ref.u.shape:
             raise SystemExit(
                 f"{d}: probe shape {pd.u.shape} differs from "
-                f"{ref_dir}'s {ref.u.shape}"
+                f"{ref_dir}'s {ref.u.shape}; at it_probes = 1 one "
+                "horizon can give members a step apart in length "
+                "(stop.max_sim_time), so sample less often"
             )
         if not np.allclose(pd.t - pd.t[0], t_rel, rtol=0, atol=atol):
             # ``dnsjax`` gates the probe stream on the absolute
@@ -437,6 +490,10 @@ def identify_from_responses(
     except (KeyError, ValueError) as e:
         raise SystemExit(str(e)) from e
 
+    try:
+        u_grid = run_frame([responses[j]["probe_meta"] for j in range(m)])
+    except ValueError as e:
+        raise SystemExit(str(e)) from e
     t_ref = responses[0]["t"]
     delta = float(t_ref[1] - t_ref[0])
     for j in range(m):
@@ -496,6 +553,7 @@ def identify_from_responses(
     return {
         "L": l_mat,
         "eigvals": report["eigvals"],
+        **laboratory_frame(report["eigvals"], op.wn[1], u_grid),
         "spectral_abscissa": report["spectral_abscissa"],
         "stable": report["stable"],
         "horizons": np.asarray(used),
@@ -584,7 +642,8 @@ def main(argv: list[str] | None = None) -> int:
             "(energy-orthonormal coordinates); G_id/G_ref: growth "
             "curves of L and of the reference operator restricted "
             "to the same basis, on t_grid; G_proj: ||P^H e^{tA} P||^2, "
-            "what the fit measures in the noise-free linear limit."
+            "what the fit measures in the noise-free linear limit; "
+            + FRAME_README
         ),
         t_grid=t_ref,
         G_id=g_id,
@@ -600,6 +659,7 @@ def main(argv: list[str] | None = None) -> int:
         f"{float(np.max(np.abs(g_id - g_ref) / g_ref)):.3g}, "
         f"horizon residuals {np.round(result['residuals'], 4)}."
     )
+    print(f"[ensemble] {frame_line(result)}.")
     return 0
 
 

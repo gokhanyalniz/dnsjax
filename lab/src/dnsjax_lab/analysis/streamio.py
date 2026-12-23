@@ -329,6 +329,31 @@ def _field(dtype: np.dtype, name: str) -> tuple[np.dtype, int]:
     return sub, offset
 
 
+def current_rows(
+    t: np.ndarray, where: str = "", tag: str = "twin"
+) -> np.ndarray:
+    """Which rows of a stream no later resume went back over, a mask.
+
+    *t* is the stream's time (or step) column in file order.  A row with
+    an earlier time anywhere after it belongs to a run that a resume
+    went back over: the later run wins, also past the time it reached.
+    Rows of equal time, a clean seam's two copies, are both current.
+    With *where*, the stream's name, a line opening with ``[tag]`` says
+    which rows are dropped, when any is.
+    """
+    t = np.asarray(t)
+    if t.size == 0:
+        return np.zeros(0, dtype=bool)
+    current = t <= np.minimum.accumulate(t[::-1])[::-1]
+    if where and not current.all():
+        old = t[~current]
+        print(
+            f"[{tag}] {where}: {old.size} row(s) from t = {old.min():g} to "
+            f"{old.max():g} dropped, which a later resume went back over."
+        )
+    return current
+
+
 def read_records(
     path: str | Path,
     dtype: np.dtype,

@@ -92,6 +92,8 @@ from dnsjax_lab.analysis.response.ensemble import (  # noqa: E402
     aggregate_tree,
     identify_from_responses,
     identify_generator,
+    laboratory_frame,
+    run_frame,
 )
 from numpy.testing import assert_allclose  # noqa: E402
 
@@ -476,6 +478,27 @@ def test_direct_identification() -> None:
         with np.load(out) as z:
             assert_allclose(z["G_id"], z["G_ref"], rtol=1e-6)
             assert bool(z["stable"])
+            assert np.isnan(z["u_grid"])  # the bundles record none
+            assert z["eigvals_lab"].shape == z["eigvals"].shape
+
+
+def test_laboratory_frame() -> None:
+    """A moving run's eigenvalues, back in the laboratory frame."""
+    lam = np.array([-0.1 + 0.7j, -0.3 - 1.2j])
+    k0, u_grid = 1.5, 0.4
+    metas = [{"params": {"phys": {"u_grid": u_grid}}}] * 2
+    assert run_frame(metas) == u_grid
+    got = laboratory_frame(lam + 1j * k0 * u_grid, k0, u_grid)
+    assert_allclose(got["eigvals_lab"], lam, rtol=1e-14)
+    assert got["u_grid"] == u_grid
+    for unrecorded in ([None, metas[0]], [{"params": {}}]):
+        assert np.isnan(run_frame(unrecorded))
+    try:
+        run_frame([metas[0], {"params": {"phys": {"u_grid": 0.0}}}])
+    except ValueError as e:
+        assert "one frame" in str(e), e
+    else:
+        raise AssertionError("runs of two frames were pooled")
 
 
 # ── Runner ───────────────────────────────────────────────────────────

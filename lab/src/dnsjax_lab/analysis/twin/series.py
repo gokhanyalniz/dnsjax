@@ -52,6 +52,7 @@ import numpy as np
 
 from dnsjax.analysis import read_dat  # re-exported
 from dnsjax.parameters import Outputs
+from dnsjax_lab.analysis import streamio
 
 #: Oldest ``twin.json`` schema this reader understands
 #: (``dnsjax_lab.twin.driver.TWIN_FORMAT_VERSION`` is the writer's).
@@ -86,13 +87,7 @@ def kept_rows(t: np.ndarray, where: str = "") -> np.ndarray:
     t = np.asarray(t)
     if t.size == 0:
         return np.arange(0)
-    current = t <= np.minimum.accumulate(t[::-1])[::-1]
-    if where and not current.all():
-        old = t[~current]
-        print(
-            f"[twin] {where}: {old.size} row(s) from t = {old.min():g} to "
-            f"{old.max():g} dropped, which a later resume went back over."
-        )
+    current = streamio.current_rows(t, where)
     rows = np.flatnonzero(current)
     return rows[np.insert(np.diff(t[rows]) > 0, 0, True)]
 

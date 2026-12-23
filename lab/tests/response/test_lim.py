@@ -75,6 +75,8 @@ validate_parameters()
 padded_res.set_padded_resolution(params)
 configure_jax_platform(platform_from_argv())
 
+import json  # noqa: E402
+import shutil  # noqa: E402
 import tempfile  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -343,6 +345,20 @@ def test_identify_lim_files_and_cli() -> None:
         err = np.linalg.norm(result["L"] - l_syn) / np.linalg.norm(l_syn)
         assert err < 1e-6, err
         assert max(result["residuals"]) < 1e-8
+
+        # Two streams in different frames hold different generators.
+        other = tmp / "other_frame"
+        shutil.copytree(run_det, other)
+        for run, u_grid in ((run_det, 0.0), (other, 0.5)):
+            meta = json.loads((run / "probes.json").read_text())
+            meta["params"] = {"phys": {"u_grid": u_grid}}
+            (run / "probes.json").write_text(json.dumps(meta))
+        try:
+            identify_lim([run_det, other], 3, 0, op_npz, lags=[2 * DELTA])
+        except ValueError as e:
+            assert "one frame" in str(e), e
+        else:
+            raise AssertionError("streams of two frames were pooled")
 
         # Stationary OU stream through the CLI (default demeaning).
         run_ou = tmp / "run_ou"
