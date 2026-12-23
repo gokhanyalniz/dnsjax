@@ -29,6 +29,8 @@ with NumPy (no solver), this pins:
 6. **``map_records``** maps without a throttle, reads on demand with
    one, and refuses a file without a complete record; **``paced``**
    charges whole files only under a cap.
+7. **``stream_pair``** names a stream's two files from its directory or
+   either of them.
 
 Usage::
 
@@ -197,6 +199,18 @@ def test_process_cap() -> None:
         _raises(lambda bad=bad: sio.throttle(bad), ValueError)
     assert sio.throttle() is None  # nothing set by a refusal
     print("process cap: OK")
+
+
+def test_stream_pair() -> None:
+    """The two files of a stream, from its directory or either file."""
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        both = d / "probes.bin", d / "probes.json"
+        for path in (d, *both):
+            assert sio.stream_pair(path, "probes") == both, path
+        # A renamed copy is never taken for the stream beside it.
+        copy = d / "probes.bin.old"
+        assert sio.stream_pair(copy, "probes")[0] == copy
 
 
 def test_read_records() -> None:

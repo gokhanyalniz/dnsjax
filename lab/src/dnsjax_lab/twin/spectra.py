@@ -60,10 +60,8 @@ fixed and small (:data:`_NBUFFER`).
 from pathlib import Path
 
 from dnsjax.harmonics import complex_harmonics, real_harmonics
-from dnsjax.param_surface import recorded_params_dump
 from dnsjax.parameters import params
-from dnsjax.snapshot_meta import git_hash
-from dnsjax_lab.twin._binstream import BinStream
+from dnsjax_lab.twin._binstream import BinStream, run_sidecar
 
 #: Sidecar schema version (bump when the stored meaning changes; the
 #: reader's floor is ``analysis.twin.spectra.MIN_FORMAT_VERSION``).
@@ -112,26 +110,11 @@ _REF_MATCH_KEYS: tuple[str, ...] = (
 
 def _common_sidecar(twin_values) -> dict:
     """The sidecar keys both ``(k_z, k_x)`` streams share."""
-    return {
-        "system": params.phys.system,
+    return run_sidecar(twin_values) | {
         "n2": params.res.nz - 1,
         "n3": params.res.nx // 2,
         "kz_harmonics": [int(m) for m in complex_harmonics(params.res.nz)],
         "kx_harmonics": [int(m) for m in real_harmonics(params.res.nx)],
-        "lx": params.geo.lx,
-        "lz": params.geo.lz,
-        "value_dtype": "<f8" if params.res.double_precision else "<f4",
-        "dt": params.step.dt,
-        "double_precision": params.res.double_precision,
-        "twin": {
-            "seed": twin_values.seed,
-            "e0": twin_values.e0,
-            "smoothness": twin_values.smoothness,
-            "wall_smoothness": twin_values.wall_smoothness,
-            "wall_confinement": twin_values.wall_confinement,
-        },
-        "git_hash": git_hash(),
-        "params": recorded_params_dump(params),
     }
 
 

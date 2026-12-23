@@ -57,15 +57,15 @@ a spectrum (:func:`mean_free_spectrum` and its two reductions).
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
 from dnsjax_lab.analysis import streamio
-from dnsjax_lab.analysis.twin.spectra import on_times
+from dnsjax_lab.analysis.twin.spectra import on_times, read_stream
 
 #: Reader floors: the oldest layout this module can still *name*, not
 #: the current writer version (module docstring).
@@ -161,7 +161,7 @@ def record_dtype(meta: dict, stem: str) -> np.dtype:
 
     ``("t", "<f8")`` then :func:`stored_fields`.  Shared with the
     memory-mapped reader in ``lab/scripts/twin_spectral_maps.py``, which
-    needs the dtype without the whole-file pass :func:`_read` makes.
+    needs the dtype without a pass over the whole file.
     """
     return np.dtype(
         [("t", "<f8")]
@@ -201,75 +201,27 @@ def mean_mode_profile(values: np.ndarray, name: str) -> np.ndarray:
     return values if name.endswith("_xz00") else values[..., 0]
 
 
-def _resolve_pair(path: str | Path, stem: str) -> tuple[Path, Path]:
-    path = Path(path)
-    if path.is_dir():
-        return path / f"{stem}.bin", path / f"{stem}.json"
-    if path.suffix == ".json":
-        return path.with_suffix(".bin"), path
-    return path, path.with_suffix(".json")
-
-
 def _read(
     path: str | Path,
     stem: str,
     floor: int,
     limit: streamio.Throttle | None = None,
 ) -> YResolvedData:
-    """Shared body: sidecar, record dtype, truncation, seam drop.
-
-    *limit* is the read's throttle
-    (:func:`dnsjax_lab.analysis.streamio.throttle`).
-    """
-    bin_path, json_path = _resolve_pair(path, stem)
-    if not json_path.is_file():
-        raise FileNotFoundError(f"no sidecar {json_path}")
-    with open(json_path) as fh:
-        meta = json.load(fh)
-    version = int(meta.get("format_version", 0))
-    if version < floor:
-        raise ValueError(
-            f"{json_path}: format_version {version} predates the "
-            f"reader floor {floor}; re-run with the current writer."
-        )
-
-    ny = int(meta["ny"])
-    n_kz, n_kx = int(meta["n_kz"]), int(meta["n_kx"])
-    names = stored_fields(meta, stem)
-    dtype = record_dtype(meta, stem)
-
-    # Complete records only: a partial trailing record is never read,
-    # as in ``dnsjax_lab.analysis.twin.spectra._read`` (which says why).
-    records = streamio.read_records(bin_path, dtype, throttle=limit)
-    if records.size == 0:
-        raise ValueError(f"{bin_path}: no complete records")
-
-    t = records["t"].astype(np.float64)
-    keep = np.sort(np.unique(t, return_index=True)[1])
-    records, t = records[keep], t[keep]
-
-    kz = (2.0 * np.pi / float(meta["lz"])) * np.asarray(
-        meta["kz_harmonics"], dtype=np.float64
+    """:func:`~dnsjax_lab.analysis.twin.spectra.read_stream`, by field."""
+    layout = partial(record_dtype, stem=stem)
+    records, t, meta, kz, kx = read_stream(
+        path, stem, floor, layout, ("n_kz", "n_kx"), limit
     )
-    kx = (2.0 * np.pi / float(meta["lx"])) * np.asarray(
-        meta["kx_harmonics"], dtype=np.float64
-    )
-    if kz.shape[0] != n_kz or kx.shape[0] != n_kx:
+    y, w = (np.asarray(meta[k], dtype=np.float64) for k in ("y", "y_weights"))
+    if not y.size == w.size == int(meta["ny"]):
         raise ValueError(
-            f"{json_path}: harmonic lists ({kz.shape[0]}, "
-            f"{kx.shape[0]}) do not match the bin counts "
-            f"({n_kz}, {n_kx})."
+            f"{streamio.stream_pair(path, stem)[1]}: y / y_weights lengths "
+            f"({y.size}, {w.size}) do not match ny = {meta['ny']}."
         )
-    y = np.asarray(meta["y"], dtype=np.float64)
-    w = np.asarray(meta["y_weights"], dtype=np.float64)
-    if y.shape[0] != ny or w.shape[0] != ny:
-        raise ValueError(
-            f"{json_path}: y / y_weights lengths ({y.shape[0]}, "
-            f"{w.shape[0]}) do not match ny = {ny}."
-        )
+    names = [name for name, _ in stored_fields(meta, stem)]
     return YResolvedData(
         t=t,
-        fields={n: records[n].astype(np.float64) for n, _ in names},
+        fields={n: records[n].astype(np.float64) for n in names},
         y=y,
         y_weights=w,
         kz=kz,
@@ -295,7 +247,7 @@ def read_twin_yspectra(
     data = _read(path, "twin_yspectra", MIN_YSPECTRA_VERSION, limit)
     if bool(data.meta.get("includes_ref")):
         return data
-    directory = _resolve_pair(path, "twin_yspectra")[1].parent
+    directory = streamio.stream_pair(path, "twin_yspectra")[0].parent
     if not (directory / "twin_yspectra_ref.json").is_file():
         return data
     ref = _read_ref(directory, limit)

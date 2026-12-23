@@ -79,10 +79,8 @@ from pathlib import Path
 
 from dnsjax.geometries.wall_bounded._cartesian_pressure import WALL_CONDITION
 from dnsjax.harmonics import real_harmonics
-from dnsjax.param_surface import recorded_params_dump
 from dnsjax.parameters import derived_params, params
-from dnsjax.snapshot_meta import git_hash
-from dnsjax_lab.twin._binstream import BinStream
+from dnsjax_lab.twin._binstream import BinStream, run_sidecar
 from dnsjax_lab.twin.diagnostics import (
     CONVECTIVE_TERMS,
     marginal_bin_counts,
@@ -189,31 +187,16 @@ def _common_sidecar(twin_values, y_weights: list[float]) -> dict:
     append records of a different size onto an existing ``.bin``.
     """
     n_kz, n_kx = marginal_bin_counts()
-    return {
-        "system": params.phys.system,
+    return run_sidecar(twin_values) | {
         "ny": params.res.ny,
         "n_kz": n_kz,
         "n_kx": n_kx,
         "suffixes": list(marginal_suffixes(bool(twin_values.x0_planes))),
         "kz_harmonics": [int(m) for m in real_harmonics(params.res.nz)],
         "kx_harmonics": [int(m) for m in real_harmonics(params.res.nx)],
-        "lx": params.geo.lx,
-        "lz": params.geo.lz,
         "y": list(derived_params.wall_normal_grid or []),
         "y_weights": list(y_weights),
         "volume_fac": derived_params.volume_fac,
-        "value_dtype": "<f8" if params.res.double_precision else "<f4",
-        "dt": params.step.dt,
-        "double_precision": params.res.double_precision,
-        "twin": {
-            "seed": twin_values.seed,
-            "e0": twin_values.e0,
-            "smoothness": twin_values.smoothness,
-            "wall_smoothness": twin_values.wall_smoothness,
-            "wall_confinement": twin_values.wall_confinement,
-        },
-        "git_hash": git_hash(),
-        "params": recorded_params_dump(params),
     }
 
 

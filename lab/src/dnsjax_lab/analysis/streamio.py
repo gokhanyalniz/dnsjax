@@ -301,6 +301,20 @@ def _pread_into(
         os.posix_fadvise(fd, start, length, os.POSIX_FADV_DONTNEED)
 
 
+def stream_pair(path: str | Path, stem: str) -> tuple[Path, Path]:
+    """The ``.bin`` and ``.json`` of a stream.
+
+    *path* is the run directory, where the files are named *stem*, or
+    either file.
+    """
+    path = Path(path)
+    if path.is_dir():
+        path = path / f"{stem}.bin"
+    if path.suffix == ".json":
+        return path.with_suffix(".bin"), path
+    return path, path.with_suffix(".json")
+
+
 def _complete(path: Path, dtype: np.dtype) -> int:
     """The number of complete records the file holds."""
     return path.stat().st_size // dtype.itemsize

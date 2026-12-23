@@ -24,7 +24,9 @@ cap applies, full speed unless one is set.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -74,26 +76,23 @@ class TwinSpectraRefData:
     meta: dict
 
 
-def _resolve_pair(path: str | Path, stem: str = "twin_spectra"):
-    path = Path(path)
-    if path.is_dir():
-        return path / f"{stem}.bin", path / f"{stem}.json"
-    if path.suffix == ".json":
-        return path.with_suffix(".bin"), path
-    return path, path.with_suffix(".json")
-
-
-def _read(
-    bin_path: Path,
-    json_path: Path,
+def read_stream(
+    path: str | Path,
+    stem: str,
     floor: int,
+    layout: Callable[[dict], np.dtype],
+    counts: tuple[str, str],
     limit: streamio.Throttle | None = None,
-):
-    """``(records, t, meta, kz, kx)`` of one stream, deduplicated.
+) -> tuple[np.ndarray, np.ndarray, dict, np.ndarray, np.ndarray]:
+    """``(records, t, meta, kz, kx)`` of one twin stream.
 
-    *limit* is the read's throttle
+    The first record of each time: a resumed member repeats its seam.
+    Refused below the format version *floor*.  *layout* gives the record
+    dtype from the sidecar, *counts* the sidecar keys of the two
+    wavenumber counts, *limit* is the read's throttle
     (:func:`dnsjax_lab.analysis.streamio.throttle`).
     """
+    bin_path, json_path = streamio.stream_pair(path, stem)
     if not json_path.is_file():
         raise FileNotFoundError(f"no sidecar {json_path}")
     with open(json_path) as fh:
@@ -105,42 +104,47 @@ def _read(
             f"reader floor {floor}; re-run with the current writer."
         )
 
-    n2, n3 = int(meta["n2"]), int(meta["n3"])
-    value_dtype = meta["value_dtype"]
-    if json_path.name == "twin_spectra_ref.json":
+    # A kill mid-write leaves a partial trailing record, never read:
+    # the complete prefix is intact (append-only + fsync per flush).
+    records = streamio.read_records(bin_path, layout(meta), throttle=limit)
+    if records.size == 0:
+        raise ValueError(f"{bin_path}: no complete records")
+    t = records["t"].astype(np.float64)
+    keep = np.sort(np.unique(t, return_index=True)[1])
+
+    waves = []
+    for axis, count in zip("zx", counts, strict=True):
+        harmonics = np.asarray(meta[f"k{axis}_harmonics"], dtype=np.float64)
+        if harmonics.size != int(meta[count]):
+            raise ValueError(
+                f"{json_path}: {harmonics.size} k{axis}_harmonics do not "
+                f"match {count} = {meta[count]}."
+            )
+        waves.append(2.0 * np.pi / float(meta[f"l{axis}"]) * harmonics)
+    return records[keep], t[keep], meta, *waves
+
+
+def _layout(meta: dict, stem: str) -> np.dtype:
+    """The record of ``twin_spectra`` or of ``twin_spectra_ref``."""
+    if stem == "twin_spectra_ref":
         names = ["e_ref"]
     else:
         names = ["e_delta"] + (["e_ref"] if meta["includes_ref"] else [])
-    record_dtype = np.dtype(
-        [("t", "<f8")] + [(name, value_dtype, (n2, n3)) for name in names]
+    shape = int(meta["n2"]), int(meta["n3"])
+    return np.dtype(
+        [("t", "<f8")] + [(name, meta["value_dtype"], shape) for name in names]
     )
 
-    # A kill mid-write leaves a partial trailing record, never read:
-    # the complete prefix is intact (append-only + fsync per flush).
-    records = streamio.read_records(bin_path, record_dtype, throttle=limit)
-    if records.size == 0:
-        raise ValueError(f"{bin_path}: no complete records")
 
-    t = records["t"].astype(np.float64)
-    keep = np.sort(np.unique(t, return_index=True)[1])
-    records = records[keep]
-    t = t[keep]
-
-    kz = (2.0 * np.pi / float(meta["lz"])) * np.asarray(
-        meta["kz_harmonics"], dtype=np.float64
+def _read(path: str | Path, stem: str, limit: streamio.Throttle | None):
+    """:func:`read_stream` of one of this module's two streams."""
+    floor = (
+        MIN_REF_FORMAT_VERSION
+        if stem == "twin_spectra_ref"
+        else MIN_FORMAT_VERSION
     )
-    kx = (2.0 * np.pi / float(meta["lx"])) * np.asarray(
-        meta["kx_harmonics"], dtype=np.float64
-    )
-    # The stored spectrum drops the padding slots; the harmonic lists
-    # are the full true-mode sequences already (n2 / n3 entries).
-    if kz.shape[0] != n2 or kx.shape[0] != n3:
-        raise ValueError(
-            f"{json_path}: harmonic lists ({kz.shape[0]}, "
-            f"{kx.shape[0]}) do not match the mode counts "
-            f"({n2}, {n3})."
-        )
-    return records, t, meta, kz, kx
+    layout = partial(_layout, stem=stem)
+    return read_stream(path, stem, floor, layout, ("n2", "n3"), limit)
 
 
 def on_times(
@@ -181,18 +185,10 @@ def _read_ref(
     directory: Path, limit: streamio.Throttle | None
 ) -> TwinSpectraRefData:
     """:func:`read_twin_spectra_ref` of a directory, on a throttle."""
-    ref_bin, ref_json = _resolve_pair(directory, "twin_spectra_ref")
-    if ref_json.is_file():
-        records, t, meta, kz, kx = _read(
-            ref_bin, ref_json, MIN_REF_FORMAT_VERSION, limit
-        )
-        return TwinSpectraRefData(
-            t, records["e_ref"].astype(np.float64), kz, kx, meta
-        )
-    records, t, meta, kz, kx = _read(
-        *_resolve_pair(directory), MIN_FORMAT_VERSION, limit
-    )
-    if not meta["includes_ref"]:
+    alone = (directory / "twin_spectra_ref.json").is_file()
+    stem = "twin_spectra_ref" if alone else "twin_spectra"
+    records, t, meta, kz, kx = _read(directory, stem, limit)
+    if "e_ref" not in records.dtype.names:
         raise ValueError(
             f"{directory} carries no reference spectra "
             "(twin.spectra_ref was off)."
@@ -212,14 +208,12 @@ def read_twin_spectra(
     run recorded none.  *read_cap* (MB/s) caps both files' reads.
     """
     limit = streamio.throttle(read_cap)
-    bin_path, json_path = _resolve_pair(path)
-    records, t, meta, kz, kx = _read(
-        bin_path, json_path, MIN_FORMAT_VERSION, limit
-    )
+    records, t, meta, kz, kx = _read(path, "twin_spectra", limit)
+    directory = streamio.stream_pair(path, "twin_spectra")[0].parent
     if meta["includes_ref"]:
         e_ref = records["e_ref"].astype(np.float64)
-    elif json_path.with_name("twin_spectra_ref.json").is_file():
-        ref = _read_ref(json_path.parent, limit)
+    elif (directory / "twin_spectra_ref.json").is_file():
+        ref = _read_ref(directory, limit)
         e_ref = on_times(t, ref.t, ref.e_ref)
     else:
         e_ref = None
@@ -240,10 +234,11 @@ def decorrelation_ratio(
 
     Two fully decorrelated, statistically identical fields give 1
     (the difference of independent fields carries twice the energy
-    of each).  Modes whose reference energy is at or below *floor*
-    return ``nan`` (empty reference scales carry no decorrelation
-    information).  Requires a stream written with
-    ``twin.spectra_ref``.
+    of each) in every mode without a mean: not at `$(0, 0)$`, where the
+    mean flow is common to both and cancels from the difference alone.
+    Modes whose reference energy is at or below *floor* return ``nan``
+    (empty reference scales carry no decorrelation information).
+    Requires a stream written with ``twin.spectra_ref``.
     """
     if data.e_ref is None:
         raise ValueError(

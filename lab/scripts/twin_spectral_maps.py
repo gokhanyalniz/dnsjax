@@ -1751,7 +1751,7 @@ def _map_stream(path: Path, stem: str, floor: int):
     meta["suffixes"] = list(stored_suffixes(meta))
     dtype = _record_dtype(meta, stem)
     # A partial trailing record is left out, as in
-    # ``dnsjax_lab.analysis.twin.spectra._read`` (which says why).
+    # ``dnsjax_lab.analysis.twin.spectra.read_stream`` (it says why).
     n_records = bin_path.stat().st_size // dtype.itemsize
     if n_records == 0:
         raise ValueError(f"{bin_path}: no complete records")

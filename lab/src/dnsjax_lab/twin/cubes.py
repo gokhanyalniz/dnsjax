@@ -72,6 +72,7 @@ from dnsjax.parameters import derived_params, params
 from dnsjax.sharding import sharding
 from dnsjax.snapshot import replicated_to_io_layout, write_archive
 from dnsjax.snapshot_meta import git_hash, read_snapshot_meta
+from dnsjax_lab.twin._binstream import perturbation_record
 from dnsjax_lab.twin.diagnostics import CubeSelection
 
 #: The cube schema version (reader floor:
@@ -170,13 +171,7 @@ class CubeStore:
             "parent_it": parent_it,
             "dt": params.step.dt,
             "double_precision": params.res.double_precision,
-            "twin": {
-                "seed": twin_values.seed,
-                "e0": twin_values.e0,
-                "smoothness": twin_values.smoothness,
-                "wall_smoothness": twin_values.wall_smoothness,
-                "wall_confinement": twin_values.wall_confinement,
-            },
+            "twin": perturbation_record(twin_values),
             "note": (
                 "y-densities / volume_fac, k_metric weighted; y folded "
                 "(mean of the halves, lower-half rows from the wall), "

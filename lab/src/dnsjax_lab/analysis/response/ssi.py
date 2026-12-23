@@ -96,7 +96,6 @@ from dnsjax_lab.analysis.response.ensemble import (
 from dnsjax_lab.analysis.response.probes import (
     ProbeData,
     _check_format_version,
-    _resolve_pair,
     read_probes,
 )
 
@@ -163,7 +162,7 @@ def read_forcing(
     (:mod:`dnsjax_lab.analysis.streamio`); unset, the process's cap
     applies, full speed unless one is set.
     """
-    bin_path, json_path = _resolve_pair(path, "forcing")
+    bin_path, json_path = streamio.stream_pair(path, "forcing")
     if not json_path.exists():
         raise FileNotFoundError(f"forcing sidecar {json_path} not found")
     with open(json_path) as f:

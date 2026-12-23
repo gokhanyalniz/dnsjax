@@ -108,20 +108,6 @@ class ProbeData:
         return int(hits[0])
 
 
-def _resolve_pair(path: str | Path, stem: str = "probes") -> tuple[Path, Path]:
-    """Map a run directory / ``<stem>.bin`` path to the file pair.
-
-    Shared with the forcing-stream reader (``stem="forcing"``,
-    :mod:`dnsjax_lab.analysis.response.ssi`).
-    """
-    path = Path(path)
-    if path.is_dir():
-        return path / f"{stem}.bin", path / f"{stem}.json"
-    if path.suffix == ".json":
-        return path.with_suffix(".bin"), path
-    return path, path.with_suffix(".json")
-
-
 def _check_format_version(json_path: Path, meta: dict, minimum: int) -> None:
     """Reject a sidecar older than *minimum*.
 
@@ -151,7 +137,7 @@ def _layout(path: str | Path) -> tuple[Path, dict, np.dtype, int]:
     and reports a truncated trailing record (a killed writer), which
     neither reader reads.
     """
-    bin_path, json_path = _resolve_pair(path)
+    bin_path, json_path = streamio.stream_pair(path, "probes")
     if not json_path.exists():
         raise FileNotFoundError(f"probe sidecar {json_path} not found")
     with open(json_path) as f:

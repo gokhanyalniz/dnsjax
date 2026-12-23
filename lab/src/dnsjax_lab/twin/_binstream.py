@@ -35,8 +35,31 @@ import numpy as np
 from jax import Array
 from jax import numpy as jnp
 
+from dnsjax.param_surface import recorded_params_dump
+from dnsjax.parameters import params
 from dnsjax.sharding import sharding
-from dnsjax.snapshot_meta import write_sidecar_json
+from dnsjax.snapshot_meta import git_hash, write_sidecar_json
+
+
+def perturbation_record(twin_values) -> dict:
+    """The ``[twin]`` values that drew the perturbation, for a record."""
+    names = ("seed", "e0", "smoothness", "wall_smoothness", "wall_confinement")
+    return {name: getattr(twin_values, name) for name in names}
+
+
+def run_sidecar(twin_values) -> dict:
+    """The sidecar keys every stream has: the run's box, step, provenance."""
+    return {
+        "system": params.phys.system,
+        "lx": params.geo.lx,
+        "lz": params.geo.lz,
+        "value_dtype": "<f8" if params.res.double_precision else "<f4",
+        "dt": params.step.dt,
+        "double_precision": params.res.double_precision,
+        "twin": perturbation_record(twin_values),
+        "git_hash": git_hash(),
+        "params": recorded_params_dump(params),
+    }
 
 
 class BinStream:
