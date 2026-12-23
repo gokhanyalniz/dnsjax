@@ -22,11 +22,12 @@ so the step that would exactly meet ``step.cfl_target`` is
 The proposal is then restricted, in this order: capped from above by
 ``dt_max`` and the per-evaluation growth ratio ``dt_max_change``,
 floored from below by ``dt_min`` and the shrink ratio
-``dt_min_change`` (the floors win over the caps in degenerate
-configurations -- cap-then-floor), and finally passed through a
-relative deadband: the current ``dt`` is kept unless the restricted
-proposal moves it by more than ``dt_threshold * dt``, suppressing
-rebuild churn from CFL noise.
+``dt_min_change`` (a ``dt`` within its bounds, and ratios on either
+side of 1 as :class:`~dnsjax.parameters.TimeStepping` requires, never
+bring a floor above a cap), and finally passed through a relative
+deadband: the current ``dt`` is kept unless the restricted proposal
+moves it by more than ``dt_threshold * dt``, suppressing rebuild churn
+from CFL noise.
 
 The controller is rank-deterministic: the measured CFL scalar is
 replicated across devices and ranks, so every rank computes the same

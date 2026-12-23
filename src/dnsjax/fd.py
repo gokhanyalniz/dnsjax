@@ -37,6 +37,7 @@ incompatible there (:func:`_cgl_completion_matrices`).
 """
 
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 import numpy as np
 from numpy import ndarray
@@ -618,6 +619,29 @@ def local_grid_spacing(nodes: ndarray) -> ndarray:
 
 
 # ── Stretched grid generation ────────────────────────────────
+
+
+def load_wall_grid(path: str | Path, ny: int) -> ndarray:
+    """The nodes of a ``geo.wall_grid`` file, ascending, ``(ny,)``.
+
+    The file holds one node per line, wall first: strictly descending
+    from the upper (outer) wall, which is checked, since the operators
+    and the quadrature would accept nodes out of order and be wrong.
+    A count other than *ny* is refused too; whether the ends are the
+    domain's is the geometry's to check.
+    """
+    grid = np.loadtxt(path, dtype=np.float64, ndmin=1)
+    if grid.shape != (ny,):
+        raise ValueError(
+            f"Wall grid file has {' x '.join(map(str, grid.shape))} "
+            f"values, expected ny={ny}, one per line"
+        )
+    if not np.all(np.diff(grid) < 0.0):
+        raise ValueError(
+            "Wall grid file must descend strictly: one point per line, "
+            "the upper (outer) wall first"
+        )
+    return grid[::-1].copy()
 
 
 def tanh_two_sided_grid(ny: int, s: float) -> ndarray:

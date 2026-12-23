@@ -147,6 +147,8 @@ import re
 import sys
 import tomllib
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, get_args
@@ -473,19 +475,49 @@ def _snapshot_system(path: Path) -> str | None:
     return meta.get("system")
 
 
-def _format_toml_errors(exc: ValidationError, system: str) -> str:
-    """Human-readable strict-TOML failure (flow-aware for extras)."""
+def _format_field_errors(
+    exc: ValidationError, system: str, prog: str, source: str
+) -> str:
+    """The fields a surface model refuses, one line each.
+
+    *source* precedes a field's dotted name: ``"parameters.toml: "``, or
+    ``"--"`` for the command line.
+    """
     lines = []
     for err in exc.errors():
         loc = ".".join(str(p) for p in err["loc"])
         if err["type"] == "extra_forbidden":
             lines.append(
-                f"parameters.toml: '{loc}' is not a parameter of flow "
-                f"{system!r}; see `dnsjax --help {system}`"
+                f"{source}{loc} is not a parameter of flow "
+                f"{system!r}; see `{prog} --help {system}`"
             )
         else:
-            lines.append(f"parameters.toml: {loc}: {err['msg']}")
-    return "dnsjax: error:\n  " + "\n  ".join(lines)
+            lines.append(f"{source}{loc}: {err['msg']}")
+    head = f"{prog}: error: "
+    if len(lines) == 1:
+        return head + lines[0]
+    return head + "\n  " + "\n  ".join(lines)
+
+
+@contextmanager
+def _refusals(
+    system: str, prog: str, prefix: str = "", source: str = "--"
+) -> Iterator[None]:
+    """End on a refused parameter with *prog*'s ``error:`` line.
+
+    The parameter functions refuse with a ``ValueError``; at an entry
+    point that is the user's input, not a defect, so it exits without a
+    traceback.  *prefix* precedes the message; *source* names the layer
+    in a surface model's errors (:func:`_format_field_errors`).
+    """
+    try:
+        yield
+    except ValidationError as exc:
+        raise SystemExit(
+            _format_field_errors(exc, system, prog, source)
+        ) from None
+    except ValueError as exc:
+        raise SystemExit(f"{prog}: error: {prefix}{exc}") from None
 
 
 def _flow_epilog(spec: FlowSpec, prog: str = "dnsjax") -> str:
@@ -610,7 +642,9 @@ def resolve_parameters(
 
     Ends with ``validate_parameters()`` and
     ``padded_res.set_padded_resolution(params)``, so ``params`` and
-    ``padded_res`` are final on return.  Must run *before*
+    ``padded_res`` are final on return.  A refused parameter or
+    combination ends the program with one *prog* ``error:`` line
+    (:func:`_refusals`).  Must run *before*
     :func:`configure_jax_runtime` (which reads the resolved platform /
     precision) and before importing :mod:`dnsjax.sharding`.
     """
@@ -677,33 +711,26 @@ def resolve_parameters(
         cli_args=argv,
         prog=prog,
     )
-    parsed_cli = CliApp.run(
-        surface_cls, cli_args=argv, cli_settings_source=src
-    )
-    cli_core, cli_ext = split_extensions(
-        parsed_cli.model_dump(exclude_unset=True), exts
-    )
-    try:
+    with _refusals(ctx.system, prog):
+        parsed_cli = CliApp.run(
+            surface_cls, cli_args=argv, cli_settings_source=src
+        )
+        cli_core, cli_ext = split_extensions(
+            parsed_cli.model_dump(exclude_unset=True), exts
+        )
         cli_layer = internalize(cli_core, spec)
-    except ValueError as exc:  # deferred feature
-        raise SystemExit(f"dnsjax: error: {exc}") from None
 
     # TOML layer -- validated strictly against the flow's surface.
     toml_layer: dict = {}
     toml_ext: dict[str, dict] = {}
     if ctx.raw_toml is not None:
-        try:
+        toml = "parameters.toml: "
+        with _refusals(ctx.system, prog, prefix=toml, source=toml):
             toml_obj = toml_cls.model_validate(ctx.raw_toml)
             toml_core, toml_ext = split_extensions(
                 toml_obj.model_dump(exclude_unset=True), exts
             )
             toml_layer = internalize(toml_core, spec)
-        except ValidationError as exc:
-            raise SystemExit(_format_toml_errors(exc, ctx.system)) from None
-        except ValueError as exc:  # deferred feature
-            raise SystemExit(
-                f"dnsjax: error: parameters.toml: {exc}"
-            ) from None
 
     # Snapshot layer (lowest above defaults): whichever
     # ``init.snapshot`` was set explicitly, CLI over TOML.
@@ -717,15 +744,11 @@ def resolve_parameters(
     ignored: tuple[str, ...] = ()
     if snapshot_path is not None:
         # An unreadable snapshot (below ``MIN_FORMAT_VERSION``, or
-        # malformed metadata) raises ``ValueError`` from deep inside
-        # ``snapshot_meta``; like every other resume-time failure here
-        # it becomes one ``<prog>: error:`` line, not a traceback (the
-        # message names the version and the reason).  A run naming no
-        # system meets the same refusal earlier, in ``peek_run_context``.
-        try:
+        # malformed metadata): the message names the version and the
+        # reason.  A run naming no system meets the same refusal
+        # earlier, in ``peek_run_context``.
+        with _refusals(ctx.system, prog):
             stored_system = _snapshot_system(snapshot_path)
-        except ValueError as exc:
-            raise SystemExit(f"{prog}: error: {exc}") from None
         if stored_system is not None and stored_system != ctx.system:
             raise SystemExit(
                 f"{prog}: error: snapshot '{snapshot_path}' stores "
@@ -734,14 +757,10 @@ def resolve_parameters(
                 "flows)."
             )
         # A stored key this version does not define (a core one, or a
-        # registered section's) is refused by ``read_snapshot_params``
-        # with a ``ValueError``; present it as the one line above.
-        try:
+        # registered section's) is refused by ``read_snapshot_params``.
+        named = f"snapshot '{snapshot_path}': "
+        with _refusals(ctx.system, prog, prefix=named, source=named):
             snap = read_snapshot_params(snapshot_path)
-        except ValueError as exc:
-            raise SystemExit(
-                f"{prog}: error: snapshot '{snapshot_path}': {exc}"
-            ) from None
         if snap is not None:
             snap_params, snap_ext = snap
             # A recorded section nothing here registers was in use
@@ -777,22 +796,27 @@ def resolve_parameters(
                         "init.force_resume=True to resume without it."
                     )
                 ignored = tuple(unknown)
-            update_parameters(snap_params)
-            apply_extension_layer(snap_ext)
+            with _refusals(ctx.system, prog, prefix=named, source=named):
+                update_parameters(snap_params)
+                apply_extension_layer(snap_ext)
             snapshot_params_used = True
             snap_core = snap_params.model_dump(exclude_unset=True)
 
     # Higher-priority layers: parameters.toml, then CLI arguments
-    # (core sections and extension sections alike).  Empty core layers
-    # still run (the spec derive / default materialization must fire
-    # at least once).
-    update_parameters(Parameters.model_validate(toml_layer))
-    apply_extension_layer(toml_ext)
-    update_parameters(Parameters.model_validate(cli_layer))
-    apply_extension_layer(cli_ext)
+    # (core sections and extension sections alike).  The core layers
+    # merge in one call, since a flow's required parameters may be split
+    # between them; it runs even when both are empty (the spec derive /
+    # default materialization must fire at least once).
+    with _refusals(ctx.system, prog):
+        update_parameters(
+            Parameters.model_validate(toml_layer),
+            Parameters.model_validate(cli_layer),
+        )
+        apply_extension_layer(toml_ext)
+        apply_extension_layer(cli_ext)
 
-    validate_parameters()
-    padded_res.set_padded_resolution(params)
+        validate_parameters()
+        padded_res.set_padded_resolution(params)
     return ResolvedSetup(
         system=ctx.system,
         spec=spec,

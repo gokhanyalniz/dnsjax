@@ -26,8 +26,8 @@ Tests cover:
    reference forms and wall values.
 9. Affine-mapped Clenshaw-Curtis integration weights (spectral) with
    the radial Jacobian on ``[r1, r2]``.
-10. A custom ``geo.wall_grid`` file: its nodes, and the composite rule
-    it takes instead.
+10. A custom ``geo.wall_grid`` file: its nodes, a file out of order
+    refused, and the composite rule it takes instead.
 
 Run as a script via ``uv run python tests/test_annular.py``.
 """
@@ -667,9 +667,9 @@ def test_annular_integration_weights() -> None:
 def test_annular_custom_grid() -> None:
     r"""A ``geo.wall_grid`` file builds an annular grid.
 
-    It keeps the file's nodes and takes the ``fd_order`` composite rule
-    times the Jacobian: exact for `$\int r^{d+1} dr$` up to
-    `$d + 1 = p$`.
+    It keeps the file's nodes, refuses a file that does not descend
+    strictly, and takes the ``fd_order`` composite rule times the
+    Jacobian: exact for `$\int r^{d+1} dr$` up to `$d + 1 = p$`.
     """
     import tempfile
     from pathlib import Path
@@ -686,6 +686,14 @@ def test_annular_custom_grid() -> None:
         rs, d1, _, y_weights, _ = build_annular_grid(
             ny, p, str(path), r_inner=R1, r_outer=R2
         )
+        swapped = grid[::-1].copy()
+        swapped[[8, 9]] = swapped[[9, 8]]
+        repeated = grid[::-1].copy()
+        repeated[8] = repeated[9]
+        for bad in (grid, swapped, repeated):
+            np.savetxt(path, bad)
+            with np.testing.assert_raises_regex(ValueError, "must descend"):
+                build_annular_grid(ny, p, str(path), r_inner=R1, r_outer=R2)
     rs_np = np.asarray(rs)
     yw = np.asarray(y_weights)
     assert_allclose(rs_np, grid, rtol=0, atol=1e-15)

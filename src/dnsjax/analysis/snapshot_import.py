@@ -463,7 +463,9 @@ def configure_target(
         The flow's **public-named** physics / geometry / resolution
         parameters (see "Parameter surface" in the module docstring).
         The three resolutions are required; unknown names are hard
-        errors; omitted fields fall to the flow's defaults.
+        errors; omitted fields fall to the flow's defaults.  The merged
+        set passes the solver's own validation, so an odd Fourier count,
+        whose highest harmonic the stored layout cannot hold, is refused.
     """
     # The production entry point's single-threaded CPU pin, before
     # anything loads JAX.
@@ -478,6 +480,7 @@ def configure_target(
         padded_res,
         params,
         update_parameters,
+        validate_parameters,
     )
 
     field_map = _public_field_map(system)
@@ -514,6 +517,7 @@ def configure_target(
     update_parameters(cli)
     if extra_params is not None:
         update_parameters(Parameters(**extra_params))
+    validate_parameters()
     padded_res.set_padded_resolution(params)
     configure_jax_platform("cpu", double_precision=double_precision)
 

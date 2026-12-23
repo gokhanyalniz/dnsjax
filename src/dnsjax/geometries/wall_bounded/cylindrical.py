@@ -135,6 +135,7 @@ from ...fd import (
     axis_extrapolation_weights,
     build_diff_matrices,
     cgl_radial_quadrature_weights,
+    load_wall_grid,
     local_grid_spacing,
     matrix_half_bandwidth,
     tanh_one_sided_grid,
@@ -613,12 +614,9 @@ def build_cylindrical_grid(
     fd_order:
         Finite-difference accuracy order (``res.fd_order``).
     wall_grid:
-        Optional path to a custom radial grid file.
-        File format: one coordinate per line in
-        wall-to-interior order (first line = pipe wall
-        `$r = 1$`, last line = closest to centre).
-        All `$r > 0$`; `$r = 0$` is excluded.  The code
-        reverses to ascending order internally.
+        Optional path to a custom radial grid file
+        (:func:`dnsjax.fd.load_wall_grid`): the wall `$r = 1$`
+        included, every `$r > 0$`.
     grid_type:
         Named grid type (``"rigged-cgl"`` / ``None`` = rigged-CGL,
         ``"half-cgl"``, or ``"half-tanh"``).
@@ -660,12 +658,7 @@ def build_cylindrical_grid(
         `$1/r$` on the grid, shape ``(ny,)``.
     """
     if wall_grid is not None:
-        grid_raw = np.loadtxt(wall_grid, dtype=np.float64)
-        if len(grid_raw) != ny:
-            raise ValueError(
-                f"Wall grid file has {len(grid_raw)} points, expected ny={ny}"
-            )
-        grid = grid_raw[::-1].copy()
+        grid = load_wall_grid(wall_grid, ny)
         if not np.isclose(grid[-1], 1.0):
             raise ValueError(
                 f"Cylindrical wall grid must end at r=1 (got r[-1]={grid[-1]})"

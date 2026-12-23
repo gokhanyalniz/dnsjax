@@ -34,7 +34,9 @@ import argparse
 import os
 import subprocess
 import sys
+import tempfile
 import tomllib
+from pathlib import Path
 
 from _param_surface import check, core_systems, finish
 from _param_surface import reset as _reset
@@ -467,6 +469,27 @@ def case_derive_and_defaults() -> None:
         P.params.geo.lz,
     )
     P.validate_parameters()
+
+    # Its required parameters may be split between parameters.toml and
+    # the command line, which also overrides an unusable pair.
+    from dnsjax.bootstrap import resolve_parameters
+
+    for toml, re2, expected in (
+        ("re1 = 500.0", "-200", 500.0),
+        ("re1 = 0.0\nre2 = 0.0", "300", 300.0),
+    ):
+        _reset()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "parameters.toml"
+            path.write_text(f'[phys]\nsystem = "taylor-couette"\n{toml}\n')
+            resolve_parameters(
+                ["--phys.re2", re2, "--geo.eta", "0.71"], toml_path=path
+            )
+        check(
+            P.params.phys.re == expected,
+            "taylor-couette parameters split between the file and the CLI",
+            P.params.phys.re,
+        )
 
     # taylor-couette still validates its control parameters.
     _reset()
@@ -932,9 +955,67 @@ def case_help_completeness() -> None:
 # ── Case G: entry-point smoke (help / sample-toml / strict errors) ───
 
 
-def case_entry_smoke() -> None:
-    import tempfile
+def case_refusals() -> None:
+    """A refused parameter set ends in one ``error:`` line.
 
+    From every layer that can carry it, under the entry point's own
+    name, with no traceback (the exit is a ``SystemExit`` whose code is
+    the line).
+    """
+    from dnsjax.bootstrap import resolve_parameters
+
+    couette = ("--phys.system", "plane-couette")
+    tc = ("--phys.system", "taylor-couette")
+    rows = (
+        ("a missing parameter", (*tc, "--geo.eta", "0.7"), "", "phys.re1"),
+        ("an odd Fourier count", (*couette, "--res.nx", "7"), "", "even"),
+        (
+            "a value out of range",
+            (*couette, "--geo.grid_stretch", "-1"),
+            "",
+            "--geo.grid_stretch: ",
+        ),
+        (
+            "a shrink ratio above 1",
+            (*couette, "--step.dt_min_change", "1.5"),
+            "",
+            "--step.dt_min_change: ",
+        ),
+        (
+            "a growth ratio below 1",
+            couette,
+            "[step]\ndt_max_change = 0.9\n",
+            "parameters.toml: step.dt_max_change: ",
+        ),
+        (
+            "a field of another flow",
+            couette,
+            "[geo]\neta = 0.5\n",
+            "parameters.toml: geo.eta is not a parameter of flow",
+        ),
+    )
+    for label, argv, toml, needle in rows:
+        _reset()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "parameters.toml"
+            path.write_text(toml)
+            try:
+                resolve_parameters(list(argv), toml_path=path, prog="entry")
+                message = None
+            except SystemExit as ex:
+                message = str(ex.code)
+        check(
+            message is not None
+            and message.startswith("entry: error: ")
+            and "\n" not in message
+            and needle in message,
+            f"{label}: one error line",
+            message,
+        )
+    _reset()
+
+
+def case_entry_smoke() -> None:
     # Hermetic cwd: the entry point reads ./parameters.toml, so a repo
     # root config must not shape these checks.
     tmp = tempfile.mkdtemp(prefix="param_surface_smoke_")
@@ -1047,6 +1128,7 @@ def main() -> int:
     case_extensions()
     case_sample_toml()
     case_help_completeness()
+    case_refusals()
     if not args.skip_entry_smoke:
         case_entry_smoke()
 

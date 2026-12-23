@@ -122,9 +122,9 @@ class FlowSpec:
 
     ``derive(params, derived, user_set)``
         The flow's parameter derivation, run by ``update_parameters``
-        after each configuration layer: required-field checks, derived
-        control parameters (e.g. the circular-Couette ``re`` and the
-        base-flow coefficients ``ccf_A`` / ``ccf_B``),
+        on the merge of the layers it is given: required-field checks,
+        derived control parameters (e.g. the circular-Couette ``re``
+        and the base-flow coefficients ``ccf_A`` / ``ccf_B``),
         geometry-forced fields (the azimuthal wedge ``lz = 2*pi/m0``),
         and ``derived_params`` entries.  ``user_set`` is the set of
         ``(section, name)`` keys explicitly provided by any layer.

@@ -13,7 +13,9 @@ order (the :mod:`dnsjax.analysis.snapshot_import` docstring), so the
 checks pin that contract:
 
 - **strict surface**: an internal or irrelevant resolution name is
-  refused before any singleton is touched.
+  refused before any singleton is touched, and an odd count on the
+  real-FFT axis before any field is converted (it would lose its highest
+  harmonic without an error).
 - **single-mode placement**: a pure cosine along one native input axis
   lands in exactly the expected dnsjax spectral slot with the
   ``norm="forward"`` amplitude 1/2 -- pins the native component basis,
@@ -136,6 +138,17 @@ def _run_one(system: str) -> int:
         assert bad in str(exc), exc
     else:
         raise AssertionError(f"{system}: {bad!r} accepted")
+    real = "nz" if "nr" in cfg else "nx"
+    try:
+        si.configure_target(
+            system,
+            wall_normal_grid=_wall_normal_grid(family, ny),
+            **{**cfg, real: NX - 1},
+        )
+    except ValueError as exc:
+        assert "must be even" in str(exc), exc
+    else:
+        raise AssertionError(f"{system}: odd {real} accepted")
 
     si.configure_target(
         system,

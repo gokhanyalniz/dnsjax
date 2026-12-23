@@ -196,6 +196,7 @@ from ...fd import (
     build_diff_matrices,
     build_integration_weights,
     clenshaw_curtis_weights,
+    load_wall_grid,
     local_grid_spacing,
     matrix_half_bandwidth,
     tanh_two_sided_grid,
@@ -420,8 +421,8 @@ def build_annular_grid(
 
     Grid selection (precedence):
 
-    1. *wall_grid*: load from file (wall-to-interior order; validated to
-       span `$[r_1, r_2]$`).
+    1. *wall_grid*: load from file (:func:`dnsjax.fd.load_wall_grid`;
+       validated to span `$[r_1, r_2]$`).
     2. *grid_type*: ``"tanh"`` for two-sided tanh stretching, ``"cgl"``
        for default CGL.
     3. Default: CGL of `$[-1, 1]$` affinely mapped to `$[r_1, r_2]$`,
@@ -468,12 +469,7 @@ def build_annular_grid(
     mid = 0.5 * (r_inner + r_outer)
     half = 0.5 * (r_outer - r_inner)
     if wall_grid is not None:
-        grid_raw = np.loadtxt(wall_grid, dtype=np.float64)
-        if len(grid_raw) != ny:
-            raise ValueError(
-                f"Wall grid file has {len(grid_raw)} points, expected ny={ny}"
-            )
-        grid = grid_raw[::-1].copy()
+        grid = load_wall_grid(wall_grid, ny)
         if not (
             np.isclose(grid[0], r_inner) and np.isclose(grid[-1], r_outer)
         ):

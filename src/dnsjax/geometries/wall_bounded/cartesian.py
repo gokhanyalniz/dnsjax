@@ -117,6 +117,7 @@ from ...fd import (
     build_diff_matrices,
     build_integration_weights,
     clenshaw_curtis_weights,
+    load_wall_grid,
     local_grid_spacing,
     matrix_half_bandwidth,
     tanh_two_sided_grid,
@@ -287,11 +288,8 @@ def build_cartesian_grid(
     fd_order:
         Finite-difference accuracy order (``res.fd_order``).
     wall_grid:
-        Optional path to a custom wall-normal grid file.
-        File format: one coordinate per line in
-        wall-to-interior order (first line = top wall
-        `$y = 1$`, last line = bottom wall `$y = -1$`).
-        The code reverses to ascending order internally.
+        Optional path to a custom wall-normal grid file, both
+        walls included (:func:`dnsjax.fd.load_wall_grid`).
         Custom and tanh grids use composite polynomial
         integration weights instead of Clenshaw-Curtis, at the
         highest order up to *fd_order* whose weights are all
@@ -313,12 +311,7 @@ def build_cartesian_grid(
         Quadrature weights, shape ``(ny,)``.
     """
     if wall_grid is not None:
-        grid_raw = np.loadtxt(wall_grid, dtype=np.float64)
-        if len(grid_raw) != ny:
-            raise ValueError(
-                f"Wall grid file has {len(grid_raw)} points, expected ny={ny}"
-            )
-        grid = grid_raw[::-1].copy()
+        grid = load_wall_grid(wall_grid, ny)
         if not np.isclose(grid[0], -1.0) or not np.isclose(grid[-1], 1.0):
             raise ValueError(
                 "Cartesian wall grid must span [-1, 1]"

@@ -1693,18 +1693,20 @@ class TimeStepping(BaseModel):
     )
     dt_min_change: float = Field(
         ge=0,
+        le=1,
         default=0.0,
         description=(
             "Adaptive floor on the per-evaluation ratio "
-            "dt_new/dt_old (0 = shrink uncapped, the safe default)."
+            "dt_new/dt_old, at most 1 (0 = shrink uncapped, the safe "
+            "default)."
         ),
     )
     dt_max_change: float = Field(
-        gt=0,
+        ge=1,
         default=1.2,
         description=(
             "Adaptive cap on the per-evaluation ratio "
-            "dt_new/dt_old (growth-rate limiter)."
+            "dt_new/dt_old, at least 1 (growth-rate limiter)."
         ),
     )
     dt_threshold: float = Field(
@@ -2429,10 +2431,17 @@ OFF_CADENCES: tuple[tuple[str, str], ...] = (
 )
 
 
-def update_parameters(params_new: Parameters) -> None:
-    """Merge *params_new* into the global ``params``; re-derive the rest.
+def update_parameters(*layers: Parameters) -> None:
+    """Merge *layers* into the global ``params``; re-derive the rest.
 
-    Only fields that were explicitly set in *params_new* are applied, so
+    The layers apply in the order given, later over earlier, and the
+    flow's derivation then runs once, on the merged result.  Layers that
+    are complete only together (a Taylor-Couette ``re1`` in
+    ``parameters.toml``, its ``re2`` on the command line) therefore
+    belong in one call: a flow's derive hook refuses a missing
+    parameter.
+
+    Only fields that were explicitly set in a layer are applied, so
     unset fields retain their previous values -- a ``None`` is skipped,
     so no layer can unset a field, and an optional cadence is switched
     off with ``0`` instead, turned back into unset here
@@ -2449,20 +2458,20 @@ def update_parameters(params_new: Parameters) -> None:
     parameter math itself lives in the flow specs (``flows/*/specs/``,
     dispatched via :func:`dnsjax.flows.registry.spec_for`).
     """
-    for category, dict in params_new.model_dump(exclude_unset=True).items():
-        if dict is not None:
-            for key, value in dict.items():
+    for layer in layers:
+        for section, values in layer.model_dump(exclude_unset=True).items():
+            for key, value in values.items():
                 if value is not None:
-                    _user_set_fields.add((category, key))
-                    setattr(getattr(params, category), key, value)
+                    _user_set_fields.add((section, key))
+                    setattr(getattr(params, section), key, value)
     # An off cadence (``0``) is unset from here on (:data:`OFF_CADENCES`).
     for section, key in OFF_CADENCES:
         if getattr(getattr(params, section), key) == 0:
             setattr(getattr(params, section), key, None)
 
-    # Per-flow parameter resolution.  Re-run after every layer, so a
+    # Per-flow parameter resolution.  Re-run on every call, so a
     # later ``system``/``scheme`` override can never inherit a stale
-    # per-flow default.  First restore any field a previous layer's
+    # per-flow default.  First restore any field a previous call's
     # spec materialized or its derive hook wrote (unless some layer
     # has set the field since), then materialize the current spec's
     # default overrides and run its derive hook -- the flow-specific
@@ -2536,7 +2545,7 @@ def update_parameters(params_new: Parameters) -> None:
 
     # Resolve the wall-normal grid's per-flow default when the user /
     # snapshot / TOML never set ``geo.grid_type``, to a *concrete* value
-    # (why: the ``Geometry`` docstring, item 3), on every layer like the
+    # (why: the ``Geometry`` docstring, item 3), on every call like the
     # spec defaults above; assigned directly, not via the merge loop, so
     # the field never enters ``_user_set_fields``.  A custom
     # ``geo.wall_grid`` file forces ``grid_type = None`` (setting both
@@ -2616,11 +2625,6 @@ def validate_parameters() -> None:
                 f"step.dt ({s.dt}) must lie in [step.dt_min, "
                 f"step.dt_max] = [{s.dt_min}, {s.dt_max}] when "
                 "step.adaptive is enabled."
-            )
-        if s.dt_min_change > s.dt_max_change:
-            raise ValueError(
-                f"step.dt_min_change ({s.dt_min_change}) must be "
-                f"<= step.dt_max_change ({s.dt_max_change})."
             )
 
     if s.corrector_iterations > 0 and s.split_corrector:
