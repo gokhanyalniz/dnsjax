@@ -73,7 +73,7 @@ start mode is decided by two files -- the partner of
   Under ``cnab2`` both states take their first step with
   ``iterative-cn``, as a new pair does: the pair's snapshots hold the
   velocity alone (no ``carry/``, whatever ``outs.snapshot_embed_carry``
-  says).
+  says; Design notes, "No history in a pair's snapshots").
 - partner exists, no ``twin.json`` -> error (either a resume in a
   directory missing its member record, or a fresh start pointed at a
   twin run's own output; copy the reference tar out to seed a fresh
@@ -175,104 +175,7 @@ member trees (pinning each member's seed in its ``parameters.toml``);
 
 Design notes
 ------------
-**What the [twin] cadences cost.**  Neither optional budget stream
-is priced by its cadence alone:
-
-- ``it_budget`` sets the **run's** peak memory, not only its
-  per-sample cost: the transient of ``_twin_budget_jit``, a separate
-  compiled program, is the driver's global high-water mark
-  (:mod:`dnsjax_lab.twin.diagnostics`, Design notes, "Memory", says
-  why), ~44 padded physical components against the iterative-CN
-  step's 22, measured on CPU -- some `$50$` GB in all at a
-  `$1024\times257\times256$` double-precision plane-Poiseuille
-  target, on that schedule.  The two ways to trade transforms for
-  footprint: that module's Design notes, "Footprint knobs".  One
-  sample costs `$\sim\!0.9$` of a twin step ("Cost of a budget
-  sample" there), so ``it_budget = 1`` nearly doubles the run and
-  `$10$` costs `$\sim\!9\,\%$`.
-- ``it_ybudget`` costs memory in **two** places, and the
-  per-sample transient is the one that is easy to miss.
-  *Resident*: :class:`dnsjax_lab.twin.pressure.DifferencePressure`
-  holds a second factored banded operator the size of
-  ``flow.Lk_op`` (its "Cost" section).
-  *Transient*: the sample program peaks above the step (measured
-  on CPU), so it sets the run's peak;
-  ``solver.rhs_transform_chunks = 3`` lowers it.  The figures, what
-  a count of live fields misses, and why a GPU run reads its own
-  ``Peak device memory`` line instead:
-  :mod:`dnsjax_lab.twin.diagnostics`, "Memory".
-- ``x0_planes`` gates the `$k_x = 0$` plane of **both**
-  `$y$`-resolved streams, a static flag of
-  :func:`~dnsjax_lab.twin.diagnostics.twin_yspectra` and
-  :func:`~dnsjax_lab.twin.diagnostics.twin_ybudget` like
-  ``spectra_ref``.  Not a second field pass (the plane is a slice of
-  one already taken), it is a third of the sample's ``psum`` payload
-  and of every stored record, on top of ``spectra_ref``'s doubling of
-  the first.  Leaving it off costs only the `$k_z$` resolution of
-  `$E_{\Delta u_1}$` and `$E_{\Delta u_2}$`
-  (:mod:`dnsjax_lab.twin.diagnostics`, "Wall-normal-resolved
-  spectra").
-- ``spectra_ref`` gates the reference half of **both** spectra
-  streams, in compute as well as on disk: a static flag of
-  :func:`dnsjax_lab.twin.diagnostics.twin_spectra_2d` and
-  :func:`~dnsjax_lab.twin.diagnostics.twin_yspectra`, so with it off
-  the reference reduction is never traced.  On the `$(k_z, k_x)$`
-  stream that saves one field pass and a `$\sim$`1 MB ``psum`` per
-  sample; on the `$y$`-resolved one a full real
-  `$(3, N_y, N_{k_z}, N_{k_x})$` density and one of the sample's two
-  collectives -- about half of it.  What it costs is the
-  decorrelation ratio.
-
-``it_energy`` is the one per-*step* cost at its default of 1, and
-what it costs depends on ``bins``.  **Off** (the default): one
-extra jitted call per step forming ``delta`` and reducing it and
-``state1``, three full-state passes against the two steps' FFT and
-solve work.  **On**: ``delta`` and ``du1`` are each read four
-times, so both materialize (~2 full-state complex temporaries) --
-**a few percent of a twin step**, measured on CPU at 1.3 % for
-plane-Couette `$48^3$` and 5.0 % at `$64^3$` (the rise is the
-working set leaving cache; the step itself is pure FFT/solve work
-either way), and the ``E_d`` vs ``E_dU + E_du1 + E_du2``
-redundancy those percent buy is a deliberate consistency guard,
-not something to trade away.  Either way the default cadence needs
-no tuning: it is the intended Lyapunov sampling rate.
-
-**The smoothness default.**  ``twin.smoothness`` is set for plane
-Poiseuille at `$Re = 4200$` in the `$4\pi \times 2 \times 2\pi$` box
-(`$Re_\tau = 178.6$`).  The criterion: seed the turbulent reference
-*below* the smallest perturbation of the laminar state that triggers
-turbulence -- the minimal flow unit, `$\lambda_z^+ \sim 100$` and
-`$\lambda_x^+ \sim 250$`-`$350$` -- so the seed cannot hold a
-self-sustaining structure of its own and can grow only through the
-reference flow.  (Chaos makes every perturbation grow eventually, so
-"the scales that amplify" picks out no scale.)
-
-:mod:`dnsjax.ic.random_field` derives what `$s$` sets: the
-premultiplied spectra peak at `$\lambda^* = 4\pi|\ln(1 - s)|\,h$`.
-Placing that peak at `$\lambda^{*+} = 50$`, half the minimal-unit
-span, inverts exactly to
-`$s = 1 - \exp(-\lambda^{*+}/(4\pi Re_\tau))$` -- 0.022 here, 0.0079
-at `$Re_\tau = 500$` (plane Poiseuille).  No `$s$` can empty the large
-scales, the energy per mode peaking at `$k = 0$`, so "below" means
-mostly: at `$Re_\tau = 178.6$`, 59 % of ``e0`` sits at
-`$\lambda_z^+ < 100$`, 18 % above `$\lambda^+ = 100$` in both
-directions, and 5 % below `$\lambda^+ = 20$`, where viscosity removes
-it before the reference flow can act on it.  A minimal flow unit has
-no room below itself: the minimal box of Hamilton, Kim & Waleffe
-(1995; `$Re_\tau \approx 34$`) keeps 0.4, where this default would put
-the peak at `$\lambda^+ \sim 10$`.  A member recorded with
-`$s = 0.4$` resumes only with ``--twin.smoothness 0.4``.
-
-Since the default holds at one `$Re_\tau$` only, a fresh start reports
-the peak it draws (:func:`_seed_peak_record`): `$\lambda^*$` in units
-of `$h$`, and `$\lambda^{*+}$` when ``twin.re_tau`` supplies the
-reference flow's `$Re_\tau$`, both printed and recorded in
-``twin.json`` (``seed_peak_lambda``, ``seed_peak_lambda_plus``).  The
-driver takes that `$Re_\tau$` as given rather than measuring it: the
-parent snapshot's wall shear is one instant's, not the flow's
-time-averaged value.  At the default `$s$`, a `$\lambda^{*+}$` more
-than 10 % from 50 is noted together with the `$s$` that places it
-there; the default's own rounding moves it by under 1 %.
+Measurements and rejected alternatives: ``lab/docs/design/twin.md``.
 """
 
 import json

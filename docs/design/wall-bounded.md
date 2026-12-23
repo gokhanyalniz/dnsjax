@@ -441,10 +441,11 @@ Resident for the run: one more factored operator, the size of `flow.Lk_op`, so
 it is built only when something uses it. Per sample `static_pressure` takes 15
 single-field transforms (`convective_nonlinear`) and one banded solve, a
 difference pressure 30 transforms. Their peak temporaries (`memory_analysis()`
-of the compiled program) are 13 and 16 padded physical components (11 and 17 at
-`solver.rhs_transform_chunks = 3`), below the CPU time step's own (22, or 20),
-so a `[lowres]` pressure sample does not set a CPU run's peak. A GPU schedules
-its own.
+of the compiled program) are 12 and 18 padded physical components (10 and 16 at
+`solver.rhs_transform_chunks = 3`), against the CPU time step's 16 (14) under
+`iterative-cn` and 18 (17) under `cnab2`: a `[lowres]` pressure sample does not
+set a CPU run's peak, and the difference pressure raises that of an
+`iterative-cn` run by two components. A GPU schedules its own.
 
 ### The two wall conditions
 

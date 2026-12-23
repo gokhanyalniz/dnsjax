@@ -1,9 +1,10 @@
 r"""Growth laws of a decorrelating twin pair.  JAX-free.
 
 A twin difference energy `$E(t)$` grows from its seed and saturates at
-`$E_\mathrm{sat}$`, twice the reference field's energy once the two
-members are independent.  Which law it follows in between is read
-off three quantities, none of which needs a fit window:
+`$E_\mathrm{sat}$`, twice the energy of the reference's fluctuations
+once the two members are independent (the mean flow, common to both,
+cancels).  Which law it follows in between is read off three quantities,
+none of which needs a fit window:
 
 - the logarithmic rate `$\gamma = \mathrm{d}\ln E/\mathrm{d}t$`
   (:func:`log_rate`);

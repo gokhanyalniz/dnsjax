@@ -467,7 +467,7 @@ def _yresolved(member: Path) -> dict[str, float]:
     load-bearing check that the marginal reduction, the `$\pm k_z$`
     fold and the density normalization are all right, here on real
     turbulence rather than the synthetic states of
-    ``lab/tests/test_twin_unit.py``:
+    ``lab/tests/test_twin_dense.py``:
 
     - ``V_exact``: `$-\sum_k\int \mathcal{V}$` against ``eps_tot``.
     - ``P_exact``: the production identity, `$\sum_k\int(P_U + P_r)$`

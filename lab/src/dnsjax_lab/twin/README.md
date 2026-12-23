@@ -99,7 +99,7 @@ transient, measured on CPU, lies above the time step's, and
 (`twin/pressure.py`, "Cost"). `it_budget3d` is the y-budget's program
 with the same costs, and a sample due for both shares one density
 pass. `it_lowres_delta` under `lowres.pressure` holds the same resident
-operator, but its sample peaks below the step (the figures:
+operator; its sample peaks at about the step's height (the figures:
 `twin/diagnostics.py`, Design notes, "Memory"). A GPU schedules its
 own: size a job against the driver's closing `Peak device memory` line
 (`Peak host memory` on CPU). `spectra_ref` off skips the reference half

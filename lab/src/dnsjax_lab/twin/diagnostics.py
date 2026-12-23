@@ -122,11 +122,9 @@ Four evaluation classes, the first three FFT-free:
   `$\hat{\mathbf{a}}$` -- fully alias-controlled, never a third
   physical field.  Pairs are grouped by `$\mathbf{c}$` (one gradient
   set each) with the three advector fields' physical forms cached:
-  69 single-field transforms per sample, the floor for this pairing
-  (Design notes: "Why 69 transforms").  A sample costs about one twin
-  step, so ``it_budget`` reads directly as a throughput tax: `$1$`
-  nearly doubles the run, `$10$` costs `$\sim\!9\,\%$` (Design notes:
-  "Cost of a budget sample").
+  69 single-field transforms per sample, the fewest for this form
+  (Design notes: "Why 69 transforms").  A sample costs one to two
+  twin steps (Design notes: "Cost of a budget sample").
 
 `$U^{(1)}$` and `$\Delta U$` are needed only as `$(3, N_y)$`
 profiles in the a/b/c mean slots (no advecting-`$U^{(1)}$` term
@@ -381,132 +379,7 @@ outputs are replicated scalars.
 
 Design notes
 ------------
-**Memory.**  Measured, not counted: each program's peak transient from XLA's
-own buffer assignment (``temp_size_in_bytes`` of
-``jax.jit(f).lower(...).compile().memory_analysis()``), in padded physical
-components -- one real field on the 3/2-rule grid, `$18\,n_x n_y n_z$` bytes at
-double precision.  CPU, plane-Poiseuille at `$64\times65\times64$` and
-`$96\times97\times96$` (the two agree to 1 %), at
-``solver.rhs_transform_chunks`` 1 and 3, with the wall-normal derivatives as
-stencils (the CPU default; as dense GEMMs,
-``solver.wall_normal_matvec = "dense"``, every figure moves by under half a
-field):
-
-- :func:`twin_budget` (three-bin): 44 / 37;
-- :func:`twin_ybudget`: 33 / 26;
-- :func:`difference_pressure` (the ``lowres_delta/`` pressure): 16 /
-  17, its single-pass source and the solve;
-- for scale, the time step itself: 21 / 18 iterative-CN, 24 / 22
-  CN/AB2;
-- :func:`twin_energies` 2.6 (7.9 under ``twin.bins``), the two
-  spectra samples 1.5 and 1.3, the 3-D energy cubes 1.3 -- none of
-  them a peak.
-
-Every program is lowered as the run calls it, the singletons passed as
-arguments; with the singletons baked in as constants XLA folds more of the
-work, so a ``jit`` of the bound step measures 20 / 18 and 21 / 20.
-
-So either budget, when enabled, is the run's high-water mark, since the device
-allocator's pool grows to the maximum over every program; without one, the
-difference pressure sits below the step.  A count of live fields misses about
-half: every batched transform carries some two padded fields of pipeline
-transient per field in flight on top of its output (a 3-field
-:func:`spec_to_phys` alone peaks at 6, a 9-field one at 18), plus the spectral
-operands around it.  The two optimization barriers
-(:func:`_convective_sources`, :func:`_twin_budget_jit`) are worth 47 `$\to$` 37
-and 61 `$\to$` 43 of these, for the same numbers to rounding and no measurable
-CPU time (measured with dense wall-normal GEMMs and a CPU banded solve that
-copied its factors, which held the y-budget about four fields above the list).
-The figures are **CPU** ones.  A GPU schedule is its own, and may
-put the other programs further above the step: size a job against the
-driver's closing ``Peak device memory`` line (``Peak host memory`` on CPU,
-which also counts the process's own runtime), not this list.
-
-**Cost of a budget sample.**  A three-bin budget sample costs
-`$\sim\!0.9$` of a twin step (both states), measured on CPU at
-plane-Couette `$48^3$` and `$64^3$` -- the same ratio at both, and the
-whole of it transform time.
-
-**Why 69 transforms.**  69 is the floor for the three-bin pass's pairing, and
-the grouping is the right way round.  The nine rows use 3 distinct
-`$\mathbf{b}$`, 4 distinct `$\mathbf{c}$` and **8** distinct
-`$(\mathbf{b},\mathbf{c})$` pairs -- 8, not 9, because ``(du2, ru2)`` serves
-two production rows that differ only in `$\mathbf{a}$`, and one `$\mathbf{q}$`
-covers both.  So `$3\times3 = 9$` advector, `$4\times9 = 36$` gradient and
-`$8\times3 = 24$` back-transforms, each of which some row needs.  Caching the
-*advectors* and re-deriving the gradients is what makes it minimal: there are
-fewer distinct `$\mathbf{b}$` than `$\mathbf{c}$`, so the other grouping would
-hold 36 gradient fields to save nothing.  Writing
-`$(\mathbf{b}\cdot\nabla) \mathbf{c} = \nabla\cdot(\mathbf{b}\mathbf{c})$`
-(legal, both are solenoidal) trades the 36 gradient transforms for `$8\times9$`
-tensor back-transforms: 93, worse.
-
-**Footprint knobs.**  The three-bin pass holds ~21 padded physical fields at
-once -- the 9 cached advectors, the 9 gradients of the current `$\mathbf{c}$`
-and `$\mathbf{q}$` -- one gradient set at a time, which an optimization barrier
-per `$\mathbf{c}$` enforces (without it XLA formed the four sets together).
-That is a count of live fields; the program's measured peak is about twice it
-("Memory" above).  Two knobs trade against footprint if it ever binds, and they
-act on **different** transients -- neither is applied by default (both cost
-throughput, and the budget is a cadenced diagnostic):
-
-- ``solver.rhs_transform_chunks`` bounds the *transform-stage*
-  transient inside one :func:`dnsjax.fft.chunked_transform` call
-  (the padded intermediates of a 9-field batch), for the same
-  69 single-field transforms in more, smaller dispatches.  It
-  leaves the ~21 live fields alone; measured with the barrier
-  figures of "Memory", it takes the peak from 43 to 37.
-- Moving the advector transform *inside* the pair loop is what
-  cuts those: the 9 cached `$\mathbf{b}$` fields become 3 live
-  ones, 21 `$\to$` 15 live fields, for 84 transforms instead of
-  69 (+22 %) since each of the 8 pairs then re-transforms its own
-  advector.  A count off the shapes; not measured.
-
-**The y-budget's transient.**  Its *transient*, unlike its transform count, is
-not automatically the smaller of the two.  Held together the three padded
-physical sets `$\mathbf{b}$`, `$\nabla\mathbf{c}^{(1)}$` and
-`$\nabla\Delta\mathbf{c}$`, with the product being formed, are 6 + 9 + 9 + 3 =
-27 live fields, *more* than the three-bin pass's ~21 (counted the same way)
-despite half the transforms.  So :func:`_convective_sources` forms the two
-gradient sets one at a time, the reference's consumer `$q_p$` between them: 6 +
-9 + 3.  Statement order does not get that on its own -- XLA formed both sets
-together -- so an optimization barrier holds it there.  The program's measured
-peak is about twice the live-field count ("Memory" above).
-
-**The rotational budget form (rejected).**  Formed rotationally, the
-difference field's nonlinear term is
-`$\mathbf{u}^{(1)}\times\Delta\boldsymbol{\omega} + \Delta\mathbf{u}
-\times\boldsymbol{\omega}^{(1)} + \Delta\mathbf{u}\times\Delta
-\boldsymbol{\omega}$`, which differs from the convective one by
-`$\nabla\phi$`, `$\phi = \mathbf{u}^{(1)}\!\cdot\Delta\mathbf{u} +
-|\Delta\mathbf{u}|^2/2$`: contracted with `$\Delta\hat{\mathbf{u}}^*$`
-and reduced by continuity, a wall-normal flux.  The volume totals
-agree (discretely up to the integration-by-parts residual of
-``T_tot``), while the densities move between production, transfer
-and ``Wp``, which becomes the work of the Bernoulli pressure.  Its
-transfer terms are `$\Delta\hat{\mathbf{u}}^*\cdot(\Delta\mathbf{u}
-\times\mathbf{b})$`, so `$\sum_k T(y) = 0$` at every `$y$` exactly, on
-any state and grid, and it costs 21 field transforms against 33,
-peaking at 29 / 24 padded physical components against 33 / 26
-(measured as in "Memory").  Against that, its ``P_r`` and transfer
-densities map onto none of the reference paper's terms; its
-mean-gradient production density,
-`$U^{(1)}_i\partial_y\langle\Delta u_i\Delta v\rangle$`, is not
-Galilean-invariant, so the classical
-`$-\langle\Delta u_i\Delta v\rangle\partial_y U^{(1)}_i$` has to be
-stored beside it; and its pressure-work flux residual (``pi_flux`` in
-``lab/tests/test_twin_budget.py``) is a couple of decades larger, the
-Bernoulli pressure being the rougher field.  Its nonlinear term is
-the difference of the two members' solver right-hand sides only
-while the solver forms its base-flow coupling in the same rotational
-form.
-
-**The dissipation defect, measured.**  At ``fd_order = 8`` (its size
-for a decaying wall-normal spectrum and for content at half the grid
-scale: :func:`~dnsjax.geometries.wall_bounded._base.get_pert_enstrophy`)
-the operator-form defect of a difference field stays flat at
-`$\sim 3\,\%$` from `$N_y = 17$` to `$257$`, against
-`$6\times10^{-3} \to 5\times10^{-10}$` for a fixed smooth field.
+Measurements and rejected alternatives: ``lab/docs/design/twin.md``.
 """
 
 import importlib
@@ -907,7 +780,8 @@ def _twin_spectra_jit(
     *ref* (``twin.spectra_ref``), ``e_ref`` the reference state's own
     spectrum (their ratio `$E_\Delta / 2 E^{(1)}$` is the offline
     decorrelation measure: fully decorrelated independent fields give
-    1).  True modes only (padding stripped); summing ``e_delta``
+    1, but at `$(0, 0)$`, whose mean flow both have in common).  True
+    modes only (padding stripped); summing ``e_delta``
     reproduces ``twin.dat``'s ``E_d`` to rounding (a
     ``lab/tests/test_twin_dense.py`` guard).
 
@@ -1126,7 +1000,6 @@ def _twin_yspectra_jit(
     state1: Array,
     state2: Array,
     fourier_: Fourier,
-    flow_: object,
     *,
     ref: bool,
     x0: bool,
@@ -1178,7 +1051,7 @@ def twin_yspectra(
 ) -> dict[str, Array]:
     """Wrapper around ``_twin_yspectra_jit`` binding the singletons."""
     return _twin_yspectra_jit(
-        state1, state2, fourier, flow, ref=ref, x0=x0, delta=delta
+        state1, state2, fourier, ref=ref, x0=x0, delta=delta
     )
 
 
@@ -1322,7 +1195,6 @@ def _twin_spectra3d_jit(
     state1: Array,
     state2: Array,
     fourier_: Fourier,
-    flow_: object,
     *,
     ref: bool,
     delta: bool,
@@ -1356,7 +1228,7 @@ def twin_spectra3d(
 ) -> dict[str, Array]:
     """Wrapper around ``_twin_spectra3d_jit`` binding the singletons."""
     return _twin_spectra3d_jit(
-        state1, state2, fourier, flow, ref=ref, delta=delta, sel=sel
+        state1, state2, fourier, ref=ref, delta=delta, sel=sel
     )
 
 
@@ -1433,10 +1305,12 @@ def _convective_sources(
       `$+\,\mathrm{i}k_xU_{grid}\mathbf{u}'$`, so the difference
       field's `$\hat{\mathcal N}$` carries `$+\,\mathrm{i}k_x
       U_{grid}\Delta\hat{\mathbf{u}}$`.  It contributes nothing to the
-      energy densities (imaginary again) but it *is* part of the
-      pressure's source, and is added here so ``div_n`` and
-      ``n_hat[1]`` match the solver term for term under either
-      ``res.consistent_imm`` (module docstring, "Frame invariance").
+      energy densities (imaginary again), and to the pressure's source
+      only `$\mathrm{i}k_xU_{grid}$` times the divergence that the
+      difference carries (none, to round-off, under
+      ``res.consistent_imm``); it is added here so ``div_n`` and
+      ``n_hat[1]`` match the solver term for term (module docstring,
+      "Frame invariance").
     """
     kx, kz = fourier_.kx, fourier_.kz
     d1 = flow_.D1
@@ -1502,8 +1376,7 @@ def _convective_sources(
         + mean_advect(prof_rU, delta, kx, kz)
         + mean_advect(prof_dU, delta, kx, kz)
     )
-    # The moving frame's convective term (docstring): energy-inert,
-    # part of the pressure's source.
+    # The moving frame's convective term (docstring).
     frame = frame_term(delta, kx)
     if frame is not None:
         n_hat = n_hat + frame
