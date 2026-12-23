@@ -10,6 +10,7 @@ docstrings.
 | page | modules |
 |---|---|
 | [`curved-pipe.md`](curved-pipe.md) | the toroidal pipe: `geometries.wall_bounded.cylindrical_curved`, `flows.wall_bounded.curved_pipe` and its spec |
+| [`viscoelastic.md`](viscoelastic.md) | the sPTT flows: `geometries.wall_bounded._viscoelastic_stepping`, `annular_viscoelastic`, `cylindrical_viscoelastic`, `flows.wall_bounded.viscoelastic_dean`, `viscoelastic_pipe` |
 
 The modules outside this table (the twin and the analysis packages, the
 scripts) keep their Design notes in their own docstrings.

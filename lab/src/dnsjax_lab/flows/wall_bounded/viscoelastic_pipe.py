@@ -53,7 +53,7 @@ shear-thins (the true balance is
 `$S[\beta + (1-\beta)/f] = \mathrm{Re}\,\Pi_z r/2$`) and that correction is
 neglected, as in ``viscoelastic-dean``, so the pair is **not** a steady state
 there, and the defect is not small at the shipped defaults (Design notes: "The
-laminar defect, measured").  Consequences: ``start_from_laminar`` is not
+laminar defect").  Consequences: ``start_from_laminar`` is not
 laminar, and `$E'$` -- which is measured against *this* reference, hence the
 ``stop.check_laminarization`` quantity -- has a floor instead of decaying to
 zero, so that stop cannot fire at the default `$\epsilon$`.  Fixing it needs a
@@ -81,11 +81,7 @@ with the convective frame term mode-diagonal on all 9 components.
 
 Design notes
 ------------
-**The laminar defect, measured.**  Stepping the laminar pair at
-`$\epsilon = 10^{-3}$` drifts at
-`$\max|\Delta u|/\Delta t \approx 5\!\cdot\!10^{-4}$`, against
-`$2\!\cdot\!10^{-13}$` at `$\epsilon = 0$`, and the laminar ledger
-`$I = D_s - W_p$` misses by 8 % (``viscoelastic-dean``: 15 %).
+Measurements and rejected alternatives: ``lab/docs/design/viscoelastic.md``.
 """
 
 from dataclasses import dataclass
@@ -97,7 +93,6 @@ from jax import numpy as jnp
 
 from dnsjax.geometries.wall_bounded._base import (
     extract_mean_mode,
-    pad_base_flow,
 )
 from dnsjax.geometries.wall_bounded.cylindrical import (
     CARRIED_FIELDS,  # noqa: F401 — re-exported (snapshot carry/ member)
@@ -118,7 +113,13 @@ from dnsjax.ic.random_field import (
 )
 from dnsjax.parameters import derived_params, params
 from dnsjax.sharding import register_dataclass_pytree, sharding
+from dnsjax_lab.geometries.wall_bounded._total_field import (
+    deviation_energy,
+    laminar_field,
+    zero_base_flow,
+)
 from dnsjax_lab.geometries.wall_bounded._viscoelastic_common import (
+    polymer_columns,
     to_spin_basis,
 )
 from dnsjax_lab.geometries.wall_bounded.cylindrical_viscoelastic import (
@@ -166,13 +167,7 @@ class ViscoelasticPipeFlow(ViscoelasticCylindricalFlow):
         )
 
         # Total-field formulation: no base flow to subtract.
-        self.base_flow = jnp.zeros(
-            (3, params.res.ny),
-            dtype=sharding.float_type,
-            out_sharding=sharding.no_shard,
-        )[:, :, None, None]
-        self.curl_base_flow = jnp.zeros_like(self.base_flow)
-        pad_base_flow(self)
+        zero_base_flow(self)
 
 
 flow: ViscoelasticPipeFlow = ViscoelasticPipeFlow()
@@ -232,33 +227,6 @@ def _build_laminar_profile() -> Array:
 _laminar_profile: Array = _build_laminar_profile()
 
 
-def _laminar_field(profile: Array, fourier_: Fourier) -> Array:
-    """*profile* ``(C, N_r)`` on the mean mode; zero elsewhere, padding too."""
-    return jnp.where(fourier_.mean_mask[None], profile[:, :, None, None], 0.0)
-
-
-def _perturbation_energy(
-    state: Array,
-    laminar_profile: Array,
-    fourier_: Fourier,
-    flow_: ViscoelasticPipeFlow,
-) -> Array:
-    r"""Velocity-only kinetic energy of the deviation from laminar.
-
-    `$E' = \|u - U_{\mathrm{lam}}\|^2/2$` over the three velocity components.
-    The single definition, shared by :func:`get_stats` (which reports it as
-    ``E'``) and the laminarization read :func:`get_perturbation_energy`.
-    """
-    return (
-        get_norm2_cyl(
-            state[:3] - _laminar_field(laminar_profile[:3], fourier_),
-            fourier_.k_metric,
-            flow_.y_weights,
-        )
-        / 2
-    )
-
-
 def init_state() -> Array:
     """The ``start_from_laminar`` 9-component state.
 
@@ -266,7 +234,7 @@ def init_state() -> Array:
     integrates the **total** field), called for the laminar start only
     (:func:`~dnsjax.geometries.wall_bounded._base.init_state`).
     """
-    return _laminar_field(_laminar_profile, fourier)
+    return laminar_field(_laminar_profile, fourier.mean_mask)
 
 
 # ── Diagnostic statistics ────────────────────────────────────────
@@ -292,13 +260,8 @@ def _get_stats_jit(
     - `$I = -\langle u_z \Pi_z \rangle$`: body-force input.
     - `$D_s = \nu\langle|\nabla u|^2\rangle$`: solvent dissipation
       (`$\nu = \beta/\mathrm{Re}$`).
-    - `$W_p = \tfrac{1-\beta}{\mathrm{Re}\,\mathrm{Wi}}
-      \langle u\cdot\nabla\cdot c\rangle$`: polymer work.  In steady
-      state `$I = D_s - W_p$` (`$W_p < 0$`: the polymer drains the
-      velocity field).
-    - `$\langle\mathrm{tr}\,c\rangle$`, elastic energy
-      `$E_p = \tfrac{1-\beta}{2\,\mathrm{Re}\,\mathrm{Wi}}
-      (\langle\mathrm{tr}\,c\rangle - 3)$`.
+    - `$W_p$`, `$E_p$`, `$\langle\mathrm{tr}\,c\rangle$`:
+      :func:`.polymer_columns`.
     - wall shear stresses (solvent) at `$r = 1$`, bulk velocities.
 
     The bulk integrals are parity-matched: the mean `$u_z$` is even in
@@ -306,15 +269,17 @@ def _get_stats_jit(
     so each uses the quadrature vector of its own parity -- as in the
     Newtonian pipe's ``get_stats``.
     """
-    Re = params.phys.re
     volfac = derived_params.volume_fac
     nu = derived_params.nu
-    coef = (1.0 - params.phys.beta) / (Re * params.phys.wi)
 
     vel = state[:3]
     total_energy = get_norm2_cyl(vel, fourier_.k_metric, flow_.y_weights) / 2
-    perturbation_energy = _perturbation_energy(
-        state, laminar_profile, fourier_, flow_
+    perturbation_energy = deviation_energy(
+        vel,
+        laminar_profile[:3],
+        fourier_.mean_mask,
+        fourier_.k_metric,
+        flow_.y_weights,
     )
 
     # Mean velocity profiles.
@@ -344,8 +309,7 @@ def _get_stats_jit(
     )
     dissipation = nu * enstrophy
 
-    # Polymer diagnostics (native components throughout).
-    div_r, div_th, div_z = _div_c(
+    div_c = _div_c(
         state[6],
         state[7],
         state[8],
@@ -355,41 +319,16 @@ def _get_stats_jit(
         fourier_,
         flow_,
     )
-    # <u . div c> as a spectral inner product in (z, r, theta).
-    div_rthz = jnp.array([div_z, div_r, div_th])
-    polymer_work = coef * (
-        integrate_scalar(
-            jnp.sum(
-                jnp.conj(vel) * fourier_.k_metric * div_rthz, axis=(0, 2, 3)
-            ).real,
-            flow_.y_weights,
-        )
-        / volfac
-    )
-
-    mean_c = extract_mean_mode(state[3:])  # (6, Nr)
-    # tr c = c_zz + c_rr + c_theta_theta.
-    trace_profile = (mean_c[0] + mean_c[3] + mean_c[4]).real
-    mean_trace = integrate_scalar(trace_profile, flow_.y_weights) / volfac
-    elastic_energy = (
-        (1.0 - params.phys.beta)
-        / (2.0 * Re * params.phys.wi)
-        * (mean_trace - 3.0)
-    )
-
     return {
         "E": total_energy,
         "E'": perturbation_energy,
         "I": energy_input,
         "D_s": dissipation,
-        "W_p": polymer_work,
-        "E_p": elastic_energy,
-        "TrC": mean_trace,
         "tau_z": nu * tau_z,
         "tau_th": nu * tau_theta,
         "Ub_z": U_bulk_z,
         "Ub_th": U_bulk_theta,
-    }
+    } | polymer_columns(state, div_c, fourier_.k_metric, flow_.y_weights)
 
 
 def get_stats(state: Array) -> dict[str, Array]:
@@ -405,7 +344,13 @@ def _get_perturbation_energy_jit(
     flow_: ViscoelasticPipeFlow,
 ) -> Array:
     r"""Velocity-only deviation energy (laminarization check)."""
-    return _perturbation_energy(state, laminar_profile, fourier_, flow_)
+    return deviation_energy(
+        state[:3],
+        laminar_profile[:3],
+        fourier_.mean_mask,
+        fourier_.k_metric,
+        flow_.y_weights,
+    )
 
 
 def get_perturbation_energy(state: Array) -> Array:

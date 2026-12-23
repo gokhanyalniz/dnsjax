@@ -96,7 +96,8 @@ solver's flows and the lab's: [`tests/README.md`](../tests/README.md).
   diffusion $\kappa$ brings), so `E'` keeps a floor and the
   laminarization check cannot fire. Fixing it needs a nonlinear solve for
   the velocity profile; the defect, not small at the defaults, is
-  measured in the flow modules' Design notes.
+  measured in
+  [The laminar defect](docs/design/viscoelastic.md#the-laminar-defect).
 
 ## References
 

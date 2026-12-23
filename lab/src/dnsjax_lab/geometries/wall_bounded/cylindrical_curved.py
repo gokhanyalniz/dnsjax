@@ -195,7 +195,6 @@ from jax.sharding import PartitionSpec as P
 from dnsjax.geometries.wall_bounded._base import (
     extract_mean_mode,
     from_pm_basis,
-    pad_base_flow,
 )
 from dnsjax.geometries.wall_bounded._cylindrical_stepping import (
     _parity_y_matvec,
@@ -211,6 +210,7 @@ from dnsjax.harmonics import complex_harmonics, real_harmonics
 from dnsjax.operators import pad_harmonics
 from dnsjax.parameters import derived_params, padded_res, params
 from dnsjax.sharding import register_dataclass_pytree, sharding
+from dnsjax_lab.geometries.wall_bounded._total_field import zero_base_flow
 from dnsjax_lab.harmonics import inverse_metric_harmonics
 
 #: Per-direction CFL column names: the streamwise direction is the
@@ -346,13 +346,7 @@ class CurvedCylindricalFlow(CylindricalFlow):
         # Total-field formulation: no base flow to subtract, and the
         # mean pressure gradient enters the carried variable as a
         # uniform `$-\Pi = 4/\mathrm{Re}$` (the module docstring).
-        self.base_flow = jnp.zeros(
-            (3, params.res.ny),
-            dtype=sharding.float_type,
-            out_sharding=sharding.no_shard,
-        )[:, :, None, None]
-        self.curl_base_flow = jnp.zeros_like(self.base_flow)
-        pad_base_flow(self)
+        zero_base_flow(self)
         # The CFL number of `$s$` is `$|ds/dt| / \Delta s$` in the moving
         # frame, `$ds/dt = u_s/h - U_{grid}$`: `$|u_s - h\,U_{grid}|$`
         # over the arc `$h\,\Delta s$` (:meth:`_build_metric`).

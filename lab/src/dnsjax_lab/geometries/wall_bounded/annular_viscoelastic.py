@@ -78,6 +78,9 @@ from dnsjax.solvers import (
     PerModeBandedPallasOperator,
     _banded_from_dense,
 )
+from dnsjax_lab.geometries.wall_bounded._annular_forced import (
+    annular_forced_laminar_u_theta,
+)
 from dnsjax_lab.geometries.wall_bounded._viscoelastic_common import (
     TENSOR_SPIN,
     from_spin_basis,
@@ -142,10 +145,6 @@ def viscoelastic_laminar_profiles(
     `$U_\theta$` formula runs in JAX); shared by the flow's laminar state
     and the viscoelastic random / rolls ICs.
     """
-    from dnsjax_lab.geometries.wall_bounded._annular_forced import (
-        annular_forced_laminar_u_theta,
-    )
-
     rs_np = np.asarray(rs)
     u_theta = np.asarray(
         annular_forced_laminar_u_theta(jnp.asarray(rs_np), r1, r2, r1 + r2)

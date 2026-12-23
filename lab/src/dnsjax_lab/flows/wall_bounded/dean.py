@@ -55,22 +55,23 @@ from dnsjax.geometries.wall_bounded.annular import (
     AnnularFlow,
     Fourier,
     build_annular_stepper,
-    extract_mean_mode,
     fourier,
     from_solver_basis,  # noqa: F401 — re-exported (basis boundary)
-    get_enstrophy_annular,
-    get_norm2_annular,
-    integrate_scalar,
     mean_driving,
-    pad_base_flow,
     to_solver_basis,  # noqa: F401 — re-exported (basis boundary)
 )
 from dnsjax.ic.localized_rolls import generate_annular_rolls
 from dnsjax.ic.random_field import generate_annular
-from dnsjax.parameters import derived_params, params
+from dnsjax.parameters import params
 from dnsjax.sharding import register_dataclass_pytree, sharding
 from dnsjax_lab.geometries.wall_bounded._annular_forced import (
+    annular_columns,
     annular_forced_laminar_u_theta,
+)
+from dnsjax_lab.geometries.wall_bounded._total_field import (
+    deviation_energy,
+    laminar_field,
+    zero_base_flow,
 )
 
 
@@ -99,13 +100,7 @@ class DeanFlow(AnnularFlow):
         self.force_theta = C / (self.rs * Re)
 
         # Total-field formulation: no base flow to subtract.
-        self.base_flow = jnp.zeros(
-            (3, params.res.ny),
-            dtype=sharding.float_type,
-            out_sharding=sharding.no_shard,
-        )[:, :, None, None]
-        self.curl_base_flow = jnp.zeros_like(self.base_flow)
-        pad_base_flow(self)
+        zero_base_flow(self)
 
 
 flow: DeanFlow = DeanFlow()
@@ -159,40 +154,12 @@ def _build_laminar_profile() -> Array:
 #: The laminar reference, kept as its mean-mode column rather than the
 #: field it spans: the full ``(C, N_r, N_m, N_{k_z})`` array would hold
 #: a whole state's worth of device memory for the run to carry
-#: ``C N_r`` nonzero values.  :func:`_laminar_field` rebuilds the field
+#: ``C N_r`` nonzero values.  :func:`.laminar_field` rebuilds the field
 #: where it is needed -- inside the jitted diagnostics, fused into the
 #: subtraction -- and ``init_state`` builds it on demand.  Physical
 #: basis: ``init_state`` hands it to ``__main__``, which converts the
 #: initial state once, so the deviations below are physical too.
 _laminar_profile: Array = _build_laminar_profile()
-
-
-def _laminar_field(profile: Array, fourier_: Fourier) -> Array:
-    """*profile* ``(C, N_r)`` on the mean mode; zero elsewhere, padding too."""
-    return jnp.where(fourier_.mean_mask[None], profile[:, :, None, None], 0.0)
-
-
-def _perturbation_energy(
-    state: Array,
-    laminar_profile: Array,
-    fourier_: Fourier,
-    flow_: DeanFlow,
-) -> Array:
-    r"""Kinetic energy of the deviation from the laminar Dean profile.
-
-    `$E' = \|\mathbf{u} - \mathbf{U}_{\mathrm{lam}}\|^2 / 2$` (the
-    module docstring says why).  The single definition, shared by
-    :func:`get_stats` (which reports it as ``E'``) and the
-    laminarization read :func:`get_perturbation_energy`.
-    """
-    return (
-        get_norm2_annular(
-            state - _laminar_field(laminar_profile, fourier_),
-            fourier_.k_metric,
-            flow_.y_weights,
-        )
-        / 2
-    )
 
 
 def init_state() -> Array:
@@ -202,7 +169,7 @@ def init_state() -> Array:
     for the laminar start only
     (:func:`~dnsjax.geometries.wall_bounded._base.init_state`).
     """
-    return _laminar_field(_laminar_profile, fourier)
+    return laminar_field(_laminar_profile, fourier.mean_mask)
 
 
 # ── Diagnostic statistics ────────────────────────────────────────
@@ -215,81 +182,13 @@ def _get_stats_jit(
     fourier_: Fourier,
     flow_: DeanFlow,
 ) -> dict[str, Array]:
-    r"""Compute diagnostic statistics (total-field quantities).
+    r"""The ``stats.dat`` columns (:func:`.annular_columns`).
 
-    *state* is the **physical** `$(u_z, u_r, u_\theta)$` view of the
-    field -- diagnostics sit outside the solver, whose working basis
-    is the decoupled `$(u_z, u_+, u_-)$` one (the ``annular.py``
-    module docstring); *laminar_profile* (the laminar state's
-    mean-mode column) is physical for the same reason.
-
-    - `$E$`: total kinetic energy (annular norm with radial Jacobian
-      `$r$`).
-    - `$E'$`: perturbation kinetic energy of the deviation from the
-      laminar Dean profile,
-      `$\|\mathbf{u} - \mathbf{U}_{\mathrm{lam}}\|^2 / 2$` (near zero
-      at ``start_from_laminar``; the laminar-smoke error metric and the
-      laminarization-check quantity).
-    - `$I$`: energy input rate from the body force,
-      `$I = -\langle u_\theta\,\Pi_\theta \rangle$` (mean-mode only,
-      as `$\Pi_\theta$` is azimuthally/axially uniform).
-    - `$D$`: total dissipation rate `$\langle |\nabla\mathbf{u}|^2
-      \rangle / \mathrm{Re}$`.  At a steady state `$I = D$`.
-    - `$\tau_{\theta,i/o}$`, `$\tau_{z,i/o}$`: wall shear stresses at the
-      inner / outer walls.
-    - `$U_{b,\theta}$`, `$U_{b,z}$`: bulk azimuthal and axial velocities.
+    *state* and *laminar_profile* are physical: diagnostics sit outside
+    the solver, whose working basis is the decoupled `$(u_z, u_+, u_-)$`
+    (the ``annular.py`` module docstring).
     """
-    Re = params.phys.re
-    volfac = derived_params.volume_fac
-
-    total_energy = (
-        get_norm2_annular(state, fourier_.k_metric, flow_.y_weights) / 2
-    )
-    perturbation_energy = _perturbation_energy(
-        state, laminar_profile, fourier_, flow_
-    )
-
-    # ── Mean velocity profiles ───────────────────────────────
-    mean_state = extract_mean_mode(state)  # (3, Nr)
-    mean_uz = mean_state[0].real  # (Nr,)
-    mean_utheta = mean_state[2].real  # (Nr,)
-
-    # ── Wall shear & bulk velocity ──────────────────────────
-    tau_theta = flow_.D1_bnd @ mean_utheta  # (2,) [inner, outer]
-    tau_z = flow_.D1_bnd @ mean_uz  # (2,)
-    U_bulk_theta = integrate_scalar(mean_utheta, flow_.y_weights) / volfac
-    U_bulk_z = integrate_scalar(mean_uz, flow_.y_weights) / volfac
-
-    # ── Energy input rate I = -<u_theta Pi_theta> ────────────
-    energy_input = (
-        integrate_scalar(mean_utheta * flow_.force_theta, flow_.y_weights)
-        / volfac
-    )
-
-    # ── Dissipation D = <|grad u|^2> / Re ───────────────────
-    enstrophy = get_enstrophy_annular(
-        state,
-        flow_.D1,
-        flow_.inv_r,
-        fourier_.m,
-        fourier_.kz2,
-        fourier_.k_metric,
-        flow_.y_weights,
-    )
-    dissipation = enstrophy / Re
-
-    return {
-        "E": total_energy,
-        "E'": perturbation_energy,
-        "I": energy_input,
-        "D": dissipation,
-        "tau_th,i": tau_theta[0] / Re,
-        "tau_th,o": tau_theta[1] / Re,
-        "tau_z,i": tau_z[0] / Re,
-        "tau_z,o": tau_z[1] / Re,
-        "Ub_th": U_bulk_theta,
-        "Ub_z": U_bulk_z,
-    }
+    return annular_columns(state, laminar_profile, fourier_, flow_)
 
 
 def get_stats(state: Array) -> dict[str, Array]:
@@ -305,7 +204,13 @@ def _get_perturbation_energy_jit(
     flow_: DeanFlow,
 ) -> Array:
     r"""Perturbation kinetic energy of the deviation from laminar."""
-    return _perturbation_energy(state, laminar_profile, fourier_, flow_)
+    return deviation_energy(
+        state,
+        laminar_profile,
+        fourier_.mean_mask,
+        fourier_.k_metric,
+        flow_.y_weights,
+    )
 
 
 def get_perturbation_energy(state: Array) -> Array:

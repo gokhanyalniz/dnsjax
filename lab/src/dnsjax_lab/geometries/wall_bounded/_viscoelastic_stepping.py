@@ -63,42 +63,7 @@ derivation.
 
 Design notes
 ------------
-**The duplicated** `$s = 0$` **slot.**  The stacked `$H_c$` storage
-duplicates the shared `$s = 0$` operator's factors (slots 0 and 3 hold
-the same data), because the uniform stacked ``.solve`` contract pairs
-component ``i`` of the RHS with operator ``i``.  Deduplicating would
-need a nonuniform component-to-operator solve mapping (5 operators
-against 6 RHS components) in **every** backend, which is why it is
-deferred -- not size: ``Hc_op`` is the largest array the flow holds,
-three times the default velocity ``Hk_op`` (6 stacked slots against
-the spin pair's 2; twice the legacy path's 3) and ~2/3 of the flow's
-persistent bytes, so the duplicate slot is ~1/6 of it and ~11 % of
-those bytes (measured on both sPTT flows at ``64 x 48 x 64``,
-``fd_order = 8``).
-
-**No interleaved transform and accumulate.**  Chunking
-(``solver.rhs_transform_chunks``) caps only the transform transient of
-:func:`_get_rhs_core`: all 36 physical fields must still coexist as
-inputs of the single pointwise stage, so they plus the 9 outputs (~45
-oversampled fields) are the floor the knob cannot cut.  That floor is
-decomposable because the pointwise stage has sparse field incidence:
-the 18 advection derivatives are strictly per-component (only
-`$\mathrm{adv}(c_i)$` reads the `$(\partial_r, \partial_\theta,
-\partial_z) c_i$` triple), while the velocities, `$L_{ij}$` and tensor
-combos are shared.  Interleaving would hold the shared fields, then
-per component transform its derivative triple, multiply-accumulate its
-advection contribution into the output, and let the triple die before
-the next component's transform -- cutting the held floor to ~30 fields
-(further if the `$L_{ij}$` contributions are accumulated and freed
-first).  It is deferred because it hard-codes chunking's throughput
-cost even when memory is not tight: the fused one-pass pointwise stage
-shatters into per-group kernels, the outputs are re-read and
-re-written once per group, the transform batches become permanently
-small, the schedule is specific to this RHS's term structure (unlike
-the flow-agnostic ``chunked_transform``), and the freeing relies on XLA
-liveness rather than construction.  The 9-output forward transform
-stays fused for the related reason that all outputs exist before it
-starts, so chunking it could shave only its own minor transient.
+Measurements and rejected alternatives: ``lab/docs/design/viscoelastic.md``.
 """
 
 # Deferred annotations: the two type aliases below exist only under

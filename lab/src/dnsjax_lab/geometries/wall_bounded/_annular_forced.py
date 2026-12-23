@@ -1,13 +1,23 @@
-r"""The laminar profile of a force-driven annular flow (lab helper).
+r"""Flow between two fixed cylinders driven by an azimuthal body force.
 
-:func:`annular_forced_laminar_u_theta`, the closed-form azimuthal profile
-an azimuthal body force sustains between two fixed cylinders, shared by
-the Dean and viscoelastic Dean flows.
+What the Dean and viscoelastic Dean flows share: the closed-form laminar
+profile (:func:`annular_forced_laminar_u_theta`) and the velocity's
+``stats.dat`` columns (:func:`annular_columns`).
 """
 
 import numpy as np
 from jax import Array
 from jax import numpy as jnp
+
+from dnsjax.geometries.wall_bounded._base import extract_mean_mode, get_norm2
+from dnsjax.geometries.wall_bounded.annular import (
+    AnnularFlow,
+    Fourier,
+    get_enstrophy_annular,
+    integrate_scalar,
+)
+from dnsjax.parameters import derived_params
+from dnsjax_lab.geometries.wall_bounded._total_field import deviation_energy
 
 
 def annular_forced_laminar_u_theta(
@@ -60,3 +70,60 @@ def annular_forced_laminar_u_theta(
     alpha = (C / 2.0) * (r1**2 * np.log(r1) - r2**2 * np.log(r2)) / denom
     beta = (C / 2.0) * (r1 * r2) ** 2 * (np.log(r2) - np.log(r1)) / denom
     return -(C / 2.0) * rs * jnp.log(rs) + alpha * rs + beta / rs
+
+
+def annular_columns(
+    velocity: Array, profile: Array, fourier: Fourier, flow: AnnularFlow
+) -> dict[str, Array]:
+    r"""The velocity's ``stats.dat`` columns under an azimuthal force.
+
+    *velocity* is the **physical** `$(u_z, u_r, u_\theta)$` view and
+    *profile* the laminar state's mean-mode column in it.  With `$\nu$`
+    the viscosity of the momentum equation (the solvent's in an sPTT
+    flow):
+
+    - `$E$`: total kinetic energy (norm with the radial Jacobian
+      `$r$`); `$E'$`: :func:`deviation_energy`.
+    - `$I = -\langle u_\theta\,\Pi_\theta\rangle$`: the body force's
+      input, from the mean mode alone as `$\Pi_\theta$` is uniform along
+      `$\theta$` and `$z$`.
+    - `$D = \nu\langle|\nabla\mathbf{u}|^2\rangle$`: viscous
+      dissipation.
+    - `$\tau_{\theta,i/o}$`, `$\tau_{z,i/o}$`: wall shear stresses at the
+      inner / outer walls.
+    - `$U_{b,\theta}$`, `$U_{b,z}$`: bulk velocities.
+    """
+    nu = derived_params.nu
+    volfac = derived_params.volume_fac
+    mean = extract_mean_mode(velocity)  # (3, Nr)
+    mean_uz, mean_utheta = mean[0].real, mean[2].real
+    tau_theta = flow.D1_bnd @ mean_utheta  # (2,) [inner, outer]
+    tau_z = flow.D1_bnd @ mean_uz
+    enstrophy = get_enstrophy_annular(
+        velocity,
+        flow.D1,
+        flow.inv_r,
+        fourier.m,
+        fourier.kz2,
+        fourier.k_metric,
+        flow.y_weights,
+    )
+    return {
+        "E": get_norm2(velocity, fourier.k_metric, flow.y_weights) / 2,
+        "E'": deviation_energy(
+            velocity,
+            profile,
+            fourier.mean_mask,
+            fourier.k_metric,
+            flow.y_weights,
+        ),
+        "I": integrate_scalar(mean_utheta * flow.force_theta, flow.y_weights)
+        / volfac,
+        "D": nu * enstrophy,
+        "tau_th,i": nu * tau_theta[0],
+        "tau_th,o": nu * tau_theta[1],
+        "tau_z,i": nu * tau_z[0],
+        "tau_z,o": nu * tau_z[1],
+        "Ub_th": integrate_scalar(mean_utheta, flow.y_weights) / volfac,
+        "Ub_z": integrate_scalar(mean_uz, flow.y_weights) / volfac,
+    }

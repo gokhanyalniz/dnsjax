@@ -49,7 +49,7 @@ $\tfrac{1-\beta}{Re\ Wi}\nabla\cdot\mathbf{c}$ and the *solvent*
 viscosity $\nu = \beta/Re$, the polymer stress carrying the rest. This
 grows the state to nine components on the same solver machinery. The
 system is that of Lellep, Linkmann & Morozov ([2024](#references),
-eqs. 1–3), carried over from their channel to the pipe and the annulus,
+eq. 1), carried over from their channel to the pipe and the annulus,
 with their stress diffusivity $\kappa$ and its wall condition: at a
 wall the conformation obeys the $\kappa = 0$ equation, which dnsjax
 imposes in the equivalent form $\nabla^2 \mathbf{c} = 0$. The defaults

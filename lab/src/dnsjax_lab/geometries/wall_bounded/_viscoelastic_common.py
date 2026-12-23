@@ -21,8 +21,7 @@ The model
 ---------
 Both geometries integrate, in cylindrical coordinates, the simplified
 Phan-Thien--Tanner (sPTT) system of Lellep, Linkmann & Morozov,
-*Proc. Natl. Acad. Sci. USA* **121**, e2318851121 (2024), eqs.
-(1)--(3):
+*Proc. Natl. Acad. Sci. USA* **121**, e2318851121 (2024), eq. (1):
 
 .. math::
     \partial_t \mathbf{c} + (\mathbf{u}\cdot\nabla)\mathbf{c}
@@ -115,7 +114,11 @@ from jax import Array
 from jax import numpy as jnp
 
 from dnsjax.fd import fornberg_weights
-from dnsjax.geometries.wall_bounded._base import get_norm2
+from dnsjax.geometries.wall_bounded._base import (
+    extract_mean_mode,
+    get_norm2,
+)
+from dnsjax.parameters import derived_params, params
 
 # ── Component counts and spin weights ───────────────────────────────
 
@@ -325,6 +328,45 @@ def get_norm2_conformation(
         N_TENSOR, 1, 1, 1
     )
     return get_norm2(c_phys * w, k_metric, y_weights)
+
+
+# ── The polymer's statistics ────────────────────────────────────────
+
+
+def polymer_columns(
+    state: Array,
+    div_c: tuple[Array, Array, Array],
+    k_metric: Array,
+    y_weights: Array,
+) -> dict[str, Array]:
+    r"""The conformation's ``stats.dat`` columns.
+
+    From the **physical** 9-component *state* and *div_c*, the
+    `$(r, \theta, z)$` components of `$\nabla\cdot\mathbf{c}$`:
+
+    - `$W_p = \tfrac{1-\beta}{\mathrm{Re}\,\mathrm{Wi}}
+      \langle\mathbf{u}\cdot\nabla\cdot\mathbf{c}\rangle$`: the
+      polymer's work on the velocity, so a steady state has
+      `$I = D_s - W_p$` (`$W_p < 0$`: the polymer drains it).
+    - `$\langle\mathrm{tr}\,\mathbf{c}\rangle$` and the elastic
+      energy `$E_p = \tfrac{1-\beta}{2\,\mathrm{Re}\,\mathrm{Wi}}
+      (\langle\mathrm{tr}\,\mathbf{c}\rangle - 3)$`.
+    """
+    volfac = derived_params.volume_fac
+    coef = (1.0 - params.phys.beta) / (params.phys.re * params.phys.wi)
+    div_r, div_th, div_z = div_c
+    work = jnp.sum(
+        jnp.conj(state[:3]) * k_metric * jnp.array([div_z, div_r, div_th]),
+        axis=(0, 2, 3),
+    ).real
+    mean = extract_mean_mode(state[3:])  # (6, Nr)
+    trace = (mean[0] + mean[3] + mean[4]).real  # c_zz + c_rr + c_thth
+    mean_trace = jnp.dot(y_weights, trace) / volfac
+    return {
+        "W_p": coef * jnp.dot(y_weights, work) / volfac,
+        "E_p": coef / 2.0 * (mean_trace - 3.0),
+        "TrC": mean_trace,
+    }
 
 
 # ── Spectral tensor divergence (the curvature terms) ────────────────
