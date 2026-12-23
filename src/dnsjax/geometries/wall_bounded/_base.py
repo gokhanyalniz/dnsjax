@@ -1226,6 +1226,32 @@ def extract_mean_mode(state: Array) -> Array:
     return extract_mean_modes(state)[0]
 
 
+# ── The factors' vanishing pivot ────────────────────────────────
+
+
+def report_vanishing_pivot(second: np.ndarray, fd_order: int) -> None:
+    r"""Name the wavenumbers a stretched grid's factors cannot take.
+
+    *second* is a channel's `$D_2$` or an annulus' `$D_2 + D_1/r$`.
+    Where its first interior diagonal entry `$\alpha$` is positive, the
+    no-pivot LU of `$\alpha' I - D_2$` meets a vanishing pivot at
+    `$\alpha' = \alpha$` (``docs/design/solvers.md``, "Element growth of
+    the no-pivot factors").  One startup line then says so (main
+    process); there is none on a CGL grid, below ``fd_order`` 8, or
+    with ``solver.backend = "dense"``, which pivots.
+    """
+    alpha = float(second[1, 1])
+    if alpha <= 0 or params.solver.backend == "dense":
+        return
+    sharding.print(
+        f"This stretched grid at res.fd_order = {fd_order} has a "
+        "vanishing pivot in the banded solves for a mode with k^2, or "
+        f"k^2 + 1/(c nu dt), near {alpha:.4g}. A run that has one at its "
+        "start is refused; the operators an adaptive dt rebuilds are not "
+        "checked. res.fd_order 6 or geo.grid_type 'cgl' avoids it."
+    )
+
+
 # ── Norms and integration ───────────────────────────────────────
 
 

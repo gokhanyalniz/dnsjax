@@ -55,7 +55,8 @@ def wall_fields(
         grid_desc = (
             "Wall-normal grid: 'cgl' (Chebyshev-Gauss-Lobatto, the "
             "default) or 'tanh' (grid_stretch-controlled wall "
-            "clustering)."
+            "clustering; take res.fd_order 6 above about 160 points, "
+            "docs/numerics.md)."
         )
     return (
         FieldSpec("phys", "u_grid", default=u_grid_default),

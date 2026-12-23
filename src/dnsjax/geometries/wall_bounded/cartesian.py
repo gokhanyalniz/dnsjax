@@ -162,6 +162,7 @@ from ._base import (
     pad_base_flow,  # noqa: F401 — re-exported
     phys_to_spec,  # noqa: F401 — re-exported
     quadrature_weights,
+    report_vanishing_pivot,
     spec_to_phys,  # noqa: F401 — re-exported
 )
 
@@ -609,6 +610,7 @@ class CartesianFlow:
 
         self.D1 = YMatrix.from_dense(D1)
         self.D2 = YMatrix.from_dense(D2)
+        report_vanishing_pivot(np.asarray(D2), params.res.fd_order)
         self.D1_bnd = sharding.distribute(D1[[0, -1], :], sharding.no_shard)
 
         # Banded half-width: measured, not assumed.  Rows 0 and Ny-1

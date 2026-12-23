@@ -15,12 +15,17 @@ banded LU (:func:`_banded_factor_mode_inner`, every mode at once,
 straight into the stored mode-inner layout).  The Helmholtz- and
 Poisson-like operators solved here are not diagonally dominant on every
 row (an eighth-order `$D_2$` row's off-diagonals outweigh its diagonal),
-but their no-pivot element growth stays `$O(1)$`:
-:func:`_build_pallas_operator` verifies that once at setup, per mode
-(solve-residual probe + LU element-growth check, computed with the
-factorization: :func:`_factor_checked`), and hard-errors with an
-actionable message on a genuinely unstable factorization instead of
-proceeding silently.
+yet on a CGL grid, and on every grid of the pipe, no-pivot elimination
+lets no element grow.  A stretched Cartesian or annular grid is the
+exception: a pivot vanishes for a few values of
+`$k^2 + 1/(c \nu \Delta t)$`, from ``fd_order`` 8 on with Dirichlet wall
+rows and from 4 on with a pressure operator's Neumann rows (Design
+notes: "Element growth of the no-pivot factors").  So
+:func:`_build_pallas_operator`
+measures every mode at setup (solve-residual probe + LU element-growth
+check, computed with the factorization: :func:`_factor_checked`) and
+hard-errors with an actionable message on a genuinely unstable
+factorization instead of proceeding silently.
 
 Differentiability
 -----------------
@@ -125,6 +130,36 @@ constraint across the vmapped ``.solve`` paths and the multi-device
 GPU sharding, and XLA's buffer assignment and the stepper's
 ``donate_argnums`` likely reuse the dead ``b`` already.  Worth
 revisiting if GPU profiling shows a peak-memory win.
+
+**Element growth of the no-pivot factors.**  Up to a factor, every
+Cartesian operator with Dirichlet walls is `$\alpha I - D_2$` with
+identity wall rows, `$\alpha = k^2 + 1/(c \nu \Delta t)$` for `$H_k$`
+and `$\alpha = k^2$` for the wall-normal velocity's `$L_k$`, so a scan
+of `$\alpha \ge 0$` covers every mode, step and Reynolds number at once.
+Scanned over 33 to 769 points, `$\max|U| / \max|A|$` is
+
+- 1 on the CGL grid at ``fd_order`` 4 to 10, and at most 3 on tanh grids
+  (stretch 1 to 3) at ``fd_order`` 4 and 6;
+- unbounded on tanh grids at ``fd_order`` 8 and 10, near one to three
+  values of `$\alpha$` where a pivot vanishes.  The highest is
+  `$\alpha = (D_2)_{11}$`, the diagonal weight of the first interior
+  row's one-sided stencil: negative on a CGL grid, positive once the
+  stretched spacing varies slowly over the stencil's points.
+
+At the default stretch 1.5 and ``fd_order`` 8 it is negative up to 129
+points, then `$\alpha = 5643$` at 193, 25 431 at 257, 93 965 at 385 and
+531 607 at 769.  Growth falls as the inverse distance from that value and
+exceeds the setup check's bound (:data:`_NO_PIVOT_GROWTH_TOL`) within
+1.6 %, 0.7 %, 0.4 % and 0.3 % of it.  A resolved run has many modes in
+such a band whenever its `$k^2$` range covers it, and the check then
+refuses it: plane Poiseuille at 193 tanh points does not start for a
+``6.28 x 3.14`` box at ``nx = nz = 128`` (growth 5.6e4), and does at 129
+or 257 points, or at ``fd_order`` 6.  The solve loses as many digits as
+the growth has: a backward error of 1e-12 at growth 1e5, 1e-8 at 1e9.
+The annulus behaves the same (radius ratios 0.5 and 0.9), its curvature
+terms being small at the wall.  The pipe has no such value on any grid
+(24 to 256 points): its elimination starts at the axis, where the
+parity-folded stencil is centred.
 
 **Factorizing in the stored layout.**  At the per-rank block of a
 ``1280 x 383 x 384`` run on ``(np0, np1) = (64, 1)`` (``7 x 640``
@@ -1807,13 +1842,16 @@ def _factor_pallas_operator(
     ``jit``, e.g. the adaptive-``dt`` operator rebuild (the flow
     builders' ``set_dt``).
 
-    Skipping the check is sound only when an equivalent operator was
-    already verified by the checked build: the adaptive setup runs
-    :func:`_build_pallas_operator` on the same band structure at
-    ``step.dt_max``, where the Helmholtz diagonal
-    `$1/\Delta t + c\,\nu\,k^2$` is least dominant, so the no-pivot
-    element growth of every rebuild at ``dt <= dt_max`` is bounded by
-    the verified case.
+    The adaptive setup runs the checked build on the same band
+    structure at ``step.dt_max``, where the Helmholtz diagonal
+    `$1/\Delta t + c\,\nu\,k^2$` is least dominant.  Where no pivot can
+    vanish (CGL grids, the pipe) that settles every rebuild, the growth
+    being the same at any step.  On a stretched Cartesian or annular grid
+    at ``fd_order`` 8 or more it does not, unless
+    `$1/(c\nu\,\Delta t_{\max})$` lies above the highest such value: a
+    smaller step can bring a mode next to a vanishing pivot, whose solve
+    then loses digits with no message (Design notes: "Element growth of
+    the no-pivot factors").
     """
     return _pack_banded_factors(
         [_banded_factor_mode_inner(A) for A in a_bands]
@@ -1887,10 +1925,9 @@ def _probe_residual(a_band: Array, L: Array, U: Array) -> Array:
 # ill-conditioning of the operator itself (solve residual above
 # tolerance with `$O(1)$` growth, e.g. the near-singular Poisson `$L_k$`
 # at the smallest nonzero `$k^2$` of a huge box), where pivoting would
-# change nothing fundamental.  The operators solved here keep growth
-# `$O(1)$` (measured, not assumed: neither family is diagonally dominant
-# on every row); ``1e3`` is orders of magnitude above what any supported
-# configuration produces.
+# change nothing fundamental.  Growth passes ``1e3`` only next to a
+# vanishing pivot, which CGL grids and the pipe do not have (Design
+# notes: "Element growth of the no-pivot factors").
 _NO_PIVOT_GROWTH_TOL: float = 1e3
 
 
@@ -1908,8 +1945,7 @@ def _build_pallas_operator(
     - LU element growth ``max|U| / max|A|`` of any one mode above
       :data:`_NO_PIVOT_GROWTH_TOL`, or any non-finite factor or
       residual, means the no-pivot factorization itself is unstable:
-      hard ``RuntimeError`` (use ``solver.backend = "dense"``, the
-      pivoted reference, or revisit the wall-normal grid).
+      hard ``RuntimeError``, whose message names the remedies.
     - A solve residual above ``params.solver.pallas_stability_tol``
       with benign growth indicates an ill-conditioned operator, not an
       unstable factorization; pivoting would not help, so the build
@@ -1946,9 +1982,13 @@ def _build_pallas_operator(
     if not (growth <= _NO_PIVOT_GROWTH_TOL) or not math.isfinite(resid):
         raise RuntimeError(
             f"[pallas] {label}: no-pivot banded LU is unstable "
-            f"(element growth {growth:.1e}, residual {resid:.2e}): "
-            "use solver.backend='dense' (the pivoted reference) or "
-            "revisit the wall-normal grid/resolution."
+            f"(element growth {growth:.1e}, residual {resid:.2e}). "
+            "A pivot vanishes near one of this operator's modes, which "
+            "happens on tanh and custom grids: use geo.grid_type 'cgl', "
+            "another number of wall-normal points, a lower res.fd_order "
+            "(6 suffices unless this is a pressure operator, Lp, or Lk "
+            "with res.consistent_imm off), or solver.backend 'dense', "
+            "which factors with pivoting."
         )
     tol = params.solver.pallas_stability_tol
     if resid > tol:

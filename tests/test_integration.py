@@ -54,6 +54,7 @@ from numpy.testing import assert_allclose  # noqa: E402
 
 from dnsjax.fd import (  # noqa: E402
     axis_augmented_weights,
+    build_diff_matrices,
     build_integration_weights,
     build_interpolation_matrix,
     cgl_axis_gap,
@@ -442,17 +443,28 @@ def test_cgl_radial_quadrature_weights():
                 assert abs(w_even @ np.cos(2.0 * rs) - ref_even) < 1e-10
                 assert abs(w_odd @ (rs * np.cos(2.0 * rs)) - ref_odd) < 1e-10
     assert cgl_radial_quadrature_weights(np.linspace(0.1, 1.0, 20), 4) is None
-    # Boundary pin: the *fully exact* even rule (spectral axis
-    # completion) goes negative on rigged grids from nr = 48, the reason
-    # the quadrature keeps the local axis rule while the interpolation
-    # completion is spectral (fd._cgl_completion_matrices docstring).
+
+
+def test_exact_even_rule_on_a_rigged_grid():
+    """The even rule exact to full degree has its closed form.
+
+    Its wall weight is zero at an even nr, the reason the quadrature
+    keeps the local axis rule (fd._cgl_completion_matrices docstring).
+    The reference is built on the Chebyshev points of u = 2 r^2 - 1,
+    apart from the completion and the half-range moments under test.
+    """
     from dnsjax.fd import _cgl_completion_matrices, _halfrange_r_moments
 
-    n_full = 2 * 48 + 1
-    s = -np.cos(np.arange(n_full) * np.pi / (n_full - 1))
-    e_even_exact, _ = _cgl_completion_matrices(48, 1)
-    w_exact = e_even_exact.T @ _halfrange_r_moments(s)
-    assert np.any(w_exact < 0), "exact-rule positivity boundary moved"
+    for nr in (8, 33, 48):
+        n_full = 2 * nr + 1
+        s = -np.cos(np.arange(n_full) * np.pi / (n_full - 1))
+        e_even, _ = _cgl_completion_matrices(nr, 1)
+        w = e_even.T @ _halfrange_r_moments(s)
+        cc = clenshaw_curtis_weights(nr + 1)
+        exact = (cc[1:] - 2 * (-1.0) ** np.arange(1, nr + 1) * cc[0]) / 4
+        exact[-1] = (1 - (-1) ** nr) * cc[0] / 4
+        assert_allclose(w, exact, rtol=0, atol=1e-15)
+        assert np.all(exact[:-1] > 0)
 
 
 def test_cgl_axis_gap_detector():
@@ -722,6 +734,50 @@ def test_local_grid_spacing():
 
 
 # ── Runner ─────────────────────────────────────────────────────────
+
+
+def test_vanishing_pivot_criterion():
+    r"""A pivot of the no-pivot LU vanishes only where `$D_2[1,1] > 0$`.
+
+    The criterion of ``_base.report_vanishing_pivot``: over
+    `$\alpha \ge 0$`, the pivots of `$\alpha I - D_2$` (identity wall
+    rows) change sign on a grid whose first interior diagonal entry is
+    positive, the last time at that entry, and on no other.
+    """
+    seen = set()
+    for n, order, stretch in (
+        (65, 8, None),
+        (129, 8, 1.5),
+        (193, 6, 1.5),
+        (193, 8, 1.5),
+        (97, 8, 1.0),
+        (65, 10, 1.0),
+    ):
+        y = (
+            -np.cos(np.arange(n) * np.pi / (n - 1))
+            if stretch is None
+            else tanh_two_sided_grid(n, stretch)
+        )
+        _, d2 = build_diff_matrices(y, order)
+        diag = float(d2[1, 1])
+        alphas = np.concatenate([[0.0], np.geomspace(1e-2, 1e6, 1500)])
+        m = alphas[:, None, None] * np.eye(n) - d2
+        m[:, [0, -1]] = np.eye(n)[[0, -1]]
+        signs = []
+        for k in range(n):
+            pivot = m[:, k, k].copy()
+            signs.append(np.sign(pivot))
+            rows = slice(k + 1, min(n, k + order + 3))
+            cols = slice(k, min(n, k + order + 3))
+            factor = m[:, rows, k] / pivot[:, None]
+            m[:, rows, cols] -= factor[..., None] * m[:, None, k, cols]
+        flips = np.nonzero(np.any(np.diff(np.array(signs)) != 0, axis=0))[0]
+        assert (diag > 0) == (len(flips) > 0), (n, order, stretch, diag)
+        if len(flips):
+            assert alphas[flips[-1]] <= diag <= alphas[flips[-1] + 1]
+        seen.add(diag > 0)
+    assert seen == {True, False}
+
 
 if __name__ == "__main__":
     tests = [v for k, v in globals().items() if k.startswith("test_")]

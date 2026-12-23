@@ -896,7 +896,10 @@ class Resolution(BaseModel):
             "one-sided at the walls, so order p holds everywhere. "
             "openpipeflow's 9-point stencils correspond to "
             "fd_order = 2*i_KL = 8 (its i_KL = 4 is a stencil "
-            "half-width, not an accuracy order)."
+            "half-width, not an accuracy order).  On a tanh or custom "
+            "grid of a channel or an annulus, 8 and more can meet a "
+            "vanishing pivot, which the startup names; 6 does not, "
+            "the pressure operator apart (docs/numerics.md)."
         ),
     )
     # Wall-bounded only (all three families); both formulations, the
@@ -1578,14 +1581,15 @@ class TimeStepping(BaseModel):
     ``dt_max`` is required when adaptive: besides bounding the step
     it sets the operator of the setup-time no-pivot stability check --
     the Helmholtz diagonal `$1/\Delta t + c\,\nu\,k^2$` is least
-    dominant at ``dt_max``, so one checked factorization there
-    covers every ``dt <= dt_max`` and the runtime rebuilds skip the
-    check.  Pick ``cfl_target`` for the scheme: ``cnab2``'s explicit
-    self-advection is CFL-limited (target well below 1), while
-    ``iterative-cn`` tolerates CFL above 1 but stays bound by the
-    corrector-contraction ``dt`` limit above -- enforce that through
-    ``dt_max``.  An extension whose stream assumes a uniform sample
-    interval ``it_* x dt`` rejects adaptive runs in its validate hook.
+    dominant at ``dt_max`` -- and the runtime rebuilds skip that check
+    (what this leaves open on a stretched grid:
+    ``solvers._factor_pallas_operator``).  Pick ``cfl_target`` for the
+    scheme: ``cnab2``'s explicit self-advection is CFL-limited (target
+    well below 1), while ``iterative-cn`` tolerates CFL above 1 but
+    stays bound by the corrector-contraction ``dt`` limit above --
+    enforce that through ``dt_max``.  An extension whose stream assumes
+    a uniform sample interval ``it_* x dt`` rejects adaptive runs in its
+    validate hook.
     """
 
     scheme: Literal["iterative-cn", "cnab2"] = Field(

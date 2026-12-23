@@ -32,8 +32,8 @@ parity-constrained fit in `$u = 2 r^2 - 1$` (where the radial CGL
 points are Chebyshev-distributed), solved in the Chebyshev basis:
 :func:`_spectral_even_axis_weights`, which is also the *interpolation*
 completion's axis-node reconstruction.  The *quadrature* completion
-keeps the local rule, because full exactness and weight positivity are
-incompatible there (:func:`_cgl_completion_matrices`).
+keeps the local rule, because the fully exact one gives the wall node
+weight zero at an even `$N_r$` (:func:`_cgl_completion_matrices`).
 """
 
 from collections.abc import Callable, Sequence
@@ -571,8 +571,8 @@ def _local_even_axis_weights(r: ndarray, order: int) -> ndarray:
     rest of the weights are zero.  The bounded-stencil counterpart of
     :func:`_spectral_even_axis_weights`: `$O(1)$` weight 1-norm on any
     monotone grid, used where the full-order fit must not be (non-CGL
-    grids) or where its sign structure is disqualifying (the
-    quadrature completion; see :func:`_cgl_completion_matrices`).
+    grids) and in the quadrature completion, whose weights it keeps
+    strictly positive (:func:`_cgl_completion_matrices`).
     """
     r = np.asarray(r, dtype=np.float64)
     out = np.zeros(len(r))
@@ -875,9 +875,11 @@ def chebyshev_interpolation_matrix(ny_old: int, ny_new: int) -> ndarray:
             \hat{f}_k \cos\!\Bigl(\frac{k\,i\,\pi}{M}\Bigr).
 
     The composite matrix `$T = S\,A$` of shape
-    `$(N_{\mathrm{new}}, N_{\mathrm{old}})$` is the unique
-    best polynomial approximation in the Chebyshev sense,
-    exact for polynomials of degree `$\le K$`.
+    `$(N_{\mathrm{new}}, N_{\mathrm{old}})$` is exact for
+    polynomials of degree `$\le K$`.  Refining evaluates the
+    interpolant through every source value; coarsening evaluates its
+    truncated Chebyshev series, which no longer passes through the
+    wall values.
 
     Parameters
     ----------
@@ -940,15 +942,24 @@ def _cgl_completion_matrices(
       regrids; weight signs are immaterial there).
     - an integer -- the local ``order + 1``-point rule
       (:func:`_local_even_axis_weights`).  Used by the
-      **quadrature**: an even rule exact to the full degree
-      `$2(N_r - 1)$` is *uniquely* pinned by its exactness
-      conditions, and on a rigged grid that unique rule has
-      alternating near-axis weights (strictly negative entries from
-      ``nr = 48`` up) -- so full exactness and the strict positivity
-      the energy norm requires are mathematically incompatible
-      there.  The local rule keeps `$w_\sigma > 0$`, at an
-      `$O(h^{2\,\mathrm{order}})$` axis-node error further damped by
-      the axis node's tiny `$\int r\,dr$` moment.
+      **quadrature**, whose weights must all be strictly positive.
+      An even rule exact to the full degree `$2(N_r - 1)$` is
+      *uniquely* pinned by its exactness conditions.  In
+      `$u = 2 r^2 - 1$` the rigged nodes are the CGL set of
+      `$N_r + 1$` points without `$u = -1$`, so with `$w_j$` the
+      Clenshaw-Curtis weights of that set (`$j = 0$` the dropped
+      node) the rule is
+
+      .. math::
+
+          w'_j = \tfrac14 \bigl(w_j - 2 (-1)^j w_0\bigr), \quad
+          w'_{N_r} = \tfrac14 \bigl(1 - (-1)^{N_r}\bigr) w_0,
+
+      positive inside but **zero at the wall for an even** `$N_r$`: a
+      norm built on it would not see a wall value.  The local rule
+      keeps `$w_\sigma > 0$`, at an `$O(h^{2\,\mathrm{order}})$`
+      axis-node error further damped by the axis node's tiny
+      `$\int r\,dr$` moment.
     """
     n_full = 2 * nr + gap
     s = -np.cos(np.arange(n_full) * np.pi / (n_full - 1))
@@ -1021,7 +1032,7 @@ def cgl_radial_quadrature_weights(
     **spectrally** exact for a smooth field of parity `$\sigma$` in
     `$r$`.  It completes the positive-half values to the full CGL grid
     by parity -- with the *local* ``order`` rule for the rigged axis
-    node, the fully exact one being non-positive at large `$N_r$`
+    node, the fully exact one having a zero weight at an even `$N_r$`
     (:func:`_cgl_completion_matrices`) -- and applies the full-grid
     Clenshaw-Curtis rule with weight `$r$` on `$[0, 1]$`
     (:func:`_halfrange_r_moments`):

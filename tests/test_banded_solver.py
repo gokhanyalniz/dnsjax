@@ -24,7 +24,8 @@ Pallas banded backend (``PerModeBandedPallasOperator``):
    (``_factor_checked``): the stored-layout factors multiply back to
    each mode's operator, and the growth and residual it reports are
    NumPy's (the residual on perturbed factors, where it is far above
-   round-off).
+   round-off).  Where growth can occur at all: a scan of the operators'
+   one shift, over the CGL and tanh grids.
 5. The reverse-mode rule: the transposed sweep solves `$A^T x = b$`
    (``test_pallas_transpose_identity``); the ``custom_vjp`` matches
    the portable sweep's own autodiff in all three cotangents, with
@@ -894,6 +895,47 @@ def test_factor_checked_measures() -> None:
             ref = max(ref, np.abs(A[z, x] @ xs - 1.0).max())
     assert ref > 1e-5
     assert_allclose(probe, ref, rtol=1e-9)
+
+
+def test_element_growth_against_the_shift() -> None:
+    """No pivot vanishes on a CGL grid; one can on a tanh grid.
+
+    Every Cartesian ``Lk`` / ``Hk`` is ``alpha - D2`` up to a factor, so
+    one scan of ``alpha`` covers every mode and step.  The setup check
+    runs at ``step.dt_max`` alone, and an adaptive run's rebuilds rest
+    on the CGL half of this.  The tanh half pins where the check has to
+    refuse a run: next to ``alpha = D2[1, 1]`` at ``fd_order`` 8, and
+    nowhere at 6 (the ``solvers`` Design notes on element growth).
+    """
+    from dnsjax.fd import build_diff_matrices, grid_nodes
+    from dnsjax.solvers import (
+        _NO_PIVOT_GROWTH_TOL,
+        _assemble_banded_operator,
+        _banded_diag_column,
+    )
+
+    def growth(ny: int, grid: str, p: int, alpha: np.ndarray) -> float:
+        d2 = build_diff_matrices(grid_nodes("cartesian", ny, grid), p)[1]
+        wall = _banded_diag_column(p, jnp.float64)
+        band = _assemble_banded_operator(
+            _banded_from_dense(jnp.asarray(d2), p),
+            -1.0,
+            jnp.asarray(alpha)[None, :, None],
+            [(0, wall), (ny - 1, wall)],
+        )
+        *_, max_u, max_a = _factor_checked(band)
+        return float(jnp.max(max_u / max_a))
+
+    scan = np.concatenate([[0.0], np.logspace(-1, 8, 400)])
+    for ny in (33, 193):
+        for p in (6, 8):
+            assert growth(ny, "cgl", p, scan) <= 1.0 + 1e-12, (ny, p)
+    assert growth(193, "tanh", 6, scan) < 3.0
+
+    d2 = build_diff_matrices(grid_nodes("cartesian", 193, "tanh"), 8)[1]
+    assert d2[1, 1] > 0
+    near = np.array([d2[1, 1] * (1 + 1e-6)])
+    assert growth(193, "tanh", 8, near) > _NO_PIVOT_GROWTH_TOL
 
 
 # ── Runner ───────────────────────────────────────────────────────────

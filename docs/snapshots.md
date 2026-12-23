@@ -148,6 +148,24 @@ data = read_state(
 )
 ```
 
+The pipe's radial grid stops short of the axis, so a centreline value is an
+interpolation. The mean axial velocity is even in $r$, which makes it
+spectrally accurate on the default grids:
+
+```python
+from dnsjax.fd import axis_extrapolation_weights
+
+data = read_state("state00001.tar", components=(0,))
+r = data.physical_coords[0]
+u_z = data.physical[0].mean(axis=(1, 2))   # the mean of the stored u_z'
+centre = axis_extrapolation_weights(r, data.params.res.fd_order, "even") @ u_z
+```
+
+A field that is not averaged over $\theta$ has no such symmetry at a fixed
+angle: pass `None` instead of `"even"`. Inside a script that already runs the
+solver, `geometries.wall_bounded.cylindrical.interpolate_to_axis` does the
+same for an array of any shape.
+
 Both README figures are made this way — no JAX and no solver runtime:
 the read takes a snapshot and NumPy, the drawing matplotlib
 (`scripts/snapshot_figure.py`, in the `plots` group):

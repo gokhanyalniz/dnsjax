@@ -240,6 +240,7 @@ from ._base import (
     pad_base_flow,  # noqa: F401 — re-exported
     phys_to_spec,  # noqa: F401 — re-exported
     quadrature_weights,
+    report_vanishing_pivot,
     spec_to_phys,  # noqa: F401 — re-exported
     to_pm_basis,
 )
@@ -811,6 +812,9 @@ class AnnularFlow:
         )
         self.A_base = YMatrix.from_dense(
             _build_A_base(D1_np, D2_np, self.inv_r)
+        )
+        report_vanishing_pivot(
+            np.asarray(self.A_base.dense), params.res.fd_order
         )
 
         self.rs = sharding.distribute(self.rs, sharding.no_shard)

@@ -172,6 +172,19 @@ composite rule of the highest order up to `fd_order` whose weights are all
 positive, so every discrete norm stays definite (order 7 at the default 8
 on most pipe grids; a startup line names any order below `fd_order`).
 
+**On a tanh grid of a channel or an annulus, take `fd_order = 6`** from
+about 160 wall-normal points on (90 at `grid_stretch = 1`), and on a custom
+grid if the startup asks for it. At the default 8 the banded solver, which
+factors without pivoting, can meet a vanishing pivot there. The startup
+prints the value of $k^2 + 1/(c \nu \Delta t)$ at which it does, and a check
+refuses a run that has a mode next to it. With `step.adaptive` that check
+covers the operators built at the start only: an operator rebuilt at a smaller
+step is not checked, and its solve can lose digits with no message. The
+pressure operator of `lowres.pressure`, and of the legacy scheme
+(`consistent_imm = false`), can meet one on such a grid at orders 4 and 6
+too, where only the check names it. CGL grids and the pipe's grids are not
+affected.
+
 ## The influence-matrix method
 
 Enforcing incompressibility together with the wall boundary conditions is the
