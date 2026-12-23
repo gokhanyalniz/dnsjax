@@ -338,14 +338,18 @@ def _member_shapes(
     exists for exactly this).
     """
     from dnsjax_lab.analysis.twin.series import kept_rows
+    from dnsjax_lab.analysis.twin.spectra import read_sidecar
     from dnsjax_lab.analysis.twin.yspectra import (
+        FLOORS,
         mean_free_spectrum,
         mean_mode_name,
         mean_mode_profile,
         record_dtype,
     )
 
-    meta = json.loads((directory / "twin_yspectra.json").read_text())
+    meta = read_sidecar(
+        directory / "twin_yspectra.json", FLOORS["twin_yspectra"]
+    )
     dtype = record_dtype(meta, "twin_yspectra")
     records = np.memmap(directory / "twin_yspectra.bin", dtype=dtype, mode="r")
     weights = np.asarray(meta["y_weights"], dtype=np.float64)

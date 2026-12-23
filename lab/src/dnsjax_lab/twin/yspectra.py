@@ -11,10 +11,7 @@ one-sided marginal bins of
   `$E_\Delta^z[u,v,w](y, k_x)$`, plus their `$(0, 0)$` mode
   `$E_\Delta^{xz00}[u,v,w](y)$` -- and, under ``twin.spectra_ref``,
   the same three of the reference state in ``twin_yspectra_ref.bin``
-  (``twin.it_yspectra_ref``, by default the same steps).  A member
-  recorded before that split carries the reference inside
-  ``twin_yspectra.bin`` (``includes_ref: true``, the ``r_*`` fields)
-  and is resumed in that layout;
+  (``twin.it_yspectra_ref``, by default the same steps);
 - ``twin_ybudget.bin`` (``twin.it_ybudget``), from
   :func:`~dnsjax_lab.twin.diagnostics.twin_ybudget`: the component-summed
   budget densities of
@@ -46,16 +43,14 @@ the prefixes (or the budget terms) with
     stored    always      always      x0_planes   always
 
     twin_yspectra:  e_<suffix>    leading axis (3,) + (ny, ...)
-                    r_<suffix>    pre-split layout only (includes_ref)
     twin_yspectra_ref:  r_<suffix>    leading axis (3,) + (ny, ...)
     twin_ybudget:   <term>_<suffix>  for each of CONVECTIVE_TERMS,
                     leading axis (ny, ...)
 
 The sidecar's ``suffixes`` lists the stored suffixes (the top row, as the
-``stored`` row selects them), so a reader never infers the layout:
-:mod:`dnsjax_lab.analysis.twin.yspectra` reads it, and falls back to the
-pre-``xz00`` triple ``("x", "z", "x0")`` below this module's format
-versions.
+``stored`` row selects them), so a reader never infers the layout.
+``twin_yspectra``'s says ``includes_ref: false`` too, as
+``twin_spectra``'s does (:mod:`dnsjax_lab.twin.spectra`).
 
 Every array is a `$y$`-**density** already divided by
 ``volume_fac``: contract with the sidecar's ``y_weights`` for the
@@ -87,14 +82,8 @@ from dnsjax_lab.twin.diagnostics import (
     marginal_suffixes,
 )
 
-#: Sidecar schema versions.  The reader's floors
-#: (``analysis.twin.yspectra.MIN_*_VERSION``) are deliberately **not**
-#: raised in step with these: version 2 / 3 added ``xz00`` and made
-#: ``x0`` opt-in, which is a change of *layout*, not of what a stored
-#: array means, and the sidecar's ``suffixes`` names the layout
-#: outright.  Holding the floors keeps a member recorded before
-#: ``xz00`` readable, which this pair of streams is expected to do and
-#: the snapshot format is not.
+#: Sidecar schema versions; the reader's floors
+#: (``analysis.twin.yspectra.MIN_*_VERSION``) move with them.
 YSPECTRA_FORMAT_VERSION: int = 2
 YBUDGET_FORMAT_VERSION: int = 3
 
@@ -201,32 +190,22 @@ def _common_sidecar(twin_values, y_weights: list[float]) -> dict:
 
 
 class TwinYSpectraStream(BinStream):
-    """``twin_yspectra.bin`` writer (module docstring).
-
-    *includes_ref* is the pre-split layout, the ``r_*`` fields in the
-    same record: only a paired resume of a member recorded in it asks
-    for it.
-    """
+    """``twin_yspectra.bin`` writer (module docstring)."""
 
     def __init__(
         self,
         twin_values,
         y_weights: list[float],
         directory: str | Path = ".",
-        *,
-        includes_ref: bool = False,
     ) -> None:
-        self.includes_ref = includes_ref
         ny = params.res.ny
-        prefixes = ("e", "r") if self.includes_ref else ("e",)
         fields = tuple(
-            (f"{p}_{suf}", (3, ny, *shape))
-            for p in prefixes
+            (f"e_{suf}", (3, ny, *shape))
             for suf, shape in _suffix_shapes(bool(twin_values.x0_planes))
         )
         sidecar = _common_sidecar(twin_values, y_weights) | {
             "format_version": YSPECTRA_FORMAT_VERSION,
-            "includes_ref": self.includes_ref,
+            "includes_ref": False,
             "it_yspectra": twin_values.it_yspectra,
             "note": (
                 "componentwise energy density in y: "

@@ -47,13 +47,10 @@ flag rather than behind a tag name the caller has to know:
 - ``--reference`` adds the reference field's spectra as maps, and
   under ``--spacetime`` their `$k$`-summed map.  They are the
   turbulent flow's own, statistically the same in every frame, hence
-  not drawn unasked.  They come from ``twin_yspectra_ref.bin``, or
-  from ``twin_yspectra.bin`` itself for a member recorded before the
-  reference had a stream of its own; one set may mix the two layouts
-  (:class:`_Reference`).  On a cadence other than the difference
-  stream's (``twin.it_yspectra_ref``) the reference *maps* need frames
-  the two share, while the reference average below takes every
-  reference sample either way;
+  not drawn unasked.  They come from ``twin_yspectra_ref.bin``.  On a
+  cadence other than the difference stream's (``twin.it_yspectra_ref``)
+  the reference *maps* need frames the two share, while the reference
+  average below takes every reference sample either way;
 - ``--decorr`` adds `$\mathcal{R}$`, the decorrelation over a
   `$k$`-resolved reference, as maps ("Decorrelation");
 - ``--decorr-k`` adds `$\mathcal{R}^k$`, the decorrelation over a
@@ -65,9 +62,8 @@ flag rather than behind a tag name the caller has to know:
   ``--decorr-k``, the `$k_x = 0$` slice under ``--x0``, the budget
   unless ``--no-budget`` ("Spacetime maps");
 - ``--x0`` adds the `$k_x = 0$` plane where the stream has one
-  (``twin.x0_planes``, or any member recorded before that plane became
-  opt-in).  It is a slice of the mode plane, not a marginal of it, so
-  neither decorrelation is offered for it;
+  (``twin.x0_planes``).  It is a slice of the mode plane, not a
+  marginal of it, so neither decorrelation is offered for it;
 - ``--history`` adds the **histories** of the difference spectra, of
   their shape maps and of the production: the `$k$`-sum against wall
   distance and time, and the wall-normal average against wavelength
@@ -278,10 +274,8 @@ common to both states of a pair and never decorrelating; left in, it
 would dominate the total (a plane-Poiseuille `$R_u$` is some 89 % its
 own `$(0, 0)$` mode), and the difference would be measured against a
 number that is mostly mean flow.  It comes off the stored `$(0, 0)$`
-mode itself -- or, on a member recorded before that field existed,
-off index 0 of the `$k_x = 0$` plane, the same number
-(:func:`~dnsjax_lab.analysis.twin.yspectra.mean_mode_name`) -- and
-*not* off ``r_x[..., 0]``, the whole `$k_z = 0$` column.
+mode itself (``r_xz00``) and *not* off ``r_x[..., 0]``, the whole
+`$k_z = 0$` column.
 
 No map is drawn over it.  Every energy panel is in `$E/u_\tau^2$`
 ("Units"), which already puts a difference map and its
@@ -998,6 +992,7 @@ from dnsjax_lab.analysis.twin.series import (
     read_twin,
     uniform_grid,
 )
+from dnsjax_lab.analysis.twin.spectra import read_sidecar
 from dnsjax_lab.analysis.twin.yspectra import (
     BALANCE_PARTS,
     BALANCE_TERMS,
@@ -1009,10 +1004,7 @@ from dnsjax_lab.analysis.twin.yspectra import (
     fluctuation_energy,
     fluctuation_profile,
     mean_free_spectrum,
-    mean_mode_name,
-    mean_mode_profile,
     record_dtype,
-    stored_suffixes,
 )
 from matplotlib import patheffects
 from matplotlib import pyplot as plt
@@ -1077,13 +1069,8 @@ _SHARED_KEYS: tuple[str, ...] = (
 
 #: Added to :data:`_SHARED_KEYS` per stream: what sets the field table,
 #: and so what a stored name means, rather than the grid it lives on.
-#: :func:`_open_member` writes ``suffixes`` (through
-#: :func:`_map_stream`) onto every member's sidecar, so pre-``xz00``
-#: members compare on the legacy triple rather than on a key none of
-#: them has, and a set that mixes layouts is refused by name; and
-#: ``has_ref``, whether a member has reference spectra at all, in
-#: either layout (:class:`_Reference`), so a set mixing those layouts
-#: is one ensemble.
+#: ``suffixes`` is the sidecar's own; ``has_ref``, whether a member has
+#: reference spectra at all, is written onto it by :func:`_open_member`.
 _STREAM_KEYS: dict[str, tuple[str, ...]] = {
     "twin_yspectra": ("has_ref", "suffixes"),
     "twin_ybudget": ("terms", "suffixes"),
@@ -1656,11 +1643,7 @@ class _Reference:
     """A member's reference spectra, opened and deduplicated.
 
     Their own stream, ``twin_yspectra_ref.bin``, on its own cadence
-    (``twin.it_yspectra_ref``, by default the difference stream's) --
-    or, for a member recorded before the reference had a stream of its
-    own, the ``r_*`` fields of ``twin_yspectra.bin`` itself
-    (``includes_ref``), which are then the member's own records.  Every
-    ``r_*`` read goes through here, so the two layouts read alike.
+    (``twin.it_yspectra_ref``, by default the difference stream's).
     """
 
     meta: dict
@@ -1738,18 +1721,7 @@ def _twin_record(path: Path) -> dict:
 def _map_stream(path: Path, stem: str, floor: int):
     """``(meta, records, rows, t_abs)`` of one stream, deduplicated."""
     bin_path, json_path = path / f"{stem}.bin", path / f"{stem}.json"
-    if not json_path.is_file():
-        raise FileNotFoundError(f"no sidecar {json_path}")
-    with open(json_path) as fh:
-        meta = json.load(fh)
-    version = int(meta.get("format_version", 0))
-    if version < floor:
-        raise ValueError(
-            f"{json_path}: format_version {version} predates the "
-            f"reader floor {floor}."
-        )
-    # The sidecar comparison's key (:data:`_STREAM_KEYS` says why).
-    meta["suffixes"] = list(stored_suffixes(meta))
+    meta = read_sidecar(json_path, floor)
     dtype = _record_dtype(meta, stem)
     # A partial trailing record is left out, as in
     # ``dnsjax_lab.analysis.twin.spectra.read_stream`` (it says why).
@@ -1776,9 +1748,7 @@ def _open_member(path: Path, stem: str) -> _Member:
     t0 = float(t_abs[0]) if parent_t is None else float(parent_t)
     ref = None
     if stem == "twin_yspectra":
-        if bool(meta.get("includes_ref")):
-            ref = _Reference(meta, records, rows, t_abs, t_abs - t0)
-        elif (path / "twin_yspectra_ref.json").is_file():
+        if (path / "twin_yspectra_ref.json").is_file():
             r_meta, r_records, r_rows, r_t = _map_stream(
                 path, "twin_yspectra_ref", MIN_YSPECTRA_REF_VERSION
             )
@@ -1944,7 +1914,7 @@ class YSeries:
 
     @property
     def suffixes(self) -> tuple[str, ...]:
-        """Stored marginals, normalized onto the sidecar on open."""
+        """The marginals the stream stores."""
         return tuple(self.meta["suffixes"])
 
     @property
@@ -2139,7 +2109,6 @@ class YSeries:
                 "average to measure the difference against."
             )
         picks, n_instants, n_samples = self._distinct_instants()
-        mean_name = mean_mode_name(self.meta, "r")
         # The complete marginals, never the ``x0`` plane (module
         # docstring, "The reference average"): this pass reads every
         # member's whole stream, the most expensive thing the script does.
@@ -2153,9 +2122,8 @@ class YSeries:
             records = member.ref.records
             for start in range(0, rows.size, _REF_CHUNK):
                 take = rows[start : start + _REF_CHUNK]
-                mean_total = mean_total + mean_mode_profile(
-                    np.asarray(records[mean_name][take], dtype=np.float64),
-                    mean_name,
+                mean_total = mean_total + np.asarray(
+                    records["r_xz00"][take], dtype=np.float64
                 ).sum(axis=0)
                 for suf in wanted:
                     totals[suf] = totals[suf] + np.asarray(
@@ -2228,10 +2196,7 @@ class YSeries:
         member, on the first record its instants contribute.
         """
         block = member.ref.records[row]
-        mean_name = mean_mode_name(member.meta, "r")
-        mean = mean_mode_profile(
-            np.asarray(block[mean_name], dtype=np.float64), mean_name
-        )
+        mean = np.asarray(block["r_xz00"], dtype=np.float64)
         by_x, by_z = (
             fluctuation_energy(
                 np.asarray(block[name], dtype=np.float64),
@@ -4611,10 +4576,9 @@ def k_summed(series: YSeries, base: str, marginal: str = "") -> np.ndarray:
     """
     suffix = marginal or "x"
     if base == "r":
-        name, mean_name = f"r_{suffix}", mean_mode_name(series.meta, "r")
         return series.reduced(
             lambda read: fluctuation_profile(
-                read(name), mean_mode_profile(read(mean_name), mean_name)
+                read(f"r_{suffix}"), read("r_xz00")
             )
         )
     names = series.additive(suffix) if base == "sum" else [f"{base}_{suffix}"]
@@ -6529,9 +6493,8 @@ def _y_averaged_many(
     """Several stored or balance fields averaged over `$y$`, in one pass.
 
     One array per name: ``(n_t, [3,] n_k)``, or ``(n_t, [3])`` for a
-    `$(0, 0)$`-mode name -- suffix ``xz00``, or ``x0:00`` for a legacy
-    ``x0`` plane's first column -- whose profile has no wavenumber
-    axis.  The records are read once whatever the number of names
+    `$(0, 0)$`-mode name (suffix ``xz00``), whose profile has no
+    wavenumber axis.  The records are read once whatever the number of names
     (:meth:`YSeries.reduced`), each field flattened for the pass and
     reshaped after it.
     """
@@ -6539,11 +6502,8 @@ def _y_averaged_many(
     shapes: list[tuple[int, ...]] = []
 
     def one(read, name: str) -> np.ndarray:
-        if name.endswith(("_xz00", "_x0:00")):
-            if name.endswith("_x0:00"):
-                values = balance_field(read, series.meta, name[:-3])[..., 0]
-            else:
-                values = balance_field(read, series.meta, name)
+        if name.endswith("_xz00"):
+            values = balance_field(read, series.meta, name)
             folded, _ = _select_half(values[..., None], series.y, half)
             return np.einsum("j,...j->...", weights, folded[..., 0])
         folded, _ = _select_half(
@@ -6568,11 +6528,6 @@ def _y_averaged_many(
         )
         start += size
     return out
-
-
-def _mean_mode_suffix(series: YSeries) -> str:
-    """How a stream stores its `$(0, 0)$` mode (:func:`_y_averaged_many`)."""
-    return "xz00" if "xz00" in series.suffixes else "x0:00"
 
 
 def _reference_bands(series: YSeries, marginal: str, half: str) -> np.ndarray:
@@ -6605,9 +6560,8 @@ def _band_rates(
         balance_terms(budget.meta)
     except ValueError:
         return None
-    mm = _mean_mode_suffix(budget)
     names = [f"{g}_{marginal}" for g in GROWTH_TERMS]
-    mean_names = [f"{g}_{mm}" for g in GROWTH_TERMS]
+    mean_names = [f"{g}_xz00" for g in GROWTH_TERMS]
     values = _y_averaged_many(budget, names + mean_names, half)
     out = {}
     for index, group in enumerate(GROWTH_TERMS):
@@ -6642,9 +6596,8 @@ def growth_bands(
     The budget groups per unit band energy come along where *budget*
     is given on the same frames.
     """
-    mm = _mean_mode_suffix(series)
     band, mean = _y_averaged_many(
-        series, [f"e_{marginal}", f"e_{mm}"], options.half
+        series, [f"e_{marginal}", "e_xz00"], options.half
     )
     k = band.sum(axis=1)  # (n_t, n_k)
     k[:, 0] -= mean.sum(axis=1)
@@ -6693,10 +6646,7 @@ def growth_rows(
     being fed by its own production and by what transport brings it.
     """
     weightless = k_summed(series, "e").sum(axis=1)  # (n_t, n_y)
-    mm_name = mean_mode_name(series.meta, "e")
-    mean = series.reduced(
-        lambda read: mean_mode_profile(read(mm_name), mm_name).sum(axis=1)
-    )
+    mean = series.reduced(lambda read: read("e_xz00").sum(axis=1))
     profile, wall = _select_half(
         (weightless - mean)[..., None], series.y, options.half
     )
@@ -6724,17 +6674,12 @@ def growth_rows(
                 "transport": ["tr_visc", "tr_press", "tr_ref", "tr_self"],
             }
             rates = {}
-            mm = _mean_mode_suffix(budget)
             for key, terms in groups.items():
                 total = sum(k_summed(budget, term) for term in terms)
                 mean_mode = sum(
                     budget.reduced(
-                        lambda read, term=term: (
-                            balance_field(read, budget.meta, f"{term}_xz00")
-                            if mm == "xz00"
-                            else balance_field(
-                                read, budget.meta, f"{term}_x0"
-                            )[..., 0]
+                        lambda read, term=term: balance_field(
+                            read, budget.meta, f"{term}_xz00"
                         )
                     )
                     for term in terms
@@ -6774,8 +6719,7 @@ def growth_ssp(
     energy: the lift-up `$\mathcal{P}^{\mathbf{U}}_\Delta$` and the
     transfer out of the plane are the SSP's growth and breakdown legs.
     """
-    mm = _mean_mode_suffix(series)
-    ez, mean = _y_averaged_many(series, ["e_z", f"e_{mm}"], options.half)
+    ez, mean = _y_averaged_many(series, ["e_z", "e_xz00"], options.half)
     ref = _reference_bands(series, "z", options.half)  # (3, n_kx)
     streak = ez[:, 0, 0] - mean[:, 0]
     roll = ez[:, 1, 0] + ez[:, 2, 0] - mean[:, 1] - mean[:, 2]
@@ -6790,9 +6734,8 @@ def growth_ssp(
     ):
         try:
             balance_terms(budget.meta)
-            bmm = _mean_mode_suffix(budget)
             names = [f"{g}_z" for g in GROWTH_TERMS]
-            means = [f"{g}_{bmm}" for g in GROWTH_TERMS]
+            means = [f"{g}_xz00" for g in GROWTH_TERMS]
             b = _y_averaged_many(budget, names + means, options.half)
             plane = streak + roll
             rates = {}

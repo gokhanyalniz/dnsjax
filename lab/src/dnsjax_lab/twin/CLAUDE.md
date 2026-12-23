@@ -14,17 +14,16 @@ docstrings. The human overview: `README.md` here.
   `steps_twin.dat`, `corrector_twin.dat`; byte-identical to the
   reference's at `twin.e0 = 0`), each with its own state's driving
   columns; `twin.dat` has none, and `[probes]` is reference-only.
-- A resume never re-perturbs, and every `_TWIN_MATCH_KEYS` entry must
-  match the recorded `twin.json`, a back-filled legacy value included
-  (the `_TWIN_LEGACY_DEFAULTS` comment).
+- A resume never re-perturbs, and every `_TWIN_MATCH_KEYS` entry must be
+  in the recorded `twin.json` and match it: a new key ends the resumes
+  of the members recorded before it.
 - `dnsjax_lab.analysis.twin.stored_fields` / `record_dtype` own the
   `(y, k)` stream layouts, for the eager reader and for
   `lab/scripts/twin_spectral_maps.py`'s memory map alike.
-- The reference spectra are streams of their own (`*_ref`), but a
-  member recorded before the split resumes writing them inside the
-  difference streams (`includes_ref` in their sidecars; the driver's
-  "Diagnostic streams"). Every reader and the spectral-maps script
-  accept both layouts, mixed ensembles included; keep it that way.
+- A reader of a `twin_*.bin` stream, a script's included, takes its
+  sidecar through `analysis.twin.spectra.read_sidecar`, which refuses
+  the layouts older than the current one, and its rows through
+  `analysis.twin.series.kept_rows`.
 - Per-sample outputs (the 3-D cubes, `lowres/`, `lowres_delta/`) are
   dnsjax tars through `snapshot.write_archive`, one file per step;
   `_STREAM_FILES` names their directories so a fresh start refuses

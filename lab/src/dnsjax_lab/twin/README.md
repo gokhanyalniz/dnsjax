@@ -55,7 +55,7 @@ as it ends a stalled solver run; see
 | `twin.seed` | unset | Perturbation RNG seed; vary per ensemble member. Unset draws one from the system entropy pool on a fresh start and takes the recorded one from `twin.json` on a resume |
 | `twin.smoothness` | `0.022` | Spectral envelope of the random perturbation over the periodic directions (`init.random_smoothness` convention). The default seeds below the minimal flow unit of plane Poiseuille at $Re_\tau = 178.6$ (below) |
 | `twin.wall_smoothness` | `0.4` | Its wall-normal envelope (`init.random_wall_smoothness` convention) |
-| `twin.wall_confinement` | `0.14` | Scale-dependent narrowing of its wall window (`init.random_wall_confinement` convention); `0` gives every mode the same window. A member whose `twin.json` has no `wall_confinement` key ran with `0`, back-fills to it, and resumes only with `--twin.wall_confinement 0` |
+| `twin.wall_confinement` | `0.14` | Scale-dependent narrowing of its wall window (`init.random_wall_confinement` convention); `0` gives every mode the same window |
 | `twin.re_tau` | unset | The reference flow's friction Reynolds number, from its time-averaged statistics; used only to report the seed's spectral peak in wall units (below) |
 | `twin.mean_flow` | `true` | Perturb the $(k_x, k_z) = (0, 0)$ profile as well, conditioned on its conservation laws (below); `false` gives a mean-free partner |
 | `twin.bins` | `false` | Also record the $\Delta U$ / $\Delta u_1$ / $\Delta u_2$ three-bin energies in `twin.dat`; required by `it_budget` |
@@ -258,13 +258,14 @@ record layout (true modes only, spectral padding never stored), the
 The reference halves of the two spectra (`e_ref`, and the `r_*` set of
 the $y$-resolved stream), each a stream of its own on its own cadence;
 at the default cadences one program samples them with the difference
-streams. A member recorded before they had streams of their own stored
-them inside the difference streams (`includes_ref: true` in the
-sidecar) and keeps writing that layout when resumed. The readers return
-the reference the same way from either layout — `read_twin_spectra` /
-`read_twin_yspectra` on the difference stream's sample times, `nan`
-where the reference has none, and the `*_ref` readers on its own — and
-so does `lab/scripts/twin_spectral_maps.py`, for mixed ensembles too.
+streams. `read_twin_spectra` / `read_twin_yspectra` return the reference
+on the difference stream's sample times, `nan` where it has none, and
+the `*_ref` readers on its own.
+
+Older members are not read or resumed: those that hold the reference
+inside the difference streams (`includes_ref: true` in the sidecar),
+and `(y, k)` streams whose sidecar names no `suffixes`. The readers, the
+scripts and a resume each say so.
 
 ### `twin_spectra3d/`, `twin_spectra3d_ref/`, `twin_budget3d/` — cubes
 
@@ -467,7 +468,7 @@ time unit under `--input-code-units` (`calib.input_code_units`).
 | `ensemble` | Member-tree aggregation on aligned relative time, plus the growth-rate fits (exponential-phase $\lambda$, algebraic-phase linear rate) |
 | `growth` | Growth-law diagnostics of a decorrelating pair: the logarithmic, logistic and decorrelation rates and the algebraic exponent |
 | `moments` | The log-coordinate moments of a $(y, k)$ stream and their rates |
-| `spectra` | Readers for `twin_spectra.bin` and its reference stream (either layout), and the decorrelation ratio |
+| `spectra` | Readers for `twin_spectra.bin` and its reference stream, and the decorrelation ratio |
 | `yspectra` | Readers for `twin_yspectra.bin` / `twin_ybudget.bin` and the reference stream, the wall-normal quadrature contraction, the three-bin energies recovered from them, and the budget regrouped as the difference-energy balance |
 | `cubes` | Readers for the 3-D cube directories, whole or by wall distance |
 | `lengths` | Integral length scales of the difference field from a paired snapshot |

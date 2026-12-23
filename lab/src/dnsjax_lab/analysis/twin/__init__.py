@@ -17,7 +17,7 @@ of them):
   members' distinct reference instants on absolute time, which every
   saturation level is averaged over.
 - :mod:`.spectra` -- readers for the ``twin_spectra.bin`` stream
-  and its reference counterpart (either layout), and the
+  and its reference counterpart, and the
   decorrelation ratio.
 - :mod:`.yspectra` -- readers for the wall-normal-resolved
   ``twin_yspectra.bin`` / ``twin_ybudget.bin`` streams and the

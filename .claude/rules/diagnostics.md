@@ -23,7 +23,8 @@ paths:
   non-finite guard: the `__main__.py` module docstring.
 - A text stream is a `dat_stream.DatStream`, in the solver and in
   `dnsjax_lab.twin.driver`. Its header rows are `#`-commented:
-  `np.loadtxt` reads a stream bare, and a reader must `lstrip("#")` the header line before splitting it.
+  `np.loadtxt` reads a stream bare, and a reader must `lstrip("#")` the
+  header line before splitting it.
 - Never align rows across files on a `.dat` `t`: it is written at
   `outs.stats_precision` significant digits. Count steps with `dt`
   (`dnsjax_lab.analysis.twin.series.relative_time`), or use a `.bin`
@@ -48,8 +49,6 @@ paths:
   - `extensions/forcing.py` -> `analysis/response/ssi.py`;
   - `twin/spectra.py` -> `analysis/twin/spectra.py`;
   - `twin/driver.py` (`twin.json`) -> `analysis/twin/series.py`;
-  - `twin/yspectra.py` -> `analysis/twin/yspectra.py`, whose floors
-    deliberately stay below the writers' versions: a layout change is
-    named by the sidecar's `suffixes`;
+  - `twin/yspectra.py` -> `analysis/twin/yspectra.py`;
   - `twin/cubes.py` -> `analysis/twin/cubes.py`, by the tar
     metadata's `cube_version` (no sidecar).

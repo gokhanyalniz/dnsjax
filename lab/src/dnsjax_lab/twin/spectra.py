@@ -12,11 +12,7 @@ high-Reynolds-number replacement for the scalar `$u_1/u_2$` split:
 it resolves *which scales* have decorrelated at each time.
 
 The reference spectrum is a stream of its own so that it can run on
-its own cadence.  A member recorded before the split stored it inside
-``twin_spectra.bin`` (``includes_ref: true``, the ``e_ref`` field) and is
-resumed in that combined layout (:class:`TwinSpectraStream`'s
-*includes_ref*); the readers take either layout
-(:func:`dnsjax_lab.analysis.twin.spectra.read_twin_spectra_ref`).
+its own cadence.
 
 Why a stream: the spectrum is `$O(N_{k_z} N_{k_x})$` values per
 sample, far beyond the scalar ``.dat`` streams and three orders of
@@ -29,13 +25,9 @@ File format
 
 .. code-block:: python
 
-    numpy.dtype(
-        [("t", "<f8"), ("e_delta", VAL, (N2, N3))]
-        + ([("e_ref", VAL, (N2, N3))] if includes_ref else [])
-    )
+    numpy.dtype([("t", "<f8"), ("e_delta", VAL, (N2, N3))])
 
-(``includes_ref`` only in the pre-split layout), and
-``twin_spectra_ref.bin`` of ``[("t", "<f8"), ("e_ref", VAL, (N2, N3))]``,
+and ``twin_spectra_ref.bin`` of ``[("t", "<f8"), ("e_ref", VAL, (N2, N3))]``,
 with ``N2 = nz - 1`` true complex modes, ``N3 = nx // 2`` true
 real-FFT modes (spectral padding never stored), and
 ``VAL = "<f8"``/``"<f4"`` per ``res.double_precision``.  Each
@@ -44,6 +36,11 @@ integer harmonic lists of both axes (physical wavenumbers =
 `$\times\, 2\pi/L$`; :mod:`dnsjax.harmonics`), the domain lengths,
 cadence, and the resolved parameter dump.  The JAX-free reader is
 :mod:`dnsjax_lab.analysis.twin.spectra`.
+
+The difference stream's sidecar says ``includes_ref: false``: its
+records hold no reference spectrum.  Files older than the reference
+stream say ``true``, and the readers refuse them by that key
+(:func:`dnsjax_lab.analysis.twin.spectra.read_sidecar`).
 
 :data:`FORMAT_VERSION` follows the probes discipline: the record
 layout reads cleanly across schema changes, so bump the version
@@ -124,19 +121,9 @@ class TwinSpectraStream(BinStream):
     A :class:`~dnsjax_lab.twin._binstream.BinStream` carrying
     `$(N_2, N_3)$` fields.  Construct once, :meth:`record` each
     ``twin_spectra_2d`` sample.
-
-    *includes_ref* is the pre-split layout, ``e_ref`` in the same
-    record: only a paired resume of a member recorded in it asks for
-    it, to keep appending to its file (module docstring).
     """
 
-    def __init__(
-        self,
-        twin_values,
-        directory: str | Path = ".",
-        *,
-        includes_ref: bool = False,
-    ) -> None:
+    def __init__(self, twin_values, directory: str | Path = ".") -> None:
         """Open (or append to) the stream for a run's ``[twin]`` values.
 
         *twin_values* is the resolved ``[twin]`` section (the driver's
@@ -145,10 +132,9 @@ class TwinSpectraStream(BinStream):
         extension, at import, and an argument keeps this writer
         importable and testable without it.
         """
-        self.includes_ref = includes_ref
         sidecar = _common_sidecar(twin_values) | {
             "format_version": FORMAT_VERSION,
-            "includes_ref": includes_ref,
+            "includes_ref": False,
             "it_spectra": twin_values.it_spectra,
             "note": (
                 "per-mode energy: k_metric/2 * int |u|^2 w dy / V, "
@@ -156,10 +142,9 @@ class TwinSpectraStream(BinStream):
             ),
         }
         self.n2, self.n3 = sidecar["n2"], sidecar["n3"]
-        names = ("e_delta", "e_ref") if includes_ref else ("e_delta",)
         directory = Path(directory)
         super().__init__(
-            fields=tuple((n, (self.n2, self.n3)) for n in names),
+            fields=(("e_delta", (self.n2, self.n3)),),
             sidecar=sidecar,
             match_keys=_MATCH_KEYS,
             bin_path=directory / "twin_spectra.bin",

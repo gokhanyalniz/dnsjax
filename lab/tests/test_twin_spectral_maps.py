@@ -31,7 +31,7 @@ What each case pins:
    :data:`~twin_spectral_maps._T_ATOL` once, keeps a shared instant's
    copy from the member with the latest parent (the path breaking a
    tie) whatever the member order, a doctored second
-   marginal is refused, and the three layouts give one number.  No
+   marginal is refused, and both layouts give one number.  No
    map is drawn over it: a difference map and its reference map are
    both in wall units, and a stream without its reference half, which
    has no `$E^{\mathrm{ref}}$`, still draws its difference maps.
@@ -66,7 +66,7 @@ What each case pins:
    asymmetric reference, ``--half mean`` gives the ratio of the
    folded halves rather than the mean of the two ratios, which is
    what makes the answer independent of the order.
-10. **The `$k$`-sum.** Marginal-free on all three stream layouts, and
+10. **The `$k$`-sum.** Marginal-free on both stream layouts, and
     what each half of a decorrelation counts: every mode of the
     perturbation, every mode but `$(0, 0)$` of the reference.  Read in
     chunks, it is the whole-field sum.
@@ -84,7 +84,7 @@ What each case pins:
     switch adds exactly its own family -- ``--reference`` and
     ``--decorr-k`` each needing ``--spacetime`` as well before their
     spacetime map.  A budget figure, shape or not, is three columns of
-    the spectra's panels.  The same set and switches hold on all three
+    the spectra's panels.  The same set and switches hold on both
     layouts, an ``x0`` tag only where the stream has the plane and
     never by default, and no tag for ``xz00``.
 13. **The budget is the balance.** The panels are the balance terms
@@ -116,13 +116,11 @@ What each case pins:
     the tracked panels carry it, it is the same under every
     ``--clim``, and its figure and ``.npz`` are written beside the
     frames.
-17. **The reference's two layouts.** The same reference records, kept
-    inside the difference stream (the pre-split layout) or in their
-    own ``twin_yspectra_ref.bin``, give the same normalization, maps,
-    decorrelations and spacetime map, in a set of either or a mixed
-    set; a reference on half the difference cadence
-    (``twin.it_yspectra_ref``) normalizes over its own samples and
-    refuses a reference map only at the frames it lacks.
+17. **The reference's own stream.** A reference on half the
+    difference cadence (``twin.it_yspectra_ref``) normalizes over its
+    own samples and refuses a reference map only at the frames it
+    lacks.  A member that holds the reference inside the difference
+    records, or that names no ``suffixes``, is refused.
 18. **Shape maps.** Each panel of each frame is the absolute panel
     premultiplied by `$k\,y^+$`, over the frame's peak of its figure's
     reference panel -- the summed spectrum, the production -- on the rows
@@ -260,21 +258,13 @@ def _grid(ny: int = NY) -> np.ndarray:
     return -np.cos(np.arange(ny) * np.pi / (ny - 1))
 
 
-#: The three on-disk layouts a member can have.  ``LEGACY`` is what
-#: was written before ``xz00`` existed and carries no ``suffixes``
-#: key at all; the other two name themselves.
-LEGACY = ("x", "z", "x0")
+#: The two on-disk layouts a member can have.
 DEFAULT = ("x", "z", "xz00")
 WITH_X0 = ("x", "z", "x0", "xz00")
 
 
 def _meta(stem: str, *, suffixes=DEFAULT, **over) -> dict:
-    """A sidecar for *stem*; *over* replaces any key.
-
-    *suffixes* picks the layout: :data:`LEGACY` writes the sidecar a
-    pre-``xz00`` run left, at the reader's floor version, which is
-    what the back-compatibility cases need.
-    """
+    """A sidecar for *stem*; *over* replaces any key."""
     ny = over.pop("ny", NY)
     y = np.asarray(over.pop("y", _grid(ny)), dtype=float)
     meta = {
@@ -291,13 +281,11 @@ def _meta(stem: str, *, suffixes=DEFAULT, **over) -> dict:
         "y_weights": [VOLUME_FAC / ny] * ny,
         "volume_fac": VOLUME_FAC,
         "value_dtype": "<f8",
+        "suffixes": list(suffixes),
         "twin": {"seed": 1, "e0": 1e-6, "smoothness": 4.0},
     }
-    if tuple(suffixes) != LEGACY:
-        meta["suffixes"] = list(suffixes)
-        meta["format_version"] = tsm.STEMS[stem] + 1
     if stem == "twin_yspectra":
-        meta["includes_ref"] = True
+        meta["includes_ref"] = False
     else:
         meta["terms"] = list(over.pop("terms", TERMS))
     meta.update(over)
@@ -305,9 +293,19 @@ def _meta(stem: str, *, suffixes=DEFAULT, **over) -> dict:
 
 
 def _records(
-    meta: dict, stem: str, n_t: int, *, t0: float = 100.0, seed: int = 0
+    meta: dict,
+    stem: str,
+    n_t: int,
+    *,
+    t0: float = 100.0,
+    seed: int = 0,
+    reference: bool = True,
 ) -> np.ndarray:
     """*n_t* records of *stem*, one time unit apart.
+
+    Those of ``twin_yspectra`` hold the reference's ``r_*`` fields too
+    unless *reference* is off: one table to compare a figure against,
+    which :func:`_split` parts into the two streams a member has.
 
     Every stored field is a marginal of a genuine `$(k_z, k_x)$`
     plane -- the budget terms as much as the spectra -- so the two
@@ -318,14 +316,15 @@ def _records(
     draws per stored field would be a stub no stream could produce,
     and would make those guards look untestable rather than tested.
     """
-    rec = np.zeros(n_t, dtype=tsm._record_dtype(meta, stem))
+    table = meta | {"includes_ref": reference}
+    rec = np.zeros(n_t, dtype=tsm._record_dtype(table, stem))
     rec["t"] = t0 + np.arange(n_t, dtype=float)
     rng = np.random.default_rng(seed)
-    stored = tsm.stored_suffixes(meta)
+    stored = meta["suffixes"]
     if stem == "twin_yspectra":
         plane = rng.random((n_t, 3, meta["ny"], NKZ, NKX))
         fields = [("e", 0.3 * plane)]
-        if meta["includes_ref"]:
+        if reference:
             fields.append(("r", plane))
         for prefix, field in fields:
             blocks = {
@@ -354,20 +353,28 @@ def _records(
     return rec
 
 
-def _ref_meta(meta: dict) -> dict:
-    """The ``twin_yspectra_ref`` sidecar beside a split-layout *meta*."""
-    ref = {k: v for k, v in meta.items() if k != "includes_ref"}
-    ref["format_version"] = MIN_YSPECTRA_REF_VERSION
-    return ref
+def _split(meta: dict, rec: np.ndarray):
+    """``(records, (ref_meta, ref_records) | None)`` of one member.
 
+    The difference records and the reference stream of a
+    ``twin_yspectra`` table *rec*; any other stream's come back as they
+    are, with no reference.
+    """
+    if "r_x" not in rec.dtype.names:
+        return rec, None
+    ref_meta = {k: v for k, v in meta.items() if k != "includes_ref"}
+    ref_meta["format_version"] = MIN_YSPECTRA_REF_VERSION
 
-def _ref_records(meta: dict, rec: np.ndarray) -> np.ndarray:
-    """The ``r_*`` half of combined records *rec*, as its own stream."""
-    dtype = tsm._record_dtype(meta, "twin_yspectra_ref")
-    out = np.zeros(rec.size, dtype=dtype)
-    for name in out.dtype.names:
-        out[name] = rec[name]
-    return out
+    def part(meta: dict, stem: str) -> np.ndarray:
+        out = np.zeros(rec.size, dtype=tsm._record_dtype(meta, stem))
+        for name in out.dtype.names:
+            out[name] = rec[name]
+        return out
+
+    return (
+        part(meta, "twin_yspectra"),
+        (ref_meta, part(ref_meta, "twin_yspectra_ref")),
+    )
 
 
 def _member(
@@ -377,35 +384,27 @@ def _member(
     path: str = "m",
     parent: str = "p0",
     parent_t: float | None = None,
-    ref: tuple[dict, np.ndarray] | None = None,
 ) -> tsm._Member:
     """One opened member, without going through the filesystem.
 
     Resolved the way :func:`~twin_spectral_maps._open_member` resolves
-    one, since these members never pass through it: the stored layout
-    is written back onto the sidecar, so a legacy member has a key to
-    compare, and a ``twin_yspectra`` member takes its reference from
-    its own records when the sidecar ``includes_ref`` (the layout
-    before the reference had a stream of its own), else from *ref*, a
-    ``twin_yspectra_ref`` ``(meta, records)`` pair.
+    one, since these members never pass through it.
     """
 
-    def resolve(meta: dict, rec: np.ndarray):
-        meta = meta | {"suffixes": list(tsm.stored_suffixes(meta))}
+    def resolve(rec: np.ndarray):
         t = rec["t"].astype(np.float64)
         rows = np.sort(np.unique(t, return_index=True)[1])
-        return meta, rows, t[rows]
+        return rows, t[rows]
 
-    meta, rows, t_abs = resolve(meta, rec)
+    rec, ref = _split(meta, rec)
+    rows, t_abs = resolve(rec)
     t0 = float(t_abs[0]) if parent_t is None else float(parent_t)
     reference = None
+    if ref is not None:
+        r_rows, r_t = resolve(ref[1])
+        reference = tsm._Reference(ref[0], ref[1], r_rows, r_t, r_t - t0)
     if "includes_ref" in meta:  # a twin_yspectra sidecar
-        if meta["includes_ref"]:
-            reference = tsm._Reference(meta, rec, rows, t_abs, t_abs - t0)
-        elif ref is not None:
-            r_meta, r_rows, r_t = resolve(*ref)
-            reference = tsm._Reference(r_meta, ref[1], r_rows, r_t, r_t - t0)
-        meta["has_ref"] = reference is not None
+        meta = meta | {"has_ref": reference is not None}
     return tsm._Member(
         Path(path), meta, rec, rows, t_abs, t_abs - t0, parent, reference
     )
@@ -437,11 +436,21 @@ def _write_member(
     *,
     parent: str = "parent.tar",
     parent_t: float | None = None,
+    ref_every: int = 1,
 ) -> Path:
-    """Write one member's stream pair (and its ``twin.json``)."""
+    """Write one member's stream(s) and its ``twin.json``.
+
+    *ref_every* thins the reference stream (:func:`_split`), as a
+    cadence of its own does.
+    """
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / f"{stem}.json").write_text(json.dumps(meta))
-    (directory / f"{stem}.bin").write_bytes(rec.tobytes())
+    rec, ref = _split(meta, rec)
+    streams = {stem: (meta, rec)}
+    if ref is not None:
+        streams["twin_yspectra_ref"] = ref[0], ref[1][::ref_every]
+    for name, (sidecar, records) in streams.items():
+        (directory / f"{name}.json").write_text(json.dumps(sidecar))
+        (directory / f"{name}.bin").write_bytes(records.tobytes())
     (directory / "twin.json").write_text(
         json.dumps(
             {
@@ -490,13 +499,12 @@ def _saturated(meta: dict, n_t: int = 3, seed: int = 5) -> np.ndarray:
     to do and the reading does not lean on case 9's algebra.
     """
     rec = _records(meta, "twin_yspectra", n_t, seed=seed)
-    stored = tsm.stored_suffixes(meta)
+    stored = meta["suffixes"]
     for suffix in stored:
         field = rec[f"r_{suffix}"]
         field[:] = field[0]  # steady in time
         field[:] = _symmetric(field, axis=2)  # and R_y-symmetric
-    name = tsm.mean_mode_name(meta, "r")
-    mean_mode = tsm.mean_mode_profile(rec[name], name)
+    mean_mode = rec["r_xz00"]
     for suffix in stored:
         rec[f"e_{suffix}"] = (
             np.zeros_like(rec[f"e_{suffix}"])
@@ -606,14 +614,14 @@ def test_ky_is_the_plotted_y() -> None:
 
 def test_reference_scale() -> None:
     r"""`$E^{\mathrm{ref}}$`, and that no map is drawn over it."""
-    meta = _meta("twin_yspectra", suffixes=LEGACY)
+    meta = _meta("twin_yspectra")
     rec = _records(meta, "twin_yspectra", 4)
     series = _series("twin_yspectra", [_member(meta, rec)])
     w = np.asarray(meta["y_weights"])
     want = np.mean(
         [
             np.einsum("j,cjk->c", w, rec["r_x"][i])
-            - np.einsum("j,cj->c", w, rec["r_x0"][i][:, :, 0])
+            - np.einsum("j,cj->c", w, rec["r_xz00"][i])
             for i in range(rec.size)
         ],
         axis=0,
@@ -645,10 +653,9 @@ def test_reference_scale() -> None:
     _raises(bad.reference_scale, "marginals disagree")
 
     # A stream without its reference half offers no E_ref at all.
-    lean_meta = _meta("twin_yspectra", includes_ref=False)
     lean = _series(
         "twin_yspectra",
-        [_member(lean_meta, _records(lean_meta, "twin_yspectra", 2))],
+        [_member(meta, _records(meta, "twin_yspectra", 2, reference=False))],
     )
     _raises(lean.reference_scale, "no reference spectra")
     assert np.isfinite(
@@ -713,7 +720,7 @@ def test_colour_scale_is_a_legend_for_the_box() -> None:
     ny = 129
     meta = _meta("twin_ybudget", ny=ny, terms=["eps"])
     rec = np.zeros(1, dtype=tsm._record_dtype(meta, "twin_ybudget"))
-    for suffix in tsm.stored_suffixes(meta):
+    for suffix in meta["suffixes"]:
         rec[f"eps_{suffix}"][:] = 1e-6
     rec["eps_x"][:, 1, :] = 1.0  # y+ ~ 0.05, four rows under the floor
     rec["eps_x"][:, -2, :] = 1.0
@@ -782,7 +789,7 @@ def test_sign_family_is_declared() -> None:
     meta = _meta("twin_ybudget")
     rec = np.zeros(2, dtype=tsm._record_dtype(meta, "twin_ybudget"))
     rec["t"] = [0.0, 1.0]
-    for suffix in tsm.stored_suffixes(meta):
+    for suffix in meta["suffixes"]:
         rec[f"P_U_{suffix}"][:] = 1.0  # signed, but never negative here
         rec[f"eps_{suffix}"][:] = 1.0
     rec["eps_x"][:, [10, NY - 1 - 10], 3] = -1e-14  # a round-off dip
@@ -997,36 +1004,43 @@ def test_open_series() -> None:
         )
 
         # Members of different layouts are not one set: their records
-        # do not even hold the same fields.  A legacy member compares
-        # on the triple it stands for (the script's ``_STREAM_KEYS``).
-        legacy_meta = _meta("twin_yspectra", suffixes=LEGACY)
+        # do not even hold the same fields.
+        wide_meta = _meta("twin_yspectra", suffixes=WITH_X0)
         _write_member(
-            root / "legacy",
+            root / "wide",
             "twin_yspectra",
-            legacy_meta,
-            _records(legacy_meta, "twin_yspectra", 8, t0=100.0),
+            wide_meta,
+            _records(wide_meta, "twin_yspectra", 8, t0=100.0),
             parent_t=100.0,
         )
         _raises(
             lambda: tsm.open_series(
-                [root / "a", root / "legacy"], "twin_yspectra"
+                [root / "a", root / "wide"], "twin_yspectra"
             ),
             "suffixes",
         )
+
+        # The two layouts older than the reference's own stream and than
+        # the ``suffixes`` key are refused, each by name.
+        for name, over, named in (
+            ("combined", {"includes_ref": True}, "includes_ref"),
+            ("unnamed", {"format_version": 1}, "predates"),
+        ):
+            old = _write_member(root / name, "twin_yspectra", meta, first)
+            (old / "twin_yspectra.json").write_text(json.dumps(meta | over))
+            _raises(lambda d=old: tsm.open_series([d], "twin_yspectra"), named)
 
 
 def test_layouts_and_default_series() -> None:
     r"""What each layout offers, what is drawn, and `$E^{ref}$`.
 
-    The three cases are the three streams that exist on disk: a
-    pre-``xz00`` member, the current default, and the current default
-    under ``twin.x0_planes`` (what each pins: cases 3 and 12).
+    The default, and ``twin.x0_planes`` (what each pins: cases 3 and
+    12).
     """
     scales = {}
     registries = {}
     opened = {}
     for label, suffixes in (
-        ("legacy", LEGACY),
         ("default", DEFAULT),
         ("x0_planes", WITH_X0),
     ):
@@ -1034,24 +1048,15 @@ def test_layouts_and_default_series() -> None:
         rec = _records(meta, "twin_yspectra", 3, seed=7)
         series = _series("twin_yspectra", [_member(meta, rec)])
         assert series.suffixes == suffixes, label
-        assert tsm.mean_mode_name(series.meta, "r") == (
-            "r_xz00" if "xz00" in suffixes else "r_x0"
-        )
         scales[label] = series.reference_scale()
         registries[label] = tsm.available_series(series, None)
         opened[label] = series
 
-    # One plane, one E_ref -- the stored route to its (0, 0) mode is
-    # a storage detail and nothing more.  The stored *values* are
-    # identical; the contraction is not bit-identical between them
-    # because ``einsum`` accumulates a strided ``r_x0[..., 0]`` view
-    # in a different order from a contiguous ``r_xz00``.
-    for label in ("default", "x0_planes"):
-        assert np.allclose(scales[label], scales["legacy"], rtol=1e-14), label
+    # One field, one E_ref, whatever else the stream stores.
+    assert np.array_equal(scales["default"], scales["x0_planes"])
 
     # Only a stream that carries the plane offers its tags, and they
     # are not in the default set even then.
-    assert "spectra_e_x0" in registries["legacy"]
     assert "spectra_e_x0" in registries["x0_planes"]
     assert "spectra_e_x0" not in registries["default"]
     # ``xz00`` is never a tag: it has no abscissa.
@@ -1147,75 +1152,48 @@ def test_layouts_and_default_series() -> None:
         tsm.default_series(both, moment_budget=True, budget=False)
     )
     assert not moments & set(tsm.available_series(opened["default"], None))
-    print("layouts, their tags, and one E_ref across all three: OK")
+    print("layouts, their tags, and one E_ref across both: OK")
 
 
-def test_reference_layouts() -> None:
-    r"""The reference spectra read alike from both layouts.
+def test_reference_stream() -> None:
+    r"""The reference on disk, on a cadence of its own.
 
-    Each set is written to disk and opened through
+    Written to disk and opened through
     :func:`~twin_spectral_maps.open_series`.
     """
     options = tsm.MapOptions(tsm.Units(RE, RE_TAU))
     meta = _meta("twin_yspectra")
-    split_meta = meta | {"includes_ref": False}
-    ref_meta = _ref_meta(split_meta)
-    lean_dtype = tsm._record_dtype(split_meta, "twin_yspectra")
-
-    def write(directory: Path, rec: np.ndarray, layout: str, every=1):
-        if layout == "legacy":
-            return _write_member(directory, "twin_yspectra", meta, rec)
-        lean = np.zeros(rec.size, dtype=lean_dtype)
-        for name in lean.dtype.names:
-            lean[name] = rec[name]
-        _write_member(directory, "twin_yspectra", split_meta, lean)
-        ref = _ref_records(ref_meta, rec)[::every]
-        (directory / "twin_yspectra_ref.json").write_text(json.dumps(ref_meta))
-        (directory / "twin_yspectra_ref.bin").write_bytes(ref.tobytes())
-        return directory
-
     # Two members on different absolute clocks, so E_ref averages
     # eight distinct instants rather than deduplicating four.
     recs = [
         _records(meta, "twin_yspectra", 4, t0=t0, seed=seed)
         for t0, seed in ((100.0, 21), (300.0, 22))
     ]
-    readings = {}
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        for label, layouts in (
-            ("legacy", ("legacy", "legacy")),
-            ("split", ("split", "split")),
-            ("mixed", ("legacy", "split")),
-        ):
-            members = [
-                write(root / label / f"m{k}", rec, layout)
-                for k, (rec, layout) in enumerate(
-                    zip(recs, layouts, strict=True)
-                )
-            ]
-            series = tsm.open_series(members, "twin_yspectra")
-            assert series.prefixes == ("e", "r"), label
-            readings[label] = [
-                series.reference_scale(),
-                series.field("r_x"),
-                series.field("r_z"),
-                tsm.make_map(series, "r_x", 1, options=options).values,
-                tsm.make_map(series, "decorr_x", 1, options=options).values,
-                tsm.make_map(series, "decorr_k_x", 2, options=options).values,
-                tsm.make_spacetime(series, "r", options=options).values,
-            ]
-        for label in ("split", "mixed"):
-            for got, want in zip(
-                readings[label], readings["legacy"], strict=True
-            ):
-                assert np.array_equal(got, want, equal_nan=True), label
+        members = [
+            _write_member(root / f"m{k}", "twin_yspectra", meta, rec)
+            for k, rec in enumerate(recs)
+        ]
+        series = tsm.open_series(members, "twin_yspectra")
+        assert series.prefixes == ("e", "r")
         both = (recs[0]["r_x"] + recs[1]["r_x"]) / 2.0
-        assert np.array_equal(readings["legacy"][1], both)
+        assert np.array_equal(series.field("r_x"), both)
+        w = np.asarray(meta["y_weights"])
+        energy = [
+            np.einsum("j,tcjk->c", w, rec["r_x"])
+            - np.einsum("j,tcj->c", w, rec["r_xz00"])
+            for rec in recs
+        ]
+        assert np.allclose(
+            series.reference_scale(), sum(energy) / 8.0, rtol=1e-13
+        )
 
         # The reference at half the difference cadence.
         rec = recs[0]
-        sparse = write(root / "sparse", rec, "split", every=2)
+        sparse = _write_member(
+            root / "sparse", "twin_yspectra", meta, rec, ref_every=2
+        )
         alone = tsm.open_series([sparse], "twin_yspectra")
         _raises(lambda: alone.field("r_x"), "twin.it_yspectra_ref")
         _raises(
@@ -1228,7 +1206,7 @@ def test_reference_layouts() -> None:
             drawn = tsm.make_map(alone, name, 1, options=options).values
             assert np.isfinite(drawn).any(), name
         # E_ref averages the two samples the reference has, which is
-        # what a legacy member holding only those two would give.
+        # what a member holding only those two would give.
         thinned = _series(
             "twin_yspectra", [_member(meta, rec[::2], parent_t=100.0)]
         )
@@ -1237,7 +1215,7 @@ def test_reference_layouts() -> None:
         )
         shared = tsm.open_series([sparse], "twin_yspectra", stride=2)
         assert np.array_equal(shared.field("r_x"), rec["r_x"][::2])
-    print("both reference layouts, and a mix of them, read alike: OK")
+    print("the reference stream, its cadence: OK")
 
 
 def test_reference_scale_is_a_quadrature() -> None:
@@ -1359,7 +1337,7 @@ def test_decorrelation() -> None:
 
     # An empty reference mode is nan, and nan reaches no colour scale.
     holed = _records(meta, "twin_yspectra", 2, seed=13)
-    for suffix in tsm.stored_suffixes(meta):
+    for suffix in meta["suffixes"]:
         # Two whole wall-normal rows, and R_y partners: the divisor is
         # symmetrized, so one alone would be filled in by the other.
         holed[f"r_{suffix}"][:, :, [5, NY - 6]] = 0.0
@@ -1382,7 +1360,7 @@ def test_divisor_is_symmetrised_before_the_fold() -> None:
     # component axis is 1, so the wall-normal one is 2 in every
     # stored field, marginal and (0, 0) mode alike.
     ramp = (1.0 + np.arange(NY, dtype=float)).reshape(1, 1, NY)
-    for suffix in tsm.stored_suffixes(meta):
+    for suffix in meta["suffixes"]:
         field = rec[f"r_{suffix}"]
         field *= ramp if field.ndim == 3 else ramp[..., None]
     series = _series("twin_yspectra", [_member(meta, rec)])
@@ -1414,12 +1392,11 @@ def test_divisor_is_symmetrised_before_the_fold() -> None:
 
 def test_k_sum_counts_the_modes_each_half_counts() -> None:
     """Marginal-free, on every layout, and whose (0, 0) mode leaves."""
-    for suffixes in (LEGACY, DEFAULT, WITH_X0):
+    for suffixes in (DEFAULT, WITH_X0):
         meta = _meta("twin_yspectra", suffixes=suffixes)
         rec = _records(meta, "twin_yspectra", 3, seed=17)
         series = _series("twin_yspectra", [_member(meta, rec)])
-        name = tsm.mean_mode_name(meta, "r")
-        mean_mode = tsm.mean_mode_profile(rec[name], name)
+        mean_mode = rec["r_xz00"]
 
         # The perturbation keeps every mode it has ...
         assert np.allclose(tsm.k_summed(series, "e"), rec["e_x"].sum(-1))
@@ -1466,16 +1443,11 @@ def test_k_sum_streams() -> None:
             "twin_yspectra",
             [_member(meta, r, path=f"m{i}") for i, r in enumerate(recs)],
         )
-        name = tsm.mean_mode_name(meta, "r")
         for base in ("e", "r"):
             want = np.mean(
                 [
                     r[f"{base}_x"].sum(-1)
-                    - (
-                        tsm.mean_mode_profile(r[name], name)
-                        if base == "r"
-                        else 0
-                    )
+                    - (r["r_xz00"] if base == "r" else 0)
                     for r in recs
                 ],
                 axis=0,
@@ -1550,7 +1522,7 @@ def test_spacetime() -> None:
     wide = _records(wide_meta, "twin_yspectra", 2, seed=29)
     # A whole wall-normal row of the plane, so that both marginals
     # stay complete sums of one field (case 10's guard runs here).
-    for suffix in tsm.stored_suffixes(wide_meta):
+    for suffix in wide_meta["suffixes"]:
         wide[f"e_{suffix}"][:, :, 1] *= 1e6  # y+ ~ 0.05, under the floor
         wide[f"e_{suffix}"][:, :, -2] *= 1e6
     wide_series = _series("twin_yspectra", [_member(wide_meta, wide)])
@@ -1676,14 +1648,13 @@ def test_spacetime() -> None:
 def test_budget_is_the_balance() -> None:
     r"""The budget panels are the balance terms, however they are read.
 
-    On both layouts the `$(0, 0)$` mode lives in -- ``xz00``, and a
-    legacy member's ``x0`` -- through each of the three readers: the
-    ensemble mean (``YSeries.field``), one member's frame
-    (``_frame_mean``) and the chunked `$k$`-sum (``k_summed``).
+    On both layouts, through each of the three readers: the ensemble
+    mean (``YSeries.field``), one member's frame (``_frame_mean``) and
+    the chunked `$k$`-sum (``k_summed``).
     """
     options = tsm.MapOptions(tsm.Units(RE, RE_TAU))
     spec = tsm.SeriesSpec("twin_ybudget", "", "", tsm.SPACETIME)
-    for suffixes in (DEFAULT, LEGACY):
+    for suffixes in (DEFAULT, WITH_X0):
         meta = _meta("twin_ybudget", suffixes=suffixes)
         recs = [_records(meta, "twin_ybudget", 3, seed=s) for s in (61, 67)]
         series = _series(
@@ -1695,11 +1666,7 @@ def test_budget_is_the_balance() -> None:
         def mean(name: str, recs=recs) -> np.ndarray:
             return np.mean([r[name] for r in recs], axis=0)
 
-        mode_name = tsm.mean_mode_name(meta, "Wp")
-        mode = np.mean(
-            [tsm.mean_mode_profile(r[mode_name], mode_name) for r in recs],
-            axis=0,
-        )
+        mode = mean("Wp_xz00")
         for suf in ("x", "z"):
 
             def field(term: str, suf=suf, series=series) -> np.ndarray:
@@ -1852,7 +1819,7 @@ def test_ramped_clim() -> None:
     # One shape: the perturbation above everything after it, then
     # growing over three decades, dipping, and saturating.
     amplitude = np.array([3.0, 1e-3, 1e-2, 5e-3, 1e-1, 1.0, 0.8])
-    for suffix in tsm.stored_suffixes(meta):
+    for suffix in meta["suffixes"]:
         field = rec[f"e_{suffix}"]
         field[:] = field[0] * amplitude.reshape((-1,) + (1,) * field[0].ndim)
     series = _series("twin_yspectra", [_member(meta, rec)])
@@ -2106,7 +2073,7 @@ def test_shape_maps() -> None:
     meta = _meta("twin_yspectra", ny=ny)
     rec = _records(meta, "twin_yspectra", 3, seed=101)
     amplitude = np.array([1e-4, 1e-2, 1.0])
-    for suffix in tsm.stored_suffixes(meta):
+    for suffix in meta["suffixes"]:
         field = rec[f"e_{suffix}"]
         field[:] = field[0] * amplitude.reshape((-1,) + (1,) * field[0].ndim)
     # y+ ~ 0.05, under the floor, and its R_y partner for the fold.
@@ -2868,7 +2835,8 @@ def _linear_pair(n_t: int = 41, dt: float = 0.01, seed: int = 3):
     slope = rng.random((3, NY, NKZ, NKX)) - 0.3
     t = 100.0 + dt * np.arange(n_t)
     s_meta, b_meta = _meta("twin_yspectra"), _meta("twin_ybudget")
-    spectra = np.zeros(n_t, dtype=tsm._record_dtype(s_meta, "twin_yspectra"))
+    table = s_meta | {"includes_ref": True}  # both halves (_records)
+    spectra = np.zeros(n_t, dtype=tsm._record_dtype(table, "twin_yspectra"))
     budget = np.zeros(n_t, dtype=tsm._record_dtype(b_meta, "twin_ybudget"))
     spectra["t"] = budget["t"] = t
     plane = base[None] + (t - t[0])[:, None, None, None, None] * slope[None]
@@ -3273,39 +3241,17 @@ def test_presented_units() -> None:
 def test_read_cap() -> None:
     """Under a read cap every read goes through the stand-in, unchanged."""
     meta = _meta("twin_yspectra")
-    split_meta = meta | {"includes_ref": False}
-    ref_meta = _ref_meta(split_meta)
-    lean_dtype = tsm._record_dtype(split_meta, "twin_yspectra")
     budget_meta = _meta("twin_ybudget")
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
         members = []
-        for index, layout in enumerate(("legacy", "split")):
+        for index in range(2):
             start = 100.0 + 0.5 * index  # interleaved reference instants
             directory = root / f"m{index}"
             rec = _records(meta, "twin_yspectra", 5, t0=start, seed=30 + index)
-            if layout == "legacy":
-                _write_member(
-                    directory, "twin_yspectra", meta, rec, parent_t=start
-                )
-            else:
-                lean = np.zeros(rec.size, dtype=lean_dtype)
-                for name in lean.dtype.names:
-                    lean[name] = rec[name]
-                _write_member(
-                    directory,
-                    "twin_yspectra",
-                    split_meta,
-                    lean,
-                    parent_t=start,
-                )
-                ref = _ref_records(ref_meta, rec)
-                (directory / "twin_yspectra_ref.json").write_text(
-                    json.dumps(ref_meta)
-                )
-                (directory / "twin_yspectra_ref.bin").write_bytes(
-                    ref.tobytes()
-                )
+            _write_member(
+                directory, "twin_yspectra", meta, rec, parent_t=start
+            )
             budget = _records(
                 budget_meta, "twin_ybudget", 5, t0=start, seed=40 + index
             )

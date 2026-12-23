@@ -1,18 +1,16 @@
 r"""Readers for the twin ``(k_z, k_x)`` spectra streams (JAX-free).
 
 Format and conventions: the :mod:`dnsjax_lab.twin.spectra` writer
-docstring, which has the two layouts of the reference spectrum
-`$E^{(1)}(k_z, k_x)$` (its own ``twin_spectra_ref.bin``, or inside a
-pre-split member's ``twin_spectra.bin``, ``includes_ref``).  Summing
-``twin_spectra.bin``'s `$E_\Delta(k_z, k_x)$` over its true
-(unpadded) modes reproduces ``twin.dat``'s ``E_d``.
+docstring.  Summing ``twin_spectra.bin``'s `$E_\Delta(k_z, k_x)$`
+over its true (unpadded) modes reproduces ``twin.dat``'s ``E_d``.
 
-:func:`read_twin_spectra` returns either layout the same way: its
-``e_ref`` is taken from whichever stream holds the reference, placed
-on the difference stream's sample times (both are written from one
-``t``, so the match is exact) with ``nan`` rows where the reference
-has no sample at that time.  :func:`read_twin_spectra_ref` returns the
-reference on its own times.
+The reference spectrum `$E^{(1)}(k_z, k_x)$` is a stream of its own,
+``twin_spectra_ref.bin``.  :func:`read_twin_spectra` returns it too,
+placed on the difference stream's sample times (both are written from
+one ``t``, so the match is exact) with ``nan`` rows where the reference
+has no sample at that time; :func:`read_twin_spectra_ref` returns it on
+its own times.  A member that holds the reference inside the difference
+records is refused (:func:`read_sidecar`).
 
 The readers tolerate a truncated trailing record (a kill mid-write)
 and drop the rows a resume repeats
@@ -78,6 +76,32 @@ class TwinSpectraRefData:
     meta: dict
 
 
+def read_sidecar(json_path: Path, floor: int) -> dict:
+    """The sidecar of a twin stream in a layout this package reads.
+
+    Refused below the format version *floor*, and where the difference
+    records hold the reference spectra too (``includes_ref``), as they
+    did before those had streams of their own.
+    """
+    if not json_path.is_file():
+        raise FileNotFoundError(f"no sidecar {json_path}")
+    with open(json_path) as fh:
+        meta = json.load(fh)
+    version = int(meta.get("format_version", 0))
+    if version < floor:
+        raise ValueError(
+            f"{json_path}: format_version {version} predates the "
+            f"reader floor {floor}; re-run with the current writer."
+        )
+    if meta.get("includes_ref"):
+        raise ValueError(
+            f"{json_path}: the difference records hold the reference "
+            "spectra too (includes_ref), a layout older than this reader; "
+            "re-run with the current writer."
+        )
+    return meta
+
+
 def read_stream(
     path: str | Path,
     stem: str,
@@ -89,23 +113,14 @@ def read_stream(
     """``(records, t, meta, kz, kx)`` of one twin stream.
 
     The records of one trajectory
-    (:func:`dnsjax_lab.analysis.twin.series.kept_rows`).  Refused below
-    the format version *floor*.  *layout* gives the record dtype from
-    the sidecar, *counts* the sidecar keys of the two wavenumber counts,
-    *limit* is the read's throttle
+    (:func:`dnsjax_lab.analysis.twin.series.kept_rows`), of a stream
+    that :func:`read_sidecar` takes at *floor*.  *layout* gives the
+    record dtype from the sidecar, *counts* the sidecar keys of the two
+    wavenumber counts, *limit* is the read's throttle
     (:func:`dnsjax_lab.analysis.streamio.throttle`).
     """
     bin_path, json_path = streamio.stream_pair(path, stem)
-    if not json_path.is_file():
-        raise FileNotFoundError(f"no sidecar {json_path}")
-    with open(json_path) as fh:
-        meta = json.load(fh)
-    version = int(meta.get("format_version", 0))
-    if version < floor:
-        raise ValueError(
-            f"{json_path}: format_version {version} predates the "
-            f"reader floor {floor}; re-run with the current writer."
-        )
+    meta = read_sidecar(json_path, floor)
 
     # A kill mid-write leaves a partial trailing record, never read:
     # the complete prefix is intact (append-only + fsync per flush).
@@ -129,14 +144,9 @@ def read_stream(
 
 def _layout(meta: dict, stem: str) -> np.dtype:
     """The record of ``twin_spectra`` or of ``twin_spectra_ref``."""
-    if stem == "twin_spectra_ref":
-        names = ["e_ref"]
-    else:
-        names = ["e_delta"] + (["e_ref"] if meta["includes_ref"] else [])
+    name = "e_ref" if stem == "twin_spectra_ref" else "e_delta"
     shape = int(meta["n2"]), int(meta["n3"])
-    return np.dtype(
-        [("t", "<f8")] + [(name, meta["value_dtype"], shape) for name in names]
-    )
+    return np.dtype([("t", "<f8"), (name, meta["value_dtype"], shape)])
 
 
 def _read(path: str | Path, stem: str, limit: streamio.Throttle | None):
@@ -171,13 +181,11 @@ def on_times(
 def read_twin_spectra_ref(
     path: str | Path = ".", *, read_cap: float | None = None
 ) -> TwinSpectraRefData:
-    """The reference spectrum of a run directory, in either layout.
+    """The reference spectrum of a run directory, on its own times.
 
-    From ``twin_spectra_ref.bin`` when the run has it, else from the
-    ``e_ref`` of a pre-split ``twin_spectra.bin``; refused when neither
-    holds one (``twin.spectra_ref`` was off).  *path* is the run
-    directory or either stream's ``.bin`` / ``.json``; *read_cap*
-    (MB/s) caps the read (module docstring).
+    Refused when the run recorded none (``twin.spectra_ref`` was off).
+    *path* is the run directory or either stream's ``.bin`` / ``.json``;
+    *read_cap* (MB/s) caps the read (module docstring).
     """
     path = Path(path)
     directory = path if path.is_dir() else path.parent
@@ -188,14 +196,12 @@ def _read_ref(
     directory: Path, limit: streamio.Throttle | None
 ) -> TwinSpectraRefData:
     """:func:`read_twin_spectra_ref` of a directory, on a throttle."""
-    alone = (directory / "twin_spectra_ref.json").is_file()
-    stem = "twin_spectra_ref" if alone else "twin_spectra"
-    records, t, meta, kz, kx = _read(directory, stem, limit)
-    if "e_ref" not in records.dtype.names:
+    if not (directory / "twin_spectra_ref.json").is_file():
         raise ValueError(
             f"{directory} carries no reference spectra "
             "(twin.spectra_ref was off)."
         )
+    records, t, meta, kz, kx = _read(directory, "twin_spectra_ref", limit)
     return TwinSpectraRefData(
         t, records["e_ref"].astype(np.float64), kz, kx, meta
     )
@@ -206,20 +212,17 @@ def read_twin_spectra(
 ) -> TwinSpectraData:
     """Read a stream (a run directory, the ``.bin``, or the ``.json``).
 
-    ``e_ref`` comes from whichever layout holds the reference, on the
-    difference stream's times (module docstring); ``None`` when the
-    run recorded none.  *read_cap* (MB/s) caps both files' reads.
+    ``e_ref`` is the reference stream's, on the difference stream's
+    times (module docstring); ``None`` when the run recorded none.
+    *read_cap* (MB/s) caps both files' reads.
     """
     limit = streamio.throttle(read_cap)
     records, t, meta, kz, kx = _read(path, "twin_spectra", limit)
     directory = streamio.stream_pair(path, "twin_spectra")[0].parent
-    if meta["includes_ref"]:
-        e_ref = records["e_ref"].astype(np.float64)
-    elif (directory / "twin_spectra_ref.json").is_file():
+    e_ref = None
+    if (directory / "twin_spectra_ref.json").is_file():
         ref = _read_ref(directory, limit)
         e_ref = on_times(t, ref.t, ref.e_ref)
-    else:
-        e_ref = None
     return TwinSpectraData(
         t=t,
         e_delta=records["e_delta"].astype(np.float64),

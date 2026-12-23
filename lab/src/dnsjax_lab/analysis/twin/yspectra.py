@@ -7,12 +7,10 @@ r"""JAX-free readers for the wall-normal-resolved twin streams.
 arrays, the two wavenumber axes in physical units, the wall-normal
 grid and its quadrature weights, and the sidecar.
 
-The reference's ``r_*`` fields come from their own stream or, for a
-member recorded before that split, from inside ``twin_yspectra.bin``
-(``includes_ref`` in its sidecar; :mod:`dnsjax_lab.twin.yspectra`).
-:func:`read_twin_yspectra` returns them either way, on the difference
-stream's times, with ``nan`` rows where the reference has no sample;
-:func:`read_twin_yspectra_ref` returns them on their own times.
+The reference's ``r_*`` fields come from their own stream:
+:func:`read_twin_yspectra` returns them on the difference stream's
+times, with ``nan`` rows where the reference has no sample,
+:func:`read_twin_yspectra_ref` on their own times.
 
 Every reader takes ``read_cap``, in MB/s: the file is then read by
 ``pread`` at most that fast, each read's pages released
@@ -22,17 +20,18 @@ Unset, the process's cap applies, full speed unless one is set.
 Which fields a stream carries is the sidecar's ``suffixes``, and
 :func:`stored_fields` is the one place that turns it into a record
 layout -- shared with the memory-mapped reader in
-``lab/scripts/twin_spectral_maps.py`` rather than mirrored there.  Three
-suffix tuples exist, from two eras, and all three are read:
+``lab/scripts/twin_spectral_maps.py`` rather than mirrored there.  It is
+``("x", "z", "xz00")`` by default and ``("x", "z", "x0", "xz00")``
+under ``twin.x0_planes``.
 
-- ``("x", "z", "xz00")``, the default, and ``("x", "z", "x0",
-  "xz00")`` under ``twin.x0_planes``;
-- ``("x", "z", "x0")``, everything written before ``xz00`` existed.
-  Those sidecars have no ``suffixes`` key and a ``format_version``
-  below the current writer's; :data:`MIN_YSPECTRA_VERSION` /
-  :data:`MIN_YBUDGET_VERSION` are therefore held at the old values
-  rather than raised with the writer, the exception to the usual
-  lockstep rule (:mod:`dnsjax_lab.twin.yspectra` says why).
+**Two older layouts.**  Members recorded before ``xz00`` existed have no
+``suffixes`` key and store :data:`LEGACY_SUFFIXES`, and members recorded
+before the reference had a stream of its own keep its ``r_*`` fields in
+the difference records (``includes_ref: true``).  Every reader here
+refuses both.  The functions that take a sidecar alone
+(:func:`stored_suffixes`, :func:`stored_fields`, :func:`record_dtype`,
+:func:`mean_mode_name`, :func:`mean_mode_profile`) still describe them,
+for a caller that reads such a file itself.
 
 Everything stored is a `$y$`-**density** already divided by
 ``volume_fac``, which :func:`integrate_y` turns into the per-`$k$`
@@ -49,10 +48,9 @@ terms of the difference-energy balance, each as its contribution to
 ``lab/scripts/twin_spectral_maps.py`` draws.
 
 :func:`bin_energies` is the bridge back to the three-bin diagnostics,
-from the default streams alone; a pre-``xz00`` stream takes its
-`$(0, 0)$` mode from its ``x0`` plane's first column instead
-(:func:`mean_mode_name`).  The mode's other use is taking it back off
-a spectrum (:func:`mean_free_spectrum` and its two reductions).
+from the default streams alone.  The `$(0, 0)$` mode's other use is
+taking it back off a spectrum (:func:`mean_free_spectrum` and its two
+reductions).
 """
 
 from __future__ import annotations
@@ -67,11 +65,19 @@ import numpy as np
 from dnsjax_lab.analysis import streamio
 from dnsjax_lab.analysis.twin.spectra import on_times, read_stream
 
-#: Reader floors: the oldest layout this module can still *name*, not
-#: the current writer version (module docstring).
-MIN_YSPECTRA_VERSION: int = 1
-MIN_YBUDGET_VERSION: int = 2
+#: Oldest sidecar schemas the readers here take (the writers' versions:
+#: :mod:`dnsjax_lab.twin.yspectra`).
+MIN_YSPECTRA_VERSION: int = 2
+MIN_YBUDGET_VERSION: int = 3
 MIN_YSPECTRA_REF_VERSION: int = 1
+
+#: The same by stream, for the readers that map a file themselves
+#: (:func:`dnsjax_lab.analysis.twin.spectra.read_sidecar`).
+FLOORS: dict[str, int] = {
+    "twin_yspectra": MIN_YSPECTRA_VERSION,
+    "twin_yspectra_ref": MIN_YSPECTRA_REF_VERSION,
+    "twin_ybudget": MIN_YBUDGET_VERSION,
+}
 
 #: What a sidecar without a ``suffixes`` key stored, which is every
 #: stream written before ``xz00`` existed.
@@ -108,8 +114,8 @@ class YResolvedData:
 def stored_suffixes(meta: dict) -> tuple[str, ...]:
     """The marginal suffixes a stream stores, from its sidecar.
 
-    :data:`LEGACY_SUFFIXES` when the key is absent, which is exactly
-    the pre-``xz00`` layout (module docstring).
+    :data:`LEGACY_SUFFIXES` when the key is absent (module docstring,
+    "Two older layouts").
     """
     return tuple(meta.get("suffixes", LEGACY_SUFFIXES))
 
@@ -121,8 +127,8 @@ def stored_fields(meta: dict, stem: str) -> list[tuple[str, tuple[int, ...]]]:
     (:mod:`dnsjax_lab.twin.yspectra`), and the only place either reader
     turns a sidecar into a record layout.  *stem* is
     ``"twin_yspectra"``, ``"twin_yspectra_ref"`` or ``"twin_ybudget"``:
-    the spectra are prefixed by ``e`` (and ``r`` in the pre-split
-    layout) or by ``r`` alone, and carry a component axis; the budget
+    the spectra are prefixed by ``e`` (and ``r`` where ``includes_ref``
+    is true) or by ``r`` alone, and carry a component axis; the budget
     is prefixed by the sidecar's ``terms`` and does not.
     """
     ny = int(meta["ny"])
@@ -238,15 +244,13 @@ def read_twin_yspectra(
     Fields ``e_<suffix>`` for each of
     :func:`stored_suffixes`, ``(n_t, 3, n_y, n_k)`` or
     ``(n_t, 3, n_y)``, plus the matching ``r_*`` set when the run set
-    ``twin.spectra_ref``: from the same records in the pre-split
-    layout, else from ``twin_yspectra_ref.bin`` placed on these
+    ``twin.spectra_ref``: ``twin_yspectra_ref.bin``'s, placed on these
     records' times, ``nan`` where the reference has no sample
     (:func:`dnsjax_lab.analysis.twin.spectra.on_times`).  *read_cap*
-    (MB/s) caps both files' reads (module docstring)."""
+    (MB/s) caps both files' reads (module docstring).
+    """
     limit = streamio.throttle(read_cap)
     data = _read(path, "twin_yspectra", MIN_YSPECTRA_VERSION, limit)
-    if bool(data.meta.get("includes_ref")):
-        return data
     directory = streamio.stream_pair(path, "twin_yspectra")[0].parent
     if not (directory / "twin_yspectra_ref.json").is_file():
         return data
@@ -263,11 +267,9 @@ def read_twin_yspectra_ref(
 ) -> YResolvedData:
     """The reference marginals of a run directory, on their own times.
 
-    From ``twin_yspectra_ref.bin`` when the run has it, else the
-    ``r_*`` fields of a pre-split ``twin_yspectra.bin``; refused when
-    neither holds them (``twin.spectra_ref`` was off).  Fields
-    ``r_<suffix>``, shaped as in :func:`read_twin_yspectra`; *read_cap*
-    as there.
+    Fields ``r_<suffix>``, shaped as in :func:`read_twin_yspectra`;
+    refused when the run recorded none (``twin.spectra_ref`` was off).
+    *read_cap* as there.
     """
     path = Path(path)
     directory = path if path.is_dir() else path.parent
@@ -278,23 +280,13 @@ def _read_ref(
     directory: Path, limit: streamio.Throttle | None
 ) -> YResolvedData:
     """:func:`read_twin_yspectra_ref` of a directory, on a throttle."""
-    if (directory / "twin_yspectra_ref.json").is_file():
-        return _read(
-            directory, "twin_yspectra_ref", MIN_YSPECTRA_REF_VERSION, limit
-        )
-    data = _read(directory, "twin_yspectra", MIN_YSPECTRA_VERSION, limit)
-    if not bool(data.meta.get("includes_ref")):
+    if not (directory / "twin_yspectra_ref.json").is_file():
         raise ValueError(
             f"{directory} carries no reference spectra "
             "(twin.spectra_ref was off)."
         )
-    return replace(
-        data,
-        fields={
-            name: values
-            for name, values in data.fields.items()
-            if name.startswith("r_")
-        },
+    return _read(
+        directory, "twin_yspectra_ref", MIN_YSPECTRA_REF_VERSION, limit
     )
 
 

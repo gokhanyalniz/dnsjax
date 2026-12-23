@@ -90,9 +90,7 @@ scope, in temporary member directories:
 12. The reference spectra split: by default the reference streams
     sample exactly the difference streams' times and the merged reads
     equal the split ones; another reference cadence leaves ``nan``
-    rows in the merged read; and a member recorded in the pre-split
-    layout (made by rewriting a run's streams on disk) resumes in it,
-    combined, with no reference stream.
+    rows in the merged read.
 13. The wall-normal-resolved streams (``twin_yspectra.bin``,
     ``twin_ybudget.bin``) through a paired restart, with the identities
     that make them a strict refinement of the old diagnostics: both
@@ -962,59 +960,6 @@ def test_cubes_and_lowres() -> None:
     print("3-D cubes and reduced snapshots (+ resume, e0 = 0): OK")
 
 
-def _to_legacy(member: Path) -> None:
-    """Rewrite a member's spectra into the pre-split, combined layout.
-
-    What a member recorded before the reference had streams of its own
-    holds: ``e_*`` and ``r_*`` (``e_delta`` and ``e_ref``) in one record,
-    ``includes_ref: true``, no ``*_ref`` streams, and a ``twin.json``
-    without the reference and 3-D cadence keys.
-    """
-    from dnsjax_lab.analysis.twin.yspectra import record_dtype
-
-    def dtype_of(meta: dict, stem: str) -> np.dtype:
-        if stem == "twin_spectra":
-            shape = (int(meta["n2"]), int(meta["n3"]))
-            names = ["e_delta"] + (["e_ref"] if meta["includes_ref"] else [])
-            return np.dtype(
-                [("t", "<f8")]
-                + [(n, meta["value_dtype"], shape) for n in names]
-            )
-        if stem == "twin_spectra_ref":
-            shape = (int(meta["n2"]), int(meta["n3"]))
-            return np.dtype(
-                [("t", "<f8"), ("e_ref", meta["value_dtype"], shape)]
-            )
-        return record_dtype(meta, stem)
-
-    for stem in ("twin_spectra", "twin_yspectra"):
-        meta = json.loads((member / f"{stem}.json").read_text())
-        ref_meta = json.loads((member / f"{stem}_ref.json").read_text())
-        diff = np.fromfile(member / f"{stem}.bin", dtype=dtype_of(meta, stem))
-        ref = np.fromfile(
-            member / f"{stem}_ref.bin", dtype=dtype_of(ref_meta, f"{stem}_ref")
-        )
-        assert np.array_equal(diff["t"], ref["t"])
-        meta["includes_ref"] = True
-        combined = np.zeros(diff.shape, dtype=dtype_of(meta, stem))
-        for name in combined.dtype.names:
-            combined[name] = (diff if name in diff.dtype.names else ref)[name]
-        combined.tofile(member / f"{stem}.bin")
-        (member / f"{stem}.json").write_text(json.dumps(meta))
-        (member / f"{stem}_ref.bin").unlink()
-        (member / f"{stem}_ref.json").unlink()
-    record = json.loads((member / "twin.json").read_text())
-    for key in (
-        "it_spectra_ref",
-        "it_yspectra_ref",
-        "it_spectra3d",
-        "it_spectra3d_ref",
-        "it_budget3d",
-    ):
-        record.pop(key, None)
-    (member / "twin.json").write_text(json.dumps(record))
-
-
 def test_reference_split() -> None:
     """Item 12 of the module docstring."""
     from dnsjax_lab.analysis.twin import (
@@ -1043,25 +988,6 @@ def test_reference_split() -> None:
         assert np.array_equal(spec.t, spec_ref.t)
         assert np.array_equal(spec.e_ref, spec_ref.e_ref)
 
-        # The pre-split layout resumes combined, with no reference
-        # stream, and reads exactly as before.
-        _to_legacy(member)
-        _run_twin(
-            member,
-            [
-                *_twin_args(1.05, t_start=1.03),
-                "--init.snapshot",
-                str(member / "state00001.tar"),
-                *streams,
-            ],
-        )
-        assert not (member / "twin_yspectra_ref.bin").exists()
-        assert not (member / "twin_spectra_ref.bin").exists()
-        legacy = read_twin_yspectra(member)
-        assert legacy.meta["includes_ref"] and legacy.t.size == 6
-        assert np.isfinite(legacy["r_x"]).all()
-        assert np.isfinite(read_twin_spectra(member).e_ref).all()
-
     # Another reference cadence: its own samples, nan rows when merged.
     with tempfile.TemporaryDirectory() as tmp:
         member = Path(tmp)
@@ -1074,7 +1000,7 @@ def test_reference_split() -> None:
         merged = read_twin_yspectra(member)
         missing = np.isnan(merged["r_x"]).any(axis=(1, 2, 3))
         assert missing.tolist() == [False, True, False, True, False]
-    print("reference split, its own cadence, legacy resume: OK")
+    print("reference split, its own cadence: OK")
 
 
 # ── Non-finite guard ─────────────────────────────────────────────────
@@ -1371,6 +1297,18 @@ def test_guards() -> None:
         bad_seed[bad_seed.index("3")] = "99"
         result = _run_twin(tmp, bad_seed, expect=1)
         _expect_error(result, "differs in: seed")
+
+        # A twin.json older than a key the resume has to match.
+        record = Path(tmp) / "twin.json"
+        whole = record.read_text()
+        old = json.loads(whole)
+        del old["wall_smoothness"], old["it_spectra_ref"]
+        record.write_text(json.dumps(old))
+        result = _run_twin(tmp, resume_args, expect=1)
+        _expect_error(
+            result, "does not record wall_smoothness, it_spectra_ref"
+        )
+        record.write_text(whole)
 
         # Trajectory-defining change on a paired resume.
         result = _run_twin(tmp, [*resume_args, "--phys.re", "500"], expect=1)

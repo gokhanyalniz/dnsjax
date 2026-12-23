@@ -115,12 +115,7 @@ but for ``lowres/``:
   ``twin.it_lowres_delta``.  Nothing is written for the partner.
 
 The reference halves of the energy spectra are streams of their own
-(``twin_spectra_ref``, ``twin_yspectra_ref``).  A member recorded
-before that split stored the reference inside the difference streams
-(``includes_ref: true`` in their sidecars).  On a paired resume it
-keeps writing that combined layout and gets no reference stream: the
-``twin.json`` back-fill already pins its reference cadences to the
-difference ones (:data:`_TWIN_LEGACY_DEFAULTS`).
+(``twin_spectra_ref``, ``twin_yspectra_ref``).
 :data:`_STREAM_FILES` lists every file and directory that a fresh
 start refuses to find.
 
@@ -254,7 +249,10 @@ TWIN_FORMAT_VERSION: int = 1
 #: the uniform sample grid the offline fits assume.  ``seed`` is
 #: matched, not re-read, so a resume with an unset ``twin.seed`` adopts
 #: the recorded one first (in :func:`run`); it is ``null`` exactly when
-#: ``e0 = 0``, which draws no perturbation and so has no seed.
+#: ``e0 = 0``, which draws no perturbation and so has no seed.  A
+#: ``twin.json`` that lacks one of them is refused by name: what it ran
+#: with is not known from the record.  Adding a key therefore ends the
+#: resumes of members recorded before it.
 _TWIN_MATCH_KEYS: tuple[str, ...] = (
     "format_version",
     "system",
@@ -278,60 +276,6 @@ _TWIN_MATCH_KEYS: tuple[str, ...] = (
     "dt",
     "double_precision",
 )
-
-#: Value assumed for a :data:`_TWIN_MATCH_KEYS` entry that a
-#: ``twin.json`` written before the key existed does not carry, so
-#: adding one does not strand recorded members.  A key absent from
-#: here still mismatches when absent from the file: only a key whose
-#: *old* behaviour was a fixed, known value can be back-filled.
-#: ``mean_flow`` is one: the partner followed the Cartesian
-#: ``init.random_mean_flow``, whose default was on, so a member
-#: recorded then resumes unchanged (one deliberately run mean-free
-#: re-states ``--twin.mean_flow False``, rightly: a real difference in
-#: what was perturbed).  No :data:`TWIN_FORMAT_VERSION` bump: no
-#: existing key changes meaning.
-#:
-#: A value may be a **callable** of the recorded sidecar, for a key
-#: whose old behaviour was derived rather than constant:
-#: ``wall_smoothness`` did not exist while one ``smoothness`` drove
-#: both the periodic envelope and the wall-normal filter, so a member
-#: recorded then had ``wall_smoothness == smoothness``.
-#: ``wall_confinement`` is the constant case again -- every mode
-#: carried the same wall window, which is what zero means.
-#:
-#: A back-fill records the old behaviour; it cannot make that behaviour
-#: match a *different* current default: a member recorded before
-#: ``wall_confinement`` existed back-fills to ``0`` against the
-#: ``0.14`` default -- a real difference in the partner -- and resumes
-#: only with ``--twin.wall_confinement 0``.
-#:
-#: The two reference cadences are the callable case too: before the
-#: reference spectra had streams of their own they were recorded in
-#: the difference streams' records, at their cadence, whenever
-#: ``spectra_ref`` was on (its default), which is what a member
-#: recorded then holds and what its resume continues (combined,
-#: :func:`run`).  The 3-D cadences back-fill ``None`` without an
-#: entry: those outputs did not exist.
-_TWIN_LEGACY_DEFAULTS: dict[str, object] = {
-    "mean_flow": True,
-    "wall_smoothness": lambda old: old.get("smoothness"),
-    "wall_confinement": 0.0,
-    "it_spectra_ref": lambda old: (
-        old.get("it_spectra") if old.get("spectra_ref", True) else None
-    ),
-    "it_yspectra_ref": lambda old: (
-        old.get("it_yspectra") if old.get("spectra_ref", True) else None
-    ),
-}
-
-
-def _legacy_default(key: str, old: dict) -> object:
-    """The assumed value of a :data:`_TWIN_MATCH_KEYS` entry *old* lacks.
-
-    *key* is the entry; the values are :data:`_TWIN_LEGACY_DEFAULTS`.
-    """
-    fallback = _TWIN_LEGACY_DEFAULTS.get(key)
-    return fallback(old) if callable(fallback) else fallback
 
 
 class TwinParams(BaseModel):
@@ -808,27 +752,13 @@ _STREAM_FILES: tuple[str, ...] = (
 )
 
 
-def _stored_with_ref(stem: str) -> bool:
-    """Whether this directory's *stem* stream holds the reference too.
-
-    The layout before the reference spectra had streams of their own
-    (``includes_ref: true`` in the ``.json`` sidecar).
-    """
-    sidecar = Path(f"{stem}.json")
-    if not sidecar.exists():
-        return False
-    with open(sidecar) as f:
-        return bool(json.load(f).get("includes_ref"))
-
-
 def ref_cadence(values: TwinParams, name: str) -> int | None:
     """The effective cadence of a reference spectra output.
 
     *name* is the difference output's cadence field (``it_spectra``,
     ``it_yspectra``, ``it_spectra3d``): its ``<name>_ref`` when set,
-    else the difference cadence itself -- the samples land where they
-    did before the reference had outputs of its own -- and ``None``
-    under ``spectra_ref`` off or a ``<name>_ref`` of ``0``.
+    else the difference cadence itself, and ``None`` under
+    ``spectra_ref`` off or a ``<name>_ref`` of ``0``.
     """
     if not values.spectra_ref:
         return None
@@ -1009,12 +939,21 @@ def run(
     resumed_pair: bool = False
     if have_partner and have_json:
         current = _twin_sidecar_stub()
+        missing = [k for k in _TWIN_MATCH_KEYS if k not in old]
+        if missing:
+            raise SystemExit(
+                f"{_PROG}: error: this directory's twin.json does not "
+                f"record {', '.join(missing)}: an older version of "
+                f"{_PROG} wrote it, and this one cannot resume the "
+                "member.  Continue it with the version that recorded it, "
+                "or start a fresh member in a clean directory."
+            )
         # Each mismatch is named with both values: a default that has
         # moved since the member was recorded is the common cause, and
         # the recorded value is then exactly what to configure.
         mismatch = []
         for k in _TWIN_MATCH_KEYS:
-            recorded = old.get(k, _legacy_default(k, old))
+            recorded = old[k]
             if recorded != current[k]:
                 mismatch.append(
                     f"{k} (recorded {recorded!r}, configured {current[k]!r})"
@@ -1369,18 +1308,10 @@ def run(
     ref_spectra_cad = ref_cadence(twin_params, "it_spectra")
     ref_yspectra_cad = ref_cadence(twin_params, "it_yspectra")
     ref_spectra3d_cad = ref_cadence(twin_params, "it_spectra3d")
-    # A member recorded before the reference spectra had streams of
-    # their own holds them inside the difference streams
-    # (``includes_ref``): its resume keeps that layout and opens no
-    # reference stream (module docstring, "Diagnostic streams").
-    combined_spectra = resumed_pair and _stored_with_ref("twin_spectra")
-    combined_yspectra = resumed_pair and _stored_with_ref("twin_yspectra")
     measure_spectra = twin_params.it_spectra is not None
-    measure_spectra_ref = ref_spectra_cad is not None and not combined_spectra
+    measure_spectra_ref = ref_spectra_cad is not None
     measure_yspectra = twin_params.it_yspectra is not None
-    measure_yspectra_ref = (
-        ref_yspectra_cad is not None and not combined_yspectra
-    )
+    measure_yspectra_ref = ref_yspectra_cad is not None
     measure_spectra3d = twin_params.it_spectra3d is not None
     measure_spectra3d_ref = ref_spectra3d_cad is not None
     measure_ybudget = twin_params.it_ybudget is not None
@@ -1410,9 +1341,7 @@ def run(
             TwinSpectraStream,
         )
     if measure_spectra:
-        spectra_stream = TwinSpectraStream(
-            twin_params, includes_ref=combined_spectra
-        )
+        spectra_stream = TwinSpectraStream(twin_params)
         bin_streams.append(spectra_stream)
     if measure_spectra_ref:
         spectra_ref_stream = TwinSpectraRefStream(twin_params, ref_spectra_cad)
@@ -1426,9 +1355,7 @@ def run(
 
         y_weights = np.asarray(diagnostics.flow.y_weights).tolist()
     if measure_yspectra:
-        yspectra_stream = TwinYSpectraStream(
-            twin_params, y_weights, includes_ref=combined_yspectra
-        )
+        yspectra_stream = TwinYSpectraStream(twin_params, y_weights)
         bin_streams.append(yspectra_stream)
     if measure_yspectra_ref:
         yspectra_ref_stream = TwinYSpectraRefStream(
@@ -1509,9 +1436,7 @@ def run(
         )
         do_r = measure_spectra_ref and _due(ref_spectra_cad, it, phase, False)
         if do_d or do_r:
-            vals = diagnostics.twin_spectra_2d(
-                s1, s2, ref=do_r or (do_d and combined_spectra), delta=do_d
-            )
+            vals = diagnostics.twin_spectra_2d(s1, s2, ref=do_r, delta=do_d)
             if do_d:
                 keep(spectra_stream.record(vals, t))
             if do_r:
@@ -1524,11 +1449,7 @@ def run(
         )
         if do_d or do_r:
             vals = diagnostics.twin_yspectra(
-                s1,
-                s2,
-                ref=do_r or (do_d and combined_yspectra),
-                x0=_yx0,
-                delta=do_d,
+                s1, s2, ref=do_r, x0=_yx0, delta=do_d
             )
             if do_d:
                 keep(yspectra_stream.record(vals, t))
@@ -2107,11 +2028,10 @@ def _twin_sidecar_stub() -> dict:
     ``it``, leave nothing to splice.  Matching them here would
     additionally refuse the harmless case where the output is off,
     while *not* recording them leaves ``twin.json`` unable to say which
-    outputs a member was configured to write.  Additive keys only, so no
-    :data:`TWIN_FORMAT_VERSION` bump and no
-    :data:`_TWIN_LEGACY_DEFAULTS` entry: nothing reads them for control
-    flow, and ``analysis.twin.series`` reads ``twin.json`` with
-    ``.get``.
+    outputs a member was configured to write.  Adding one of these
+    entries needs no :data:`TWIN_FORMAT_VERSION` bump: nothing reads
+    them for control flow, and ``analysis.twin.series`` reads
+    ``twin.json`` with ``.get``.
     """
     return {
         "format_version": TWIN_FORMAT_VERSION,

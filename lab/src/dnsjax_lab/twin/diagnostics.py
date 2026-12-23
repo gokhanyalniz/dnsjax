@@ -283,8 +283,7 @@ streams on separate cadences: ``twin.it_spectra_ref``,
 ``it_yspectra_ref`` and ``it_spectra3d_ref``, each defaulting to its
 difference cadence.  Both halves are static flags of one program, so a
 half that is not due is never traced, and at the default cadences one
-program computes both.  :mod:`dnsjax_lab.twin.driver` says how a
-member recorded before the split goes on.
+program computes both.
 
 The cubes keep the third axis that the `$(y, k)$` streams sum over:
 the same per-mode densities, computed at full resolution, then folded

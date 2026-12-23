@@ -61,8 +61,7 @@ Pool the ensemble's other members: one member's reference covers only
 a few correlation times of the box-scale bands, which sets how well
 their saturation level is known (Design notes, "The level").  A pool
 member must share the member's grid and box, and holds reference
-spectra of its own (``twin_yspectra_ref.bin``, or inside
-``twin_yspectra.bin`` for a member recorded before that split).
+spectra of its own (``twin_yspectra_ref.bin``).
 
 Times are reported in outer units, `$t\,u_\tau/h$`, with `$t^+$` and
 the code's `$h/U_\mathrm{cl}$` beside the run-length verdict, from the
@@ -122,8 +121,10 @@ from dnsjax_lab.analysis.twin.series import (
     read_dat,
     relative_time,
 )
+from dnsjax_lab.analysis.twin.spectra import read_sidecar
 from dnsjax_lab.analysis.twin.yspectra import (
     BALANCE_PARTS,
+    FLOORS,
     balance_term,
     balance_terms,
     mean_mode_name,
@@ -218,7 +219,7 @@ class Member:
         The records are memory-mapped, or under ``--read-cap`` read on
         demand at the cap (module docstring, "Usage").
         """
-        sidecar = json.loads((self.path / f"{stem}.json").read_text())
+        sidecar = read_sidecar(self.path / f"{stem}.json", FLOORS[stem])
         dtype = record_dtype(sidecar, stem)
         size = (self.path / f"{stem}.bin").stat().st_size
         rest = size % dtype.itemsize
@@ -230,12 +231,9 @@ class Member:
 
     def reference(self):
         """``(sidecar, records, kept)`` of the reference spectra."""
-        if (self.path / "twin_yspectra_ref.json").is_file():
-            return self.stream("twin_yspectra_ref")[:3]
-        sidecar, records, kept, _ = self.stream("twin_yspectra")
-        if not sidecar.get("includes_ref"):
+        if not (self.path / "twin_yspectra_ref.json").is_file():
             raise SystemExit(f"error: {self.path} has no reference spectra")
-        return sidecar, records, kept
+        return self.stream("twin_yspectra_ref")[:3]
 
 
 def _grid(

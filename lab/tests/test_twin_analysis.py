@@ -29,28 +29,28 @@ The package is ``dnsjax_lab.analysis.twin``, the orchestration
   trailing record, duplicate-timestamp seams, version floor,
   decorrelation-ratio guards;
 - the ``twin_yspectra.bin`` / ``twin_ybudget.bin`` readers (round
-  trip, seam drop, truncation, floor) across all three stored layouts
-  -- the reader floor stays below the writer's version, so a member
-  recorded before ``xz00`` still opens -- and the three-bin recovery,
-  per component too, agreeing across all three layouts, plane or not;
+  trip, seam drop, truncation, floor) on both stored layouts, and the
+  three-bin recovery, per component too, agreeing on the two; the two
+  older layouts refused by every reader, and still described by the
+  functions that take a sidecar alone;
 - ``fluctuation_energy`` agreeing between the two marginals, and
   ``shape_alignment`` normalized, symmetric and amplitude-blind;
 - the budget regrouped as the difference-energy balance, to exact
-  arithmetic in the legacy and the current layout: each term is its
+  arithmetic with and without the `$k_x = 0$` plane: each term is its
   combination of stored densities, and those that
   :data:`~dnsjax_lab.analysis.twin.yspectra.BALANCE_PARTS` leaves in
   the sum add up to the stored sum ``P_U + P_r + T_ref + T_self + V + Wp``;
   ``input`` is ``Wp``'s `$(0, 0)$` mode and nothing else (zero off
   column 0 of every marginal, that mode in column 0, the whole of
-  ``xz00``, the same numbers whichever layout it is found in) and
+  ``xz00``) and
   ``tr_press`` the rest of ``Wp``, exactly, nothing at `$(0, 0)$`; a
   stream of other terms, and a name that is no balance term, are
   refused;
-- the reference spectra read alike from their own streams and from
-  the pre-split combined layout: merged on the difference times,
-  exactly where the reference has a sample and ``nan`` elsewhere, and
-  on their own times through the ``*_ref`` readers, the ``(y, k)`` one
-  refusing a run that has none; and every one of these readers giving
+- the reference spectra from their own streams: merged on the
+  difference times, exactly where the reference has a sample and
+  ``nan`` elsewhere, and on their own times through the ``*_ref``
+  readers, both refusing a run that has none; and every one of these
+  readers giving
   the same arrays under a read cap, its own ``read_cap`` or the
   process's;
 - the 3-D cube reader on a hand-built tar: whole, by wall-distance
@@ -368,10 +368,8 @@ def test_rows_a_resume_repeats() -> None:
         assert np.array_equal(data.t, t[want])
         assert np.array_equal(data.e_delta, e_delta[want])
 
-        fields, values, sidecar = _yspectra_fixture(
-            ("x", "z", "xz00"), version=2, n_t=t.size
-        )
-        _write_y_stream(d, "twin_yspectra", t, fields, values, sidecar)
+        fields, values, sidecar = _yspectra_fixture(DEFAULT, n_t=t.size)
+        _write_yspectra(d, t, fields, values, sidecar)
         data = read_twin_yspectra(d)
         assert np.array_equal(data.t, t[want])
         for name, _ in fields:
@@ -833,39 +831,52 @@ def _write_spectra(
     e_delta: np.ndarray,
     e_ref: np.ndarray | None,
     truncate_bytes: int = 0,
+    ref_every: int = 1,
 ) -> None:
+    """The difference stream and, with *e_ref*, the reference's.
+
+    *ref_every* thins the reference stream, as a cadence of its own does.
+    """
     n2, n3 = e_delta.shape[1:]
-    fields = [("t", "<f8"), ("e_delta", "<f8", (n2, n3))]
-    if e_ref is not None:
-        fields.append(("e_ref", "<f8", (n2, n3)))
-    rec = np.zeros(t.shape[0], dtype=np.dtype(fields))
-    rec["t"] = t
-    rec["e_delta"] = e_delta
-    if e_ref is not None:
-        rec["e_ref"] = e_ref
-    raw = rec.tobytes()
-    if truncate_bytes:
-        raw = raw[:-truncate_bytes]
-    (directory / "twin_spectra.bin").write_bytes(raw)
-    (directory / "twin_spectra.json").write_text(
-        json.dumps(
-            {
-                "format_version": 1,
-                "system": "plane-couette",
-                "n2": n2,
-                "n3": n3,
-                "kz_harmonics": [0, 1, 2, 3, -3, -2, -1][:n2],
-                "kx_harmonics": list(range(n3)),
-                "lx": 5.5,
-                "lz": 3.77,
-                "value_dtype": "<f8",
-                "includes_ref": e_ref is not None,
-                "it_spectra": 1,
-                "dt": 0.01,
-                "double_precision": True,
-            }
+    common = {
+        "format_version": 1,
+        "system": "plane-couette",
+        "n2": n2,
+        "n3": n3,
+        "kz_harmonics": [0, 1, 2, 3, -3, -2, -1][:n2],
+        "kx_harmonics": list(range(n3)),
+        "lx": 5.5,
+        "lz": 3.77,
+        "value_dtype": "<f8",
+        "dt": 0.01,
+        "double_precision": True,
+    }
+    streams = {
+        "twin_spectra": (
+            t,
+            e_delta,
+            "e_delta",
+            {"includes_ref": False, "it_spectra": 1},
         )
-    )
+    }
+    if e_ref is not None:
+        own = {"it_spectra_ref": ref_every}
+        streams["twin_spectra_ref"] = (
+            t[::ref_every],
+            e_ref[::ref_every],
+            "e_ref",
+            own,
+        )
+    for stem, (times, values, name, own) in streams.items():
+        rec = np.zeros(
+            times.size, dtype=[("t", "<f8"), (name, "<f8", (n2, n3))]
+        )
+        rec["t"], rec[name] = times, values
+        raw = rec.tobytes()
+        (directory / f"{stem}.bin").write_bytes(
+            raw[: len(raw) - truncate_bytes]
+        )
+        (directory / f"{stem}.json").write_text(json.dumps(common | own))
 
 
 def test_spectra_reader() -> None:
@@ -894,7 +905,8 @@ def test_spectra_reader() -> None:
         r0 = decorrelation_ratio(with_zero)
         assert np.isnan(r0[0, 0, 0]) and np.isfinite(r0[1]).all()
 
-        _write_spectra(tmp, t[:2], e_delta[:2], None)
+        for suffix in (".bin", ".json"):
+            (tmp / f"twin_spectra_ref{suffix}").unlink()
         no_ref = read_twin_spectra(tmp)
         assert no_ref.e_ref is None
         _expect_value_error(
@@ -902,19 +914,17 @@ def test_spectra_reader() -> None:
         )
 
         meta = json.loads((tmp / "twin_spectra.json").read_text())
-        meta["format_version"] = 0
-        (tmp / "twin_spectra.json").write_text(json.dumps(meta))
-        _expect_value_error("format_version", lambda: read_twin_spectra(tmp))
+        for over, named in (
+            ({"format_version": 0}, "format_version"),
+            ({"includes_ref": True}, "includes_ref"),
+        ):
+            (tmp / "twin_spectra.json").write_text(json.dumps(meta | over))
+            _expect_value_error(named, lambda: read_twin_spectra(tmp))
     print("spectra reader: OK")
 
 
-def test_reference_layouts() -> None:
-    """The reference spectra read alike in both layouts.
-
-    A pre-split directory, ``e_ref`` / ``r_*`` inside the difference
-    records (``includes_ref``), against a split one whose reference
-    streams sample every other difference time.
-    """
+def test_reference_streams() -> None:
+    """The reference spectra, sampled at every other difference time."""
     from dnsjax_lab.analysis.twin import (
         read_twin_spectra_ref,
         read_twin_yspectra,
@@ -924,85 +934,41 @@ def test_reference_layouts() -> None:
     rng = np.random.default_rng(5)
     t = np.array([0.0, 0.01, 0.02, 0.03])
     e_delta, e_ref = rng.random((4, 7, 4)), rng.random((4, 7, 4))
-    fields, values, sidecar = _yspectra_fixture(
-        ("x", "z", "xz00"), version=2, n_t=4
-    )
-    e_fields = [(n, sh) for n, sh in fields if n.startswith("e_")]
-    r_fields = [(n, sh) for n, sh in fields if n.startswith("r_")]
+    fields, values, sidecar = _yspectra_fixture(DEFAULT)
+    r_names = {n for n, _ in fields if n.startswith("r_")}
     with tempfile.TemporaryDirectory() as tmp:
-        legacy, split = Path(tmp) / "legacy", Path(tmp) / "split"
-        legacy.mkdir()
-        split.mkdir()
-        _write_spectra(legacy, t, e_delta, e_ref)
-        _write_y_stream(legacy, "twin_yspectra", t, fields, values, sidecar)
-        _write_spectra(split, t, e_delta, None)
-        ref_meta = json.loads((split / "twin_spectra.json").read_text())
-        ref_meta |= {"it_spectra_ref": 2}
-        del ref_meta["includes_ref"], ref_meta["it_spectra"]
-        rec = np.zeros(2, dtype=[("t", "<f8"), ("e_ref", "<f8", (7, 4))])
-        rec["t"], rec["e_ref"] = t[::2], e_ref[::2]
-        (split / "twin_spectra_ref.bin").write_bytes(rec.tobytes())
-        (split / "twin_spectra_ref.json").write_text(json.dumps(ref_meta))
-        _write_y_stream(
-            split,
-            "twin_yspectra",
-            t,
-            e_fields,
-            values,
-            sidecar | {"includes_ref": False},
-        )
-        _write_y_stream(
-            split,
-            "twin_yspectra_ref",
-            t[::2],
-            r_fields,
-            {n: v[::2] for n, v in values.items()},
-            {k: v for k, v in sidecar.items() if k != "includes_ref"}
-            | {"format_version": 1, "it_yspectra_ref": 2},
-        )
+        d = Path(tmp)
+        _write_spectra(d, t, e_delta, e_ref, ref_every=2)
+        _write_yspectra(d, t, fields, values, sidecar, ref_every=2)
 
-        old, new = read_twin_spectra(legacy), read_twin_spectra(split)
-        assert np.array_equal(old.e_ref, e_ref)
-        assert np.array_equal(new.e_ref[::2], e_ref[::2])
-        assert np.isnan(new.e_ref[1::2]).all()
-        for directory in (legacy, split):
-            ref = read_twin_spectra_ref(directory)
-            step = 1 if directory is legacy else 2
-            assert np.array_equal(ref.t, t[::step])
-            assert np.array_equal(ref.e_ref, e_ref[::step])
-
-        old, new = read_twin_yspectra(legacy), read_twin_yspectra(split)
-        assert set(old.fields) == set(new.fields)
-        for name, _ in r_fields:
-            assert np.array_equal(new[name][::2], old[name][::2]), name
-            assert np.isnan(new[name][1::2]).all(), name
-        ref = read_twin_yspectra_ref(split)
-        assert set(ref.fields) == {n for n, _ in r_fields}
+        merged, ref = read_twin_spectra(d), read_twin_spectra_ref(d)
+        assert np.array_equal(merged.e_ref[::2], e_ref[::2])
+        assert np.isnan(merged.e_ref[1::2]).all()
         assert np.array_equal(ref.t, t[::2])
-        legacy_ref = read_twin_yspectra_ref(legacy)
-        assert set(legacy_ref.fields) == set(ref.fields)
-        none = Path(tmp) / "none"
-        none.mkdir()
-        _write_y_stream(
-            none,
-            "twin_yspectra",
-            t,
-            e_fields,
-            values,
-            sidecar | {"includes_ref": False},
-        )
-        _expect_value_error(
-            "no reference spectra", lambda: read_twin_yspectra_ref(none)
-        )
-        for directory in (legacy, split):
-            for read in (
-                read_twin_spectra,
-                read_twin_spectra_ref,
-                read_twin_yspectra,
-                read_twin_yspectra_ref,
-            ):
-                _capped_alike(read, directory)
-    print("reference spectra, both layouts: OK")
+        assert np.array_equal(ref.e_ref, e_ref[::2])
+
+        merged, ref = read_twin_yspectra(d), read_twin_yspectra_ref(d)
+        assert set(merged.fields) == {n for n, _ in fields}
+        assert set(ref.fields) == r_names
+        assert np.array_equal(ref.t, t[::2])
+        for name in r_names:
+            assert np.array_equal(ref[name], values[name][::2]), name
+            assert np.array_equal(merged[name][::2], values[name][::2]), name
+            assert np.isnan(merged[name][1::2]).all(), name
+
+        for read in (
+            read_twin_spectra,
+            read_twin_spectra_ref,
+            read_twin_yspectra,
+            read_twin_yspectra_ref,
+        ):
+            _capped_alike(read, d)
+
+        for path in d.glob("*_ref.*"):
+            path.unlink()
+        for read in (read_twin_spectra_ref, read_twin_yspectra_ref):
+            _expect_value_error("no reference spectra", lambda r=read: r(d))
+    print("reference spectra, a cadence of their own: OK")
 
 
 def _same(a, b) -> bool:
@@ -1420,15 +1386,44 @@ def _plane_blocks(plane: np.ndarray, suffixes) -> dict[str, np.ndarray]:
     return {suf: blocks[suf] for suf in suffixes}
 
 
-def _yspectra_fixture(suffixes, *, version, seed=3, n_t=4):
-    """A ``twin_yspectra`` field table, values and sidecar.
+#: The two layouts of the ``(y, k)`` streams, by their ``suffixes``.
+DEFAULT = ("x", "z", "xz00")
+WITH_X0 = ("x", "z", "x0", "xz00")
 
-    *suffixes* is the layout: the legacy triple written with no
-    ``suffixes`` key (the pre-``xz00`` streams the reader must still
-    accept), or one of the current ones written with it.  Every block
-    comes from one non-negative mode plane per prefix
-    (:func:`_plane_blocks`), so a given *seed* describes the same field
-    in every layout.
+
+def _write_yspectra(
+    directory: Path,
+    t: np.ndarray,
+    fields: list[tuple[str, tuple[int, ...]]],
+    values: dict[str, np.ndarray],
+    sidecar: dict,
+    truncate_bytes: int = 0,
+    ref_every: int = 1,
+) -> None:
+    """The ``e_*`` *fields* and the ``r_*`` ones as a member's two streams."""
+    ref_meta = {k: v for k, v in sidecar.items() if k != "includes_ref"}
+    ref_meta |= {"format_version": 1, "it_yspectra_ref": ref_every}
+    for stem, prefix, every, meta in (
+        ("twin_yspectra", "e_", 1, sidecar),
+        ("twin_yspectra_ref", "r_", ref_every, ref_meta),
+    ):
+        _write_y_stream(
+            directory,
+            stem,
+            t[::every],
+            [(n, shape) for n, shape in fields if n.startswith(prefix)],
+            {n: v[::every] for n, v in values.items()},
+            meta,
+            truncate_bytes,
+        )
+
+
+def _yspectra_fixture(suffixes, *, seed=3, n_t=4):
+    """The ``e_*`` and ``r_*`` field table, their values and the sidecar.
+
+    *suffixes* is the layout.  Every block comes from one non-negative
+    mode plane per prefix (:func:`_plane_blocks`), so a given *seed*
+    describes the same field in both layouts.
     """
     rng = np.random.default_rng(seed)
     fields = [
@@ -1441,9 +1436,12 @@ def _yspectra_fixture(suffixes, *, version, seed=3, n_t=4):
         plane = rng.random((n_t, 3, NY, 2 * N_KZ - 1, N_KX))
         for suf, block in _plane_blocks(plane, suffixes).items():
             values[f"{prefix}_{suf}"] = block
-    extra = {"format_version": version, "includes_ref": True, "it_yspectra": 1}
-    if version > 1:
-        extra["suffixes"] = list(suffixes)
+    extra = {
+        "format_version": 2,
+        "includes_ref": False,
+        "it_yspectra": 1,
+        "suffixes": list(suffixes),
+    }
     return fields, values, _y_sidecar(extra)
 
 
@@ -1456,11 +1454,10 @@ def test_yspectra_reader() -> None:
     )
 
     t = np.array([0.0, 0.01, 0.01, 0.02])  # one seam duplicate
-    # The pre-``xz00`` layout: no ``suffixes`` key at all.
-    fields, values, sidecar = _yspectra_fixture(("x", "z", "x0"), version=1)
+    fields, values, sidecar = _yspectra_fixture(WITH_X0)
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
-        _write_y_stream(d, "twin_yspectra", t, fields, values, sidecar)
+        _write_yspectra(d, t, fields, values, sidecar)
         data = read_twin_yspectra(d)
         assert data.t.tolist() == [0.0, 0.01, 0.02]
         for name, _ in fields:
@@ -1483,21 +1480,17 @@ def test_yspectra_reader() -> None:
         assert_allclose(got["E_du2"], (x - x0).sum(axis=1), rtol=1e-14)
 
         # A partial trailing record is dropped, not misread.
-        _write_y_stream(
-            d, "twin_yspectra", t, fields, values, sidecar, truncate_bytes=9
-        )
+        _write_yspectra(d, t, fields, values, sidecar, truncate_bytes=9)
         assert read_twin_yspectra(d).t.tolist() == [0.0, 0.01]
 
-        # Version floor.
-        _write_y_stream(
-            d,
-            "twin_yspectra",
-            t,
-            fields,
-            values,
-            sidecar | {"format_version": 0},
-        )
-        _expect_value_error("format_version", lambda: read_twin_yspectra(d))
+        # Version floor, below which no ``suffixes`` were recorded, and
+        # the reference inside the difference records.
+        for over, named in (
+            ({"format_version": 1}, "format_version"),
+            ({"includes_ref": True}, "includes_ref"),
+        ):
+            _write_yspectra(d, t, fields, values, sidecar | over)
+            _expect_value_error(named, lambda: read_twin_yspectra(d))
 
         # A .bin without its sidecar.
         (d / "twin_yspectra.json").unlink()
@@ -1511,10 +1504,10 @@ def test_yspectra_reader() -> None:
 
 
 def test_stored_layouts() -> None:
-    """All three on-disk layouts read, and name their own fields.
+    """Both layouts read and name their own fields; older ones described.
 
-    Why the legacy one, with no ``suffixes`` key, still opens:
-    :mod:`dnsjax_lab.analysis.twin.yspectra`.
+    The older ones by the functions that take a sidecar alone
+    (:mod:`dnsjax_lab.analysis.twin.yspectra`, "Two older layouts").
     """
     from dnsjax_lab.analysis.twin import (
         LEGACY_SUFFIXES,
@@ -1526,20 +1519,14 @@ def test_stored_layouts() -> None:
     )
 
     t = np.array([0.0, 0.01])
-    cases = {
-        "legacy": (("x", "z", "x0"), 1),
-        "default": (("x", "z", "xz00"), 2),
-        "x0_planes": (("x", "z", "x0", "xz00"), 2),
-    }
+    cases = {"default": DEFAULT, "x0_planes": WITH_X0}
     sizes = {}
     with tempfile.TemporaryDirectory() as tmp:
-        for label, (suffixes, version) in cases.items():
+        for label, suffixes in cases.items():
             d = Path(tmp) / label
             d.mkdir()
-            fields, values, sidecar = _yspectra_fixture(
-                suffixes, version=version, n_t=2
-            )
-            _write_y_stream(d, "twin_yspectra", t, fields, values, sidecar)
+            fields, values, sidecar = _yspectra_fixture(suffixes, n_t=2)
+            _write_yspectra(d, t, fields, values, sidecar)
             data = read_twin_yspectra(d)
             assert stored_suffixes(data.meta) == suffixes, label
             assert set(data.fields) == {n for n, _ in fields}, label
@@ -1547,28 +1534,28 @@ def test_stored_layouts() -> None:
                 assert_allclose(data[name], values[name], rtol=0, atol=0)
             sizes[label] = record_dtype(sidecar, "twin_yspectra").itemsize
 
-            # The (0, 0) mode is reachable whatever the layout, and
-            # the two routes to it agree where both exist.
-            name = mean_mode_name(data.meta, "r")
-            want = "r_xz00" if "xz00" in suffixes else "r_x0"
-            assert name == want, (label, name)
-            profile = mean_mode_profile(data[name], name)
+            assert mean_mode_name(data.meta, "r") == "r_xz00", label
+            profile = mean_mode_profile(data["r_xz00"], "r_xz00")
             assert profile.shape == (2, 3, NY), label
-            if suffixes == ("x", "z", "x0", "xz00"):
-                assert_allclose(profile, data["r_x0"][..., 0], rtol=0, atol=0)
+            if "x0" in suffixes:
+                plane = mean_mode_profile(data["r_x0"], "r_x0")
+                assert_allclose(profile, plane, rtol=0, atol=0)
 
-    assert stored_suffixes({}) == LEGACY_SUFFIXES
-    # Dropping the plane is a third of the record; the mode is one
-    # column, so the default is smaller than the legacy layout it
-    # replaces even though it stores something the legacy one did not.
-    assert sizes["default"] < sizes["legacy"] < sizes["x0_planes"]
+    # A sidecar without ``suffixes``, and one with the reference inside.
+    old = {k: v for k, v in sidecar.items() if k != "suffixes"}
+    assert stored_suffixes(old) == LEGACY_SUFFIXES
+    assert mean_mode_name(old, "r") == "r_x0"
+    names = record_dtype(old | {"includes_ref": True}, "twin_yspectra").names
+    assert names == ("t", "e_x", "e_z", "e_x0", "r_x", "r_z", "r_x0")
+    # The plane is a third of the record it is left out of.
+    assert sizes["default"] < sizes["x0_planes"]
     print(f"stored layouts (record bytes {sizes}): OK")
 
 
 def test_bin_energies_without_the_plane() -> None:
     """The three bins come back from every layout, plane or not.
 
-    One mode plane stored in all three layouts must give one answer:
+    One mode plane stored in both layouts must give one answer:
     the identity :func:`~dnsjax_lab.analysis.twin.yspectra.bin_energies`
     reads, evaluated on the plane itself.
     """
@@ -1579,11 +1566,7 @@ def test_bin_energies_without_the_plane() -> None:
     )
 
     t = np.array([0.0, 0.01])
-    layouts = {
-        "legacy": (("x", "z", "x0"), 1),
-        "default": (("x", "z", "xz00"), 2),
-        "x0_planes": (("x", "z", "x0", "xz00"), 2),
-    }
+    layouts = {"default": DEFAULT, "x0_planes": WITH_X0}
     plane = np.random.default_rng(5).random((2, 3, NY, 2 * N_KZ - 1, N_KX))
     w = np.asarray(_y_sidecar({})["y_weights"])
     per_k = np.einsum("j,tcjzx->tczx", w, plane)
@@ -1596,17 +1579,15 @@ def test_bin_energies_without_the_plane() -> None:
         for i, c in enumerate("xyz")
     }
     with tempfile.TemporaryDirectory() as tmp:
-        for label, (suffixes, version) in layouts.items():
+        for label, suffixes in layouts.items():
             d = Path(tmp) / label
             d.mkdir()
-            fields, _, sidecar = _yspectra_fixture(
-                suffixes, version=version, n_t=2
-            )
+            fields, _, sidecar = _yspectra_fixture(suffixes, n_t=2)
             values = {}
             for prefix in ("e", "r"):
                 for suf, block in _plane_blocks(plane, suffixes).items():
                     values[f"{prefix}_{suf}"] = block
-            _write_y_stream(d, "twin_yspectra", t, fields, values, sidecar)
+            _write_yspectra(d, t, fields, values, sidecar)
             data = read_twin_yspectra(d)
             got = bin_energies(data)
             assert set(got) == set(want), (label, sorted(got))
@@ -1645,8 +1626,7 @@ def test_fluctuation_energy() -> None:
     assert_allclose(fluctuation_energy(r_x, r_xz00, w), want, rtol=1e-14)
     assert_allclose(fluctuation_energy(r_z, r_xz00, w), want, rtol=1e-14)
 
-    # The legacy route to the same profile is the k_x = 0 plane's
-    # k_z = 0 column, which is the same numbers.
+    # The k_z = 0 column of the k_x = 0 plane is the same profile.
     assert_allclose(
         fluctuation_energy(r_x, modes[..., 0][..., 0], w), want, rtol=1e-14
     )
@@ -1743,21 +1723,25 @@ def test_ybudget_reader() -> None:
     terms = ["P_U", "P_r", "T_ref", "T_self", "V", "eps", "Wp"]
     rng = np.random.default_rng(5)
     t = np.array([0.0, 0.02])
-    # The pre-``xz00`` layout, at the reader floor: no ``suffixes``.
     fields = [
-        (f"{term}_{suf}", (NY, n))
+        (f"{term}_{suf}", (NY, *_SUFFIX_WIDTH[suf]))
         for term in terms
-        for suf, n in (("x", N_KZ), ("z", N_KX), ("x0", N_KZ))
+        for suf in WITH_X0
     ]
     values = {n: rng.random((2, *sh)) for n, sh in fields}
     sidecar = _y_sidecar(
-        {"format_version": 2, "terms": terms, "it_ybudget": 5}
+        {
+            "format_version": 3,
+            "terms": terms,
+            "it_ybudget": 5,
+            "suffixes": list(WITH_X0),
+        }
     )
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         _write_y_stream(d, "twin_ybudget", t, fields, values, sidecar)
         data = read_twin_ybudget(d)
-        assert len(data.fields) == 3 * len(terms)
+        assert len(data.fields) == 4 * len(terms)
         for name, _ in fields:
             assert_allclose(data[name], values[name], rtol=0, atol=0)
         w = np.asarray(sidecar["y_weights"])
@@ -1779,32 +1763,34 @@ def test_ybudget_reader() -> None:
         )
         _expect_value_error("y_weights", lambda: read_twin_ybudget(d))
 
-        # The current layout: named by ``suffixes``, and its ``xz00``
-        # block has no wavenumber axis to integrate over.
-        new_fields = [
-            (f"{term}_{suf}", (NY, *width))
-            for term in terms
-            for suf, width in (("x", (N_KZ,)), ("z", (N_KX,)), ("xz00", ()))
-        ]
-        new_values = {n: rng.random((2, *sh)) for n, sh in new_fields}
+        # The version that named no ``suffixes`` is below the floor.
         _write_y_stream(
             d,
             "twin_ybudget",
             t,
-            new_fields,
-            new_values,
-            sidecar
-            | {
-                "format_version": 3,
-                "suffixes": ["x", "z", "xz00"],
-            },
+            fields,
+            values,
+            sidecar | {"format_version": 2},
+        )
+        _expect_value_error("format_version", lambda: read_twin_ybudget(d))
+
+        # The default layout, whose ``xz00`` block has no wavenumber
+        # axis to integrate over.
+        lean = [(n, sh) for n, sh in fields if not n.endswith("_x0")]
+        _write_y_stream(
+            d,
+            "twin_ybudget",
+            t,
+            lean,
+            values,
+            sidecar | {"suffixes": list(DEFAULT)},
         )
         data = read_twin_ybudget(d)
-        assert set(data.fields) == {n for n, _ in new_fields}
+        assert set(data.fields) == {n for n, _ in lean}
         assert data["Wp_xz00"].shape == (2, NY)
         assert_allclose(
             integrate_y(data, "Wp_xz00"),
-            np.einsum("j,tj->t", w, new_values["Wp_xz00"]),
+            np.einsum("j,tj->t", w, values["Wp_xz00"]),
             rtol=0,
             atol=0,
         )
@@ -1815,10 +1801,9 @@ def test_balance_terms() -> None:
     r"""The budget regrouped as the difference-energy balance.
 
     One mode plane per stored term, stored through
-    :func:`_plane_blocks` in the legacy layout (``x0``, no ``xz00``)
-    and in the current one, so the two describe the same field and the
-    regrouping can be held to exact arithmetic on both (the identities:
-    module docstring).
+    :func:`_plane_blocks` with and without the ``x0`` plane, so the two
+    describe the same field and the regrouping can be held to exact
+    arithmetic on both (the identities: module docstring).
     """
     from dnsjax_lab.analysis.twin import (
         BALANCE_PARTS,
@@ -1840,10 +1825,7 @@ def test_balance_terms() -> None:
 
     got: dict[tuple[str, ...], dict[str, np.ndarray]] = {}
     with tempfile.TemporaryDirectory() as tmp:
-        for suffixes, version in (
-            (("x", "z", "x0"), 2),
-            (("x", "z", "xz00"), 3),
-        ):
+        for suffixes in (DEFAULT, WITH_X0):
             d = Path(tmp) / "_".join(suffixes)
             d.mkdir()
             fields = [
@@ -1856,9 +1838,11 @@ def test_balance_terms() -> None:
                 for term in terms
                 for suf, block in _plane_blocks(planes[term], suffixes).items()
             }
-            extra = {"format_version": version, "terms": terms}
-            if version > 2:
-                extra["suffixes"] = list(suffixes)
+            extra = {
+                "format_version": 3,
+                "terms": terms,
+                "suffixes": list(suffixes),
+            }
             _write_y_stream(
                 d, "twin_ybudget", t, fields, values, _y_sidecar(extra)
             )
@@ -1907,13 +1891,9 @@ def test_balance_terms() -> None:
                 stored_sum = sum(s(name) for name in terms if name != "eps")
                 assert_allclose(in_sum, stored_sum, rtol=1e-12, atol=1e-15)
 
-    # The two layouts agree wherever they share a marginal: the (0, 0)
-    # mode came off ``x0`` in one and off ``xz00`` in the other.
-    legacy, current = got[("x", "z", "x0")], got[("x", "z", "xz00")]
-    for suf in ("x", "z"):
-        for term in BALANCE_TERMS:
-            name = f"{term}_{suf}"
-            assert_allclose(legacy[name], current[name], rtol=0, atol=0)
+    # The two layouts agree wherever they share a marginal.
+    for name, values in got[DEFAULT].items():
+        assert_allclose(got[WITH_X0][name], values, rtol=0, atol=0)
 
     # A stored term set without ``T_ref`` has no balance reading.
     other = ["P_U", "P_r", "T_vort", "T_self", "V", "eps", "Wp", "P_lift"]
@@ -2089,7 +2069,7 @@ if __name__ == "__main__":
     test_shape_alignment()
     test_ybudget_reader()
     test_balance_terms()
-    test_reference_layouts()
+    test_reference_streams()
     test_cube_reader()
     test_integral_lengths_core()
     test_build_twin()

@@ -471,18 +471,17 @@ def twin_values(
     own: the ``[recon]`` flags in *values*, *bins*, and the pair
     cadence *it_stride*.  What they record as *provenance* -- ``seed``,
     ``e0`` and the perturbation shape -- belongs to the member and
-    comes off its ``twin.json`` (*source*).  A key the record predates
-    takes the driver's own legacy back-fill
-    (``_TWIN_LEGACY_DEFAULTS``); with no record at all each of them is
-    unknown and written ``null``, like ``seed`` and ``e0``, never the
-    current default, which a member recorded under another one did not
-    run with.  Hence ``model_construct``: ``None`` is no valid shape
-    *setting*, only a faithful record of an unknown one.
+    comes off its ``twin.json`` (*source*).  What the record lacks, or
+    all of it without a record, is unknown and written ``null``, like
+    ``seed`` and ``e0``, never the current default, which a member
+    recorded under another one did not run with.  Hence
+    ``model_construct``: ``None`` is no valid shape *setting*, only a
+    faithful record of an unknown one.
     """
-    from dnsjax_lab.twin.driver import TwinParams, _legacy_default
+    from dnsjax_lab.twin.driver import TwinParams
 
     shape = {
-        key: source.get(key, _legacy_default(key, source)) if source else None
+        key: source.get(key)
         for key in ("smoothness", "wall_smoothness", "wall_confinement")
     }
     return TwinParams.model_construct(
