@@ -218,7 +218,7 @@ Conventions and choices
   never entered -- there is no aliasing to remove.
 - **Moving frame:** ``phys.u_grid`` is forced to `$0$` (laboratory frame)
   unless the user sets it.  `$G$` is frame-invariant (a per-mode phase);
-  a moving frame only shifts each eigenvalue by `$-i k_0 U_{grid}$`.
+  a moving frame only shifts each eigenvalue by `$+i k_0 U_{grid}$`.
 - **Backward Euler probe** (`$\theta = 1$`): exact generator recovery;
   the extraction is best conditioned near `$\Delta t \approx 10^{-2}$`
   (large `$\Delta t$` ill-conditions `$\Phi_S$`; tiny `$\Delta t$`

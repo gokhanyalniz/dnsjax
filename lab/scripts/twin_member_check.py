@@ -232,6 +232,14 @@ class Member:
         kept = kept_rows(np.asarray(records["t"], dtype=np.float64))
         return sidecar, records, kept, rest
 
+    def recorded(self, stem: str) -> bool:
+        """Whether *stem*'s ``.bin`` holds a whole record."""
+        path = self.path / f"{stem}.bin"
+        if not path.is_file():
+            return False
+        sidecar = read_sidecar(self.path / f"{stem}.json", FLOORS[stem])
+        return path.stat().st_size >= record_dtype(sidecar, stem).itemsize
+
     def reference(self):
         """``(sidecar, records, kept)`` of the reference spectra."""
         if not (self.path / "twin_yspectra_ref.json").is_file():
@@ -300,6 +308,8 @@ def check_dat(report: Report, member: Member, last: int) -> dict:
             columns = read_dat(path)
         steps = member.steps(columns["t"], str(path))
         _grid(report, name, steps, _cadence(cadence, steps), last)
+        if steps.size == 0:
+            continue
         bad = [k for k, v in columns.items() if not np.isfinite(v).all()]
         if bad:
             report.check(False, f"{name}: non-finite in {bad}")
@@ -317,6 +327,9 @@ def check_bin(report: Report, member: Member, last: int) -> None:
     ):
         if not (member.path / f"{stem}.bin").is_file():
             report.note(f"{stem}.bin: not recorded")
+            continue
+        if not member.recorded(stem):
+            report.check(False, f"{stem}.bin: no whole record")
             continue
         sidecar, records, _, rest = member.stream(stem)
         report.check(rest == 0, f"{stem}.bin: {rest} trailing byte(s)")
@@ -536,7 +549,7 @@ def check_consistency(report: Report, member: Member, dat: dict) -> None:
         ("twin_yspectra", "e", "E_d"),
         ("twin_yspectra_ref", "r", "E_ref"),
     ):
-        if not (member.path / f"{stem}.bin").is_file():
+        if not member.recorded(stem):
             continue
         sidecar, records, kept, _ = member.stream(stem)
         w = np.asarray(sidecar["y_weights"], dtype=np.float64)
@@ -563,7 +576,7 @@ def check_consistency(report: Report, member: Member, dat: dict) -> None:
             f"{worst_marginals:.1e}",
         )
 
-    if not (member.path / "twin_ybudget.bin").is_file():
+    if not member.recorded("twin_ybudget"):
         return
     sidecar, records, kept, _ = member.stream("twin_ybudget")
     try:
@@ -726,8 +739,13 @@ def _check(args: argparse.Namespace) -> int:
 
     report.section(f"Streams of {member.path}")
     with streamio.paced(member.path / "twin.dat"):
-        twin = read_dat(member.path / "twin.dat")
-    last = int(member.steps(twin["t"], "twin.dat")[-1])
+        steps = member.steps(
+            read_dat(member.path / "twin.dat")["t"], "twin.dat"
+        )
+    if steps.size == 0:
+        report.check(False, "twin.dat: no samples, nothing else checked")
+        return 1
+    last = int(steps[-1])
     dat = check_dat(report, member, last)
     check_bin(report, member, last)
     check_tars(report, member, last)
@@ -742,7 +760,19 @@ def _check(args: argparse.Namespace) -> int:
     check_snapshots(report, member, last)
 
     report.section("Run length")
-    crossed = run_length(member, pool, args.re_tau)
+    empty = [
+        str(m.path / f"{stem}.bin")
+        for m, stem in (
+            (member, "twin_yspectra"),
+            *((m, "twin_yspectra_ref") for m in (member, *pool)),
+        )
+        if (m.path / f"{stem}.bin").is_file() and not m.recorded(stem)
+    ]
+    if empty:
+        report.check(False, f"not judged, no whole record in {empty}")
+        crossed = False
+    else:
+        crossed = run_length(member, pool, args.re_tau)
 
     print()
     if report.failures:

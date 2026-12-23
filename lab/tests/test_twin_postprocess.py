@@ -46,7 +46,8 @@ compares:
    ``--unit-only`` or without ``mpirun``.
 9. ``twin_member_check.py``'s consistency section passes on the live
    members in both precisions, each to its own tolerance, and fails on
-   one altered spectrum value.
+   one altered spectrum value; a stream without a record is a failed
+   check of its name.
 10. A member without ``twin.json`` rebuilds with its provenance (seed,
    ``e0``, the perturbation shape) recorded ``null``.
 
@@ -58,6 +59,9 @@ Usage::
 
 from __future__ import annotations
 
+import contextlib
+import io
+import re
 import shutil
 import sys
 import tempfile
@@ -599,6 +603,31 @@ def test_member_check() -> None:
     records["e_x"][1] *= 1.001
     records.tofile(altered / "twin_yspectra.bin")
     assert len(_consistency_failures(altered)) >= 2
+
+
+def test_member_check_empty_streams() -> None:
+    """A stream without a whole record is a failed check, not a crash."""
+    import twin_member_check as tmc
+
+    source = _MEMBERS["plain"]
+    streams = sorted(
+        p.name
+        for p in source.iterdir()
+        if p.name.endswith(".dat") or p.suffix == ".bin"
+    )
+    assert "twin.dat" in streams and "twin_yspectra_ref.bin" in streams
+    for name in streams:
+        member = _SESSION / "emptied"
+        shutil.copytree(
+            source, member, ignore=shutil.ignore_patterns("recon*", "np2")
+        )
+        header = (source / name).read_bytes().split(b"\n")[0] + b"\n"
+        (member / name).write_bytes(header if name.endswith(".dat") else b"")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert tmc.main([str(member), "--re-tau", "60"]) == 1, name
+        assert re.search(rf"FAIL {name}: no ", out.getvalue()), name
+        shutil.rmtree(member)
 
 
 def test_mpi_np2_matches_single_process() -> None:

@@ -17,6 +17,8 @@ in ``test_twin_unit.py``, so both mode axes are sharded:
    the conjugate partner bit-exactly (reconstructed from the same
    seeded PRNG), and streams the coefficients to ``forcing.bin``
    (read back through ``response.ssi.read_forcing``).
+   A single-precision run, whose nodes are rounded to float32, takes
+   the same bundle; a double-precision run on those nodes does not.
 4. Resume semantics: a second forcer against the same directory
    skips the recorded draws, so the coefficient stream continues the
    uninterrupted sequence; its record count must match the kicks the
@@ -43,9 +45,15 @@ runs' own tiny laminar plane-Poiseuille configuration,
   recorded kicks -- a deterministic end-to-end check of the kick
   placement, the timing convention (pre-kick samples; the ``t = 0``
   sample is exactly zero), the coefficient log, and the operator
-  export, closed to ~1e-4 relative; ``identify_ssi`` runs on the
-  same directory as a smoke check.
-- **parameter validation**: run offline, item 5.
+  export.  Two modes: ``(1, 0)``, streaks without streamwise
+  variation, and ``(1, 1)``, whose generator holds the base flow's
+  advection and lift-up.  In the laboratory frame both close to
+  1e-3 relative; in the default frame, which moves with the bulk
+  velocity, the generator is the exported one plus
+  `$\mathrm{i} k_0 U_{grid}$`, to the discretization error of the
+  profile's shift.  The solver's own ``E'`` is
+  `$\lVert a\rVert^2 / V$` (``volume_fac``) summed over the modes.
+  ``identify_ssi`` runs on one directory as a smoke check.
 - **resume continuation**: a run split in two by a snapshot resume
   reproduces the single-shot run's ``forcing.bin`` exactly (the PRNG
   skip) and, after dropping the duplicated seam sample, its
@@ -357,9 +365,18 @@ def test_resume_skip_and_mismatch() -> None:
             try:
                 StochasticForcer(_zero_state(), tmp)
             except ValueError as e:
-                assert "does not belong to this state" in str(e), e
+                assert "written past this snapshot" in str(e), e
             else:
                 raise AssertionError("stale resume point accepted")
+
+            # Fewer records than kicks: nothing to cut.
+            params.init.it0 = 5 * force_params.it_force
+            try:
+                StochasticForcer(_zero_state(), tmp)
+            except ValueError as e:
+                assert "does not belong to this state" in str(e), e
+            else:
+                raise AssertionError("a stream short of kicks accepted")
 
             # A snapshot between kicks (a run's final one, off the
             # kick cadence) has been through every kick at it < it0:
@@ -378,6 +395,33 @@ def test_resume_skip_and_mismatch() -> None:
             data.w[3],
             (draw3[..., 0] + 1j * draw3[..., 1]) / np.sqrt(2.0),
         )
+
+        # Past the resumed snapshot, with and without a torn last
+        # record: the command a refusal gives keeps the kicks the state
+        # has been through, and the run writes the later ones again.
+        stream = Path(tmp) / "forcing.bin"
+        whole = stream.read_bytes()
+        params.init.it0 = 2 * force_params.it_force
+        try:
+            for tail in (b"", b"torn"):
+                stream.write_bytes(whole + tail)
+                try:
+                    StochasticForcer(_zero_state(), tmp)
+                except (SystemExit, ValueError) as e:
+                    (cut,) = [
+                        row for row in str(e).splitlines() if "truncate" in row
+                    ]
+                else:
+                    raise AssertionError("a stream past it0 was accepted")
+                subprocess.run(cut, shell=True, check=True)
+                assert stream.stat().st_size == len(whole) // 2
+                again = StochasticForcer(_zero_state(), tmp)
+                state = again.kick(_zero_state(), 0.02 * 2)
+                again.kick(state, 0.06)
+                again.flush()
+                assert stream.read_bytes() == whole
+        finally:
+            params.init.it0 = 0
 
         # Tampered sidecar: hard error.
         sidecar = Path(tmp) / "forcing.json"
@@ -438,6 +482,27 @@ def test_profile_bundle_validation() -> None:
                 assert fragment in str(e), (fragment, e)
             else:
                 raise AssertionError(f"{fragment}: bad bundle accepted")
+
+        # A single-precision run's nodes are the bundle's to float32
+        # rounding, which only such a run may differ by.
+        _write_profiles(tmp / "prof.npz")
+        force_params.profiles = str(tmp / "prof.npz")
+        rounded = [float(v) for v in np.float32(good_grid)]
+        assert np.abs(np.asarray(rounded) - good_grid).max() > 1e-9
+        derived_params.wall_normal_grid = rounded
+        try:
+            try:
+                StochasticForcer(_zero_state(), tmp / "refused")
+            except SystemExit as e:
+                assert "grid" in str(e), e
+            else:
+                raise AssertionError("float32 nodes accepted in float64")
+            params.res.double_precision = False
+            (tmp / "single").mkdir()
+            StochasticForcer(_zero_state(), tmp / "single")
+        finally:
+            params.res.double_precision = True
+            derived_params.wall_normal_grid = [float(v) for v in good_grid]
 
         # n_channels beyond the stored count.
         _write_profiles(tmp / "prof.npz")
@@ -562,6 +627,9 @@ MPI_RES = (
 )
 MPI_RE = ("--phys.re", "500")
 MPI_DT = 0.01
+#: The probed and forced modes: without and with streamwise variation.
+MPI_MODES = [(1, 0), (1, 1)]
+MPI_MODES_ARG = ";".join(f"{a},{b}" for a, b in MPI_MODES)
 
 
 def _run_cmd(cmd: list[str], **kw) -> subprocess.CompletedProcess:
@@ -609,11 +677,11 @@ def _run_solver(
         "--outs.it_stats",
         "10",
         "--probes.modes",
-        "1,0",
+        MPI_MODES_ARG,
         "--probes.it_probes",
         "1",
         "--force.modes",
-        "1,0",
+        MPI_MODES_ARG,
         "--force.amplitude",
         "1e-3",
         "--force.it_force",
@@ -648,7 +716,7 @@ def _mpi_artifacts(tmp: Path) -> tuple[Path, Path]:
             "--tg.out_dir",
             str(tmp),
             "--tg.modes",
-            "1,0",
+            MPI_MODES_ARG,
             "--tg.nt",
             "5",
             "--tg.save_operator",
@@ -682,25 +750,31 @@ def _mpi_artifacts(tmp: Path) -> tuple[Path, Path]:
 
 
 def _predict_trajectory(
-    run_dir: Path, op_npz: Path, cont_npz: Path
-) -> tuple[np.ndarray, np.ndarray]:
-    """(measured, predicted) operator-coordinate trajectories."""
+    run_dir: Path, op_npz: Path, cont_npz: Path, mode: tuple[int, int]
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """(measured, predicted) trajectories of *mode*, and ``volume_fac``.
+
+    In operator coordinates, the generator being the exported one in
+    the run's frame.
+    """
     from dnsjax_lab.analysis.response import operator_tools as ot
     from dnsjax_lab.analysis.response.ensemble import project_series
     from scipy.linalg import expm
 
     probe = read_probes(run_dir)
     forcing = read_forcing(run_dir)
-    op = ot.load_operator(op_npz, 1, 0)
+    op = ot.load_operator(op_npz, *mode)
     m = int(forcing.meta["n_channels"])
-    p = ot.recover_basis(op, ot.load_modes_npz(cont_npz, 1, 0, m))
+    p = ot.recover_basis(op, ot.load_modes_npz(cont_npz, *mode, m))
     eps = float(forcing.meta["amplitude"])
 
-    a_meas = project_series(probe.u[:, probe.mode_index(1, 0)], op.T_proj)
-    e_step = expm(MPI_DT * np.asarray(op.A))
+    a_meas = project_series(probe.u[:, probe.mode_index(*mode)], op.T_proj)
+    u_grid = float(probe.meta["params"]["phys"]["u_grid"])
+    shift = 1j * op.wn[1] * u_grid * np.eye(op.A.shape[0])
+    e_step = expm(MPI_DT * (np.asarray(op.A) + shift))
     kick_at = {
-        int(round((t - probe.t[0]) / MPI_DT)): forcing.w[k, 0]
-        for k, t in enumerate(forcing.t)
+        int(round((t - probe.t[0]) / MPI_DT)): row[forcing.mode_index(*mode)]
+        for t, row in zip(forcing.t, forcing.w, strict=True)
     }
     x = np.zeros(op.A.shape[0], dtype=complex)
     a_pred = np.empty_like(a_meas)
@@ -709,37 +783,59 @@ def _predict_trajectory(
         if n in kick_at:
             x = x + eps * (p @ kick_at[n])  # recorded CN(0,1) coeffs
         x = e_step @ x
-    return a_meas, a_pred
+    return a_meas, a_pred, op.volume_fac
 
 
 def test_mpi_forced_laminar_prediction() -> None:
     """The forced-laminar DNS response equals the propagator prediction."""
+    from dnsjax.analysis import read_dat
+
     with tempfile.TemporaryDirectory() as tmpname:
         tmp = Path(tmpname)
         op_npz, cont_npz = _mpi_artifacts(tmp)
-        run = tmp / "run"
-        run.mkdir()
-        _run_solver(
-            run,
-            [
-                "--force.profiles",
-                str(cont_npz),
-                "--stop.max_sim_time",
-                "0.4",
-            ],
-        )
+        # The frame's shift of the profile is differentiated and
+        # truncated with it, hence the looser bound at 15 nodes.
+        for name, frame, tol_kx in (
+            ("lab", ("--phys.u_grid", "0"), 1e-3),
+            ("default", (), 5e-2),
+        ):
+            run = tmp / name
+            run.mkdir()
+            _run_solver(
+                run,
+                [
+                    "--force.profiles",
+                    str(cont_npz),
+                    "--stop.max_sim_time",
+                    "0.4",
+                    *frame,
+                ],
+            )
 
-        forcing = read_forcing(run)
-        assert np.allclose(np.diff(forcing.t), 2 * MPI_DT, atol=1e-12)
-        assert forcing.t[0] == 0.0
+            forcing = read_forcing(run)
+            assert np.allclose(np.diff(forcing.t), 2 * MPI_DT, atol=1e-12)
+            assert forcing.t[0] == 0.0
 
-        a_meas, a_pred = _predict_trajectory(run, op_npz, cont_npz)
-        # The t = 0 sample is pre-kick on a laminar start: exactly 0.
-        assert np.abs(a_meas[0]).max() < 1e-13
-        scale = np.abs(a_meas).max()
-        assert scale > 0
-        rel = np.abs(a_meas - a_pred).max() / scale
-        assert rel < 1e-4, rel
+            energy = 0.0
+            for mode, tol in zip(MPI_MODES, (1e-4, tol_kx), strict=True):
+                a_meas, a_pred, volume_fac = _predict_trajectory(
+                    run, op_npz, cont_npz, mode
+                )
+                # The t = 0 sample is pre-kick on a laminar start:
+                # exactly 0.
+                assert np.abs(a_meas[0]).max() < 1e-13
+                scale = np.abs(a_meas).max()
+                assert scale > 0
+                rel = np.abs(a_meas - a_pred).max() / scale
+                assert rel < tol, (name, mode, rel)
+                energy += np.sum(np.abs(a_meas) ** 2, axis=1) / volume_fac
+
+            # The solver's E' of the same samples (every 10 steps); the
+            # mean flow's share is of fourth order in the amplitude.
+            stats = read_dat(run / "stats.dat")
+            assert_allclose(
+                stats["E'"][1:], energy[10 : len(energy) : 10], rtol=1e-4
+            )
 
         # identify_ssi runs end-to-end on the same directory (the
         # statistical quality at 20 kicks is not asserted; the

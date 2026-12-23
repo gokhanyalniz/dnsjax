@@ -8,7 +8,8 @@ Two layers:
    a random stable non-normal `$A$`), controllability-mode ordering
    on a normal operator, stability rejection, growth curves against
    `$e^{2\lambda_{\max} t}$` (normal) and a dense
-   ``scipy.linalg.expm`` reference (non-normal), the input-response
+   ``scipy.linalg.expm`` reference (non-normal, whole and projected),
+   a generator of large norm, the input-response
    curve of an eigenvector, full-rank ``restrict`` identity, and the
    non-orthonormal-restriction rejection.  The module import itself
    must not pull JAX (asserted first); the growth-curve calls then
@@ -23,7 +24,7 @@ Two layers:
    resolved-eigenspace restriction; the exported ``A``'s Gramian
    solves its Lyapunov equation.  The controllability CLI then exports
    lifted modes whose energy Gram matrix is the identity, the
-   restriction to them grows no faster than ``A``, and
+   propagator projected on them grows no faster than ``A``, and
    ``check_stream`` refuses a probe stream on other nodes, another
    harmonic or another box.
 
@@ -137,6 +138,27 @@ def test_growth_curves() -> None:
     )
     assert_allclose(g, ref, rtol=1e-11)
     assert g.max() > 1.5  # genuinely transient growth
+
+    # Projected on one direction, against the same reference.
+    p = np.array([[0.6], [0.8j]])
+    ref = [
+        abs((p.conj().T @ scipy_expm(t * a_mat) @ p)[0, 0]) ** 2 for t in ts
+    ]
+    assert_allclose(ot.projected_growth_curve(a_mat, p, ts), ref, rtol=1e-11)
+
+    # A stiff generator: its 1-norm needs more squarings than expm's
+    # default limit allows.
+    stiff = np.array([[-1.0, 5.0], [0.0, -4.0e6]])
+    assert_allclose(
+        ot.growth_curve(stiff, [0.0, 1.0]), [1.0, np.exp(-2.0)], rtol=1e-6
+    )
+    assert ot.growth_curve(stiff, []).shape == (0,)
+    try:
+        ot.growth_curve(np.diag([-1.0, np.nan]), [1.0])
+    except ValueError as e:
+        assert "non-finite" in str(e), e
+    else:
+        raise AssertionError("a NaN operator gave a growth curve")
 
     # Input response of an eigenvector: exp(2 Re(lambda) t); the
     # envelope bounds it.
@@ -294,11 +316,11 @@ def test_export_faithfulness_and_cli() -> None:
         gram = flat.conj() @ (op.w_diag[:, None] * flat.T)
         assert_allclose(gram, np.eye(5), atol=1e-10)
 
-        # Restricting A to the leading controllability modes gives a
-        # growth curve bounded by the full one.
+        # ||P^H e^{tA} P|| <= ||e^{tA}|| for orthonormal columns; the
+        # restriction P^H A P has no such bound.
         _, p = ot.controllability_modes(op.A, 5)
-        g_r = ot.growth_curve(ot.restrict(op.A, p), t_grid)
-        assert np.all(g_r <= g * (1.0 + 1e-9))
+        g_p = ot.projected_growth_curve(op.A, p, t_grid)
+        assert np.all(g_p <= g * (1.0 + 1e-9))
 
         # A probe stream on the operator's coordinates passes; one on
         # other wall-normal nodes, whose (1, 0) is another harmonic, or

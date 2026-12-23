@@ -101,7 +101,7 @@ quartet with it, which is such a change.
 | `force.modes` | Modes to kick, in the `probes.modes` convention; the mean mode `0,0` is rejected |
 | `force.profiles` | `.npz` holding `profiles_{i2}_{i3}`, a `(m, C, Ny)` complex, unit-energy-norm channel set on **this run's** wall-normal grid — the bundle `operator_tools` writes |
 | `force.n_channels` | Leading stored channels used per mode (default: all) |
-| `force.amplitude` | Coefficient scale $\varepsilon$; expected injected energy is $\varepsilon^2$ per channel per kick |
+| `force.amplitude` | Coefficient scale $\varepsilon$; expected injected $E'$ is $\varepsilon^2/V$ per channel per kick, $V$ the operator bundle's `volume_fac` (2 in a channel, 1/2 in the pipe) |
 | `force.it_force` | Steps between kicks; must be a multiple of the probe cadence when probing |
 | `force.seed` | Kick-coefficient PRNG seed; unset draws one from the system entropy pool and records it, and an append-resume inherits that value rather than drawing again |
 
@@ -110,8 +110,11 @@ nonlinear right-hand side would be integrated by the scheme —
 Adams–Bashforth-extrapolated under `cnab2`, which colours white noise,
 and iterated on by the `iterative-cn` corrector. A loop-level state
 increment leaves both schemes untouched and makes the per-kick response
-*exactly* the solver's own propagator, the object the transient-growth
-export encodes (the `dnsjax_lab.extensions.forcing` module docstring).
+the solver's own propagator, the object the transient-growth export
+encodes. Prefer `iterative-cn` for a forced run: `cnab2` steps on from a
+kick with a history that lacks it, which leaves the response first-order
+accurate in $\Delta t$ (the `dnsjax_lab.extensions.forcing` module
+docstring).
 
 **Timing.** A kick fires at the top of the loop on every iteration with
 `it % it_force == 0`, after the probe sample and any snapshot write at

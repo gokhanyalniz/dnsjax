@@ -19,10 +19,22 @@ probe stream of the production run itself (``probes.modes``;
 :mod:`dnsjax_lab.extensions.probes`).  Its price is the whiteness hypothesis --
 when the turbulent forcing of the mode is correlated in time, `$M(\tau)$` is no
 longer a semigroup and the identified `$L$` drifts with the lag; the per-lag
-reconstruction residuals expose that drift.  A truncated basis `$P$` adds one
-of its own: the noise-free limit is `$M(\tau) = P^H e^{\tau A} P$`, a
-semigroup only when the span of `$P$` is invariant under `$A$` (the saved
-``G_proj`` is its growth, against ``G_ref`` of `$P^H A P$`).
+reconstruction residuals expose that drift.
+
+A truncated basis `$P$` adds one of its own.  With `$C_0$` the covariance in
+the full coordinates, the limit of a long record of linear dynamics `$A$` is
+
+.. math::
+    M(\tau) = P^H e^{\tau A} C_0 P\,(P^H C_0 P)^{-1},
+
+the regression on the coordinates kept, which stand for the ones left out as
+far as the two are correlated.  It equals the `$P^H e^{\tau A} P$` that the
+injected-basis routes measure, whose growth is the saved ``G_proj``, when the
+span of `$P$` is invariant under `$C_0$`, and in general not otherwise: for
+eigenvectors of `$C_0$`, which the controllability modes are if the turbulence
+forces every coordinate alike and independently of the others.  Both are then
+semigroups if the span is invariant under `$A$` too, and in general not
+otherwise (``G_ref`` is the growth of `$P^H A P$`).
 
 Estimator
 ---------
@@ -386,7 +398,8 @@ def main(argv: list[str] | None = None) -> int:
             "coordinates); G_id/G_ref: growth curves of L and of the "
             "reference operator restricted to the basis, on t_grid; "
             "G_proj: ||P^H e^{tA} P||^2, what the fit measures in the "
-            "noise-free linear limit; residuals: per-lag "
+            "linear limit if the basis is invariant under the "
+            "covariance; residuals: per-lag "
             "||e^{tau L} - M(tau)||_F/||M||_F (their growth with tau "
             "measures the whiteness hypothesis and, on a truncated "
             "basis, the basis truncation)."

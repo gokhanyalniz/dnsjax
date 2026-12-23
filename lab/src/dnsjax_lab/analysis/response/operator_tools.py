@@ -54,6 +54,9 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
+import math
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +70,7 @@ __all__ = [
     "controllability_modes",
     "lift_modes",
     "load_modes_npz",
+    "profiles_sha256",
     "recover_basis",
     "save_modes_npz",
     "growth_curve",
@@ -333,6 +337,19 @@ def load_modes_npz(
     return arr
 
 
+def profiles_sha256(profiles: Iterable[np.ndarray]) -> str:
+    """SHA-256 of the channel profiles a forced run kicks with.
+
+    *profiles* are the ``(m, C, Ny)`` arrays of the forced modes, in
+    their order, cut to the channels used: what ``forcing.json``
+    records and :mod:`.ssi` compares its basis with.
+    """
+    h = hashlib.sha256()
+    for arr in profiles:
+        h.update(np.ascontiguousarray(arr, dtype=complex).tobytes())
+    return h.hexdigest()
+
+
 def recover_basis(
     op: OperatorData, lifted: np.ndarray, atol: float = 1e-8
 ) -> np.ndarray:
@@ -414,6 +431,46 @@ def _require_x64() -> None:
         )
 
 
+def _sweep_propagator(
+    a: np.ndarray, ts: np.ndarray, t_chunk: int, measure: Callable[[Any], Any]
+) -> np.ndarray:
+    r"""*measure* of `$e^{tA}$` at each of *ts*, *t_chunk* at a time.
+
+    ``jax.scipy.linalg.expm`` returns NaN once a matrix needs more
+    squarings than its static ``max_squarings`` (16 by default, a
+    1-norm of `$\sim 7\times 10^5$`), so the limit is what the largest
+    `$\lVert tA\rVert_1$` here needs: JAX squares until the scaled norm
+    is below 10.8, twice the double-precision Pade bound.
+    """
+    import jax
+    import jax.numpy as jnp
+    from jax.scipy.linalg import expm
+
+    _require_x64()
+    a = np.asarray(a, dtype=complex)
+    ts = np.asarray(ts, dtype=float)
+    if ts.size == 0:
+        return np.zeros(0, dtype=float)
+    norm = float(np.max(np.abs(ts)) * np.linalg.norm(a, 1))
+    if not math.isfinite(norm):
+        raise ValueError("the operator or the times hold a non-finite value")
+    squarings = math.ceil(math.log2(max(norm / 4.0, 1.0)))
+    a_dev = jnp.asarray(a)
+
+    @jax.jit
+    def _chunk(ts_dev: Any) -> Any:
+        return jax.vmap(
+            lambda t: measure(expm(t * a_dev, max_squarings=squarings))
+        )(ts_dev)
+
+    return np.concatenate(
+        [
+            np.asarray(_chunk(jnp.asarray(ts[lo : lo + t_chunk])))
+            for lo in range(0, len(ts), t_chunk)
+        ]
+    )
+
+
 def growth_curve(
     a: np.ndarray, ts: np.ndarray, t_chunk: int = 16
 ) -> np.ndarray:
@@ -427,24 +484,11 @@ def growth_curve(
     raise it for throughput on long time grids with small operators,
     lower it if a large ``r_res`` runs out of device memory.
     """
-    import jax
     import jax.numpy as jnp
-    from jax.scipy.linalg import expm
 
-    _require_x64()
-    a_dev = jnp.asarray(np.asarray(a, dtype=complex))
-
-    @jax.jit
-    def _chunk(ts_dev: Any) -> Any:
-        mats = jax.vmap(lambda t: expm(t * a_dev))(ts_dev)
-        return jnp.linalg.svd(mats, compute_uv=False)[:, 0] ** 2
-
-    ts = np.asarray(ts, dtype=float)
-    out = [
-        np.asarray(_chunk(jnp.asarray(ts[lo : lo + t_chunk])))
-        for lo in range(0, len(ts), t_chunk)
-    ]
-    return np.concatenate(out) if out else np.zeros(0, dtype=float)
+    return _sweep_propagator(
+        a, ts, t_chunk, lambda e: jnp.linalg.svd(e, compute_uv=False)[0] ** 2
+    )
 
 
 def projected_growth_curve(
@@ -452,36 +496,30 @@ def projected_growth_curve(
 ) -> np.ndarray:
     r"""Growth of the projected propagator, `$\lVert P^H e^{tA} P\rVert_2^2$`.
 
-    What an identification on the basis *p* (orthonormal columns)
-    measures at each horizon in the noise-free linear limit:
-    `$M(\tau) = P^H e^{\tau A} P$`.  It is a semigroup, and so equals
-    :func:`growth_curve` of :func:`restrict` (`$e^{\tau P^H A P}$`), only
-    when the span of *p* is invariant under *a*; on a truncated basis of
-    a non-normal operator the two differ, and the identified generator
-    drifts with the horizon for that reason alone.  Batched like
+    What the ensemble and the forced (``ssi``) identification on the
+    basis *p* (orthonormal columns) measure at each horizon in the
+    noise-free linear limit: `$M(\tau) = P^H e^{\tau A} P$`.  The
+    limit of the unforced one is another matrix, and this one only on a
+    basis invariant under the covariance (:mod:`.lim`).
+    `$P^H e^{\tau A} P$` is a semigroup, and so equals
+    :func:`growth_curve` of :func:`restrict` (`$e^{\tau P^H A P}$`), when
+    the span of *p* is invariant under *a* or its adjoint; on a general
+    truncated basis the two differ, and the identified generator drifts
+    with the horizon for that reason alone.  Batched like
     :func:`growth_curve` (*t_chunk*).
     """
-    import jax
     import jax.numpy as jnp
-    from jax.scipy.linalg import expm
 
-    _require_x64()
-    a_dev = jnp.asarray(np.asarray(a, dtype=complex))
-    p_dev = jnp.asarray(np.asarray(p, dtype=complex))
-
-    @jax.jit
-    def _chunk(ts_dev: Any) -> Any:
-        mats = jax.vmap(lambda t: p_dev.conj().T @ expm(t * a_dev) @ p_dev)(
-            ts_dev
-        )
-        return jnp.linalg.svd(mats, compute_uv=False)[:, 0] ** 2
-
-    ts = np.asarray(ts, dtype=float)
-    out = [
-        np.asarray(_chunk(jnp.asarray(ts[lo : lo + t_chunk])))
-        for lo in range(0, len(ts), t_chunk)
-    ]
-    return np.concatenate(out) if out else np.zeros(0, dtype=float)
+    p_dev = np.asarray(p, dtype=complex)
+    return _sweep_propagator(
+        a,
+        ts,
+        t_chunk,
+        lambda e: (
+            jnp.linalg.svd(p_dev.conj().T @ e @ p_dev, compute_uv=False)[0]
+            ** 2
+        ),
+    )
 
 
 def input_response_curve(
@@ -494,28 +532,15 @@ def input_response_curve(
     and the two agree at the optimal input/horizon pair alone.  Same
     ``t_chunk`` batching knob as :func:`growth_curve`.
     """
-    import jax
     import jax.numpy as jnp
-    from jax.scipy.linalg import expm
 
-    _require_x64()
-    a_dev = jnp.asarray(np.asarray(a, dtype=complex))
-    a0_dev = jnp.asarray(np.asarray(a0, dtype=complex))
-
-    @jax.jit
-    def _chunk(ts_dev: Any) -> Any:
-        vecs = jax.vmap(lambda t: expm(t * a_dev) @ a0_dev)(ts_dev)
-        return jnp.sum(jnp.abs(vecs) ** 2, axis=1)
-
-    ts = np.asarray(ts, dtype=float)
+    a0 = np.asarray(a0, dtype=complex)
     norm0 = float(np.sum(np.abs(a0) ** 2))
     if norm0 == 0.0:
         raise ValueError("a0 is zero")
-    out = [
-        np.asarray(_chunk(jnp.asarray(ts[lo : lo + t_chunk])))
-        for lo in range(0, len(ts), t_chunk)
-    ]
-    return np.concatenate(out) / norm0 if out else np.zeros(0, dtype=float)
+    return _sweep_propagator(
+        a, ts, t_chunk, lambda e: jnp.sum(jnp.abs(e @ a0) ** 2) / norm0
+    )
 
 
 def restrict(a: np.ndarray, p: np.ndarray) -> np.ndarray:

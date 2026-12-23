@@ -12,6 +12,7 @@ in ``test_twin_unit.py``, so both mode axes are sharded:
 2. The same gather on a **cylindrical/annular** system converts every
    column out of the solver's decoupled `$u_\pm$` basis: the written
    stream is physical whatever the solver carries.
+   A sidecar's azimuthal wavenumbers are the physical ones of a wedge.
 3. ``ProbeStream`` writer semantics: record/auto-flush/final-flush
    byte layout (read back through the
    ``dnsjax_lab.analysis.response.probes`` reader), append-on-matching-
@@ -183,6 +184,20 @@ def test_extractor_solver_basis() -> None:
         # Guard the guard: the map is not the identity here, so the
         # comparison above cannot pass on an unconverted column.
         assert not np.array_equal(out[k], stored), f"mode ({i2},{i3})"
+
+
+def test_mode_harmonics() -> None:
+    """A sidecar's wavenumbers: signed, and physical on a wedge."""
+    from dnsjax_lab.extensions._stream import mode_harmonics
+
+    # complex_harmonics(8) = [0, 1, 2, 3, -3, -2, -1].
+    assert mode_harmonics([(5, 0), (3, 1)]) == [[-2, 0], [3, 1]]
+    saved = params.phys.system, params.geo.m0
+    params.phys.system, params.geo.m0 = "pipe", 2
+    try:
+        assert mode_harmonics([(5, 0), (3, 1)]) == [[-4, 0], [6, 1]]
+    finally:
+        params.phys.system, params.geo.m0 = saved
 
 
 # ── Offline: ProbeStream writer ──────────────────────────────────────

@@ -128,7 +128,8 @@ class ForceParams(BaseModel):
         gt=0,
         description=(
             "Kick coefficient scale eps; the expected injected "
-            "energy is eps^2 per channel per kick."
+            "E' is eps^2 / volume_fac per channel per kick (eps^2 / 2 "
+            "in a channel, 2 eps^2 in the pipe)."
         ),
     )
     # ``Delta_f = it_force * dt``.  Larger values give cleaner

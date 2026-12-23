@@ -114,6 +114,15 @@ def identify_generator(
     linear data then fit a horizon-dependent `$L$`
     (:func:`.operator_tools.projected_growth_curve`, that limit's
     growth, says why).
+
+    An eigenvalue `$\lambda$` comes back right only while
+    `$|\operatorname{Im}\lambda|\,\tau < \pi$` at every horizon; past
+    that its frequency is off by a multiple of `$2\pi/\tau$`, and the
+    residuals need not show it: one horizon fits the wrong frequency
+    exactly, and so can several that are multiples of the shortest.
+    The exported spectrum says which are short enough.  The frequency
+    is the one in the run's frame (``phys.u_grid``; the response
+    ``README.md``, "Why the three are comparable").
     """
     from scipy.linalg import expm, logm
 
@@ -438,7 +447,7 @@ def identify_from_responses(
             except ValueError as e:
                 raise SystemExit(str(e)) from e
         if r["t"].shape != t_ref.shape or not np.allclose(
-            r["t"], t_ref, rtol=0, atol=0.25 * delta
+            r["t"], t_ref, rtol=0, atol=1e-3 * delta
         ):
             raise SystemExit(
                 f"{r['path']}: its time grid differs from basis index "

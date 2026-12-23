@@ -13,15 +13,18 @@ operator bundle comes from a real transient-growth
 2. **Statistical recovery**: on an exactly discretized
    Ornstein-Uhlenbeck process (``_ou_series``) LIM recovers ``L`` to
    5 %, and the sample ``C(0)`` matches the controllability Gramian
-   to 5 % (the stationary Lyapunov identity).
+   to 5 % (the stationary Lyapunov identity).  On two of its
+   coordinates it converges to the regression limit, which is the
+   projected propagator only on a basis invariant under ``C(0)``.
 3. **File pipeline + CLI**: synthetic ``probes.bin`` streams built by
    lifting basis coordinates through a real operator bundle;
    ``identify_lim`` recovers a synthetic generator from a noiseless
    stream (to 1e-6, ``demean=False``), and the CLI, demeaning an OU
    stream of the restricted reference generator, writes
    ``G_id ~= G_ref`` (within 25 %).
-4. **projected_fluctuations units**: ``t_min`` cut, demeaning, and
-   the non-uniform-sample rejection.
+4. **projected_fluctuations units**: ``t_min`` cut, demeaning, the
+   projection on a complex basis, and the non-uniform-sample
+   rejection.
 
 Usage::
 
@@ -202,6 +205,32 @@ def test_ou_recovery() -> None:
     assert cov_err < 0.05, cov_err
 
 
+def test_truncated_basis_limit() -> None:
+    r"""On part of the coordinates the limit is a regression.
+
+    `$P^H e^{\tau L} C_0 P (P^H C_0 P)^{-1}$`, which is far from
+    `$P^H e^{\tau L} P$` here and equals it for a span invariant under
+    `$C_0$` (``lim``'s module docstring).
+    """
+    from scipy.linalg import expm
+
+    l_true = _stable_generator(5, seed=4)
+    c_0 = ot.controllability_gramian(l_true)
+    b = _ou_series(l_true, nt=100_000, seed=5)
+    e_mat = expm(2 * DELTA * l_true)
+    _, vecs = np.linalg.eigh(c_0)
+    for p, coincide in ((np.eye(5)[:, :2], False), (vecs[:, -2:], True)):
+        pairs, _ = lagged_propagators([b @ np.conj(p)], [2], DELTA)
+        limit = (
+            p.conj().T @ e_mat @ c_0 @ p @ np.linalg.inv(p.conj().T @ c_0 @ p)
+        )
+        plain = p.conj().T @ e_mat @ p
+        err = np.linalg.norm(pairs[0][1] - limit) / np.linalg.norm(limit)
+        gap = np.linalg.norm(plain - limit) / np.linalg.norm(limit)
+        assert err < 0.03, err
+        assert (gap < 1e-10) if coincide else (gap > 5 * err), (gap, err)
+
+
 # ── projected_fluctuations units ─────────────────────────────────────
 
 
@@ -232,6 +261,15 @@ def test_projected_fluctuations_units() -> None:
     assert_allclose(b.mean(axis=0), 0.0, atol=1e-14)  # demeaned
     flat = u[:, 0].reshape(10, -1)
     assert_allclose(b, flat[:, :4] - flat[:, :4].mean(axis=0), atol=1e-14)
+
+    # On a complex basis: the coordinates P^H a.
+    p, _ = np.linalg.qr(
+        rng.standard_normal((4, 2)) + 1j * rng.standard_normal((4, 2))
+    )
+    _, b = projected_fluctuations(
+        _probe_data(t, u), t_proj, 3, 0, p, demean=False
+    )
+    assert_allclose(b, (p.conj().T @ flat[:, :4].T).T, atol=1e-14)
 
     # t_min cut.
     t_out, b = projected_fluctuations(

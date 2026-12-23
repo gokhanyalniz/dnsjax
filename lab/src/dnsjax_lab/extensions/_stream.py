@@ -35,6 +35,17 @@ def mode_harmonics(modes: Sequence[tuple[int, int]]) -> list[list[int]]:
     return [[int(q2[i2]), int(q3[i3])] for i2, i3 in modes]
 
 
+def cut_advice(bin_path: Path, n_records: int, record_size: int) -> str:
+    """How to cut *bin_path* to its first *n_records*, for a refusal."""
+    path = shlex.quote(str(bin_path.resolve()))
+    return (
+        f"Cut the file to its first {n_records} whole record(s), then "
+        "resume again:\n"
+        '  python3 -c "import os, sys; os.truncate(sys.argv[1], '
+        f'{n_records * record_size})" {path}'
+    )
+
+
 def open_stream(
     bin_path: Path,
     json_path: Path,
@@ -42,6 +53,7 @@ def open_stream(
     match_keys: Sequence[str],
     record_size: int,
     tag: str,
+    n_resume: int | None = None,
 ) -> int:
     """Validate the stream to append to, or start it; its record count.
 
@@ -52,7 +64,10 @@ def open_stream(
     rank (shared filesystem, as for snapshots), so that a refusal ends
     all of them; only the main process writes the sidecar, atomically,
     since every rank tests its path first
-    (:func:`~dnsjax.snapshot_meta.write_sidecar_json`).
+    (:func:`~dnsjax.snapshot_meta.write_sidecar_json`).  *n_resume* is
+    the number of records the resumed state has been through, where it
+    fixes one: the cut advised for an incomplete record then keeps no
+    more than those.
     """
     if bin_path.exists() and not json_path.exists():
         raise SystemExit(
@@ -80,14 +95,11 @@ def open_stream(
         # run killed during an append leaves such a file.  Appending to
         # it would misplace every later record; cutting data is left to
         # the user, with the command that does it.
-        path = shlex.quote(str(bin_path.resolve()))
+        keep = n_records if n_resume is None else min(n_records, n_resume)
         raise SystemExit(
             f"[{tag}] {bin_path} ends in an incomplete record ({rest} of "
             f"its {record_size} B), as a run killed while writing it "
-            f"leaves it. Cut the file to the {n_records} whole record(s) "
-            "before it, then resume again:\n"
-            '  python3 -c "import os, sys; os.truncate(sys.argv[1], '
-            f'{n_records * record_size})" {path}'
+            f"leaves it. {cut_advice(bin_path, keep, record_size)}"
         )
     sharding.print(f"[{tag}] appending to {bin_path} ({n_records} records).")
     return n_records

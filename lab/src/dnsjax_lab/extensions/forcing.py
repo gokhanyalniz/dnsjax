@@ -21,12 +21,19 @@ jitted steppers and integrated by the scheme: ``cnab2`` would
 AB2-extrapolate the random sequence (``1.5 f^n - 0.5 f^{n-1}``,
 colouring white noise), and the iterative-CN corrector would iterate
 on it.  A loop-level state increment keeps both schemes untouched
-and makes the per-kick response *exactly* the solver's own
-propagator -- the quantity the transient-growth export encodes -- at
-the price of one fused scatter-add per ``it_force`` steps.  (Under
-``cnab2`` the carried nonlinear history is one kick stale for the
-single step after a kick: an `$O(\varepsilon\,\Delta t)$`
-perturbation of the same class as the scheme's local error.)
+and makes the per-kick response the solver's own propagator -- the
+quantity the transient-growth export encodes, there in the laboratory
+frame (:mod:`dnsjax_lab.analysis.response`'s ``README.md``) -- at
+the price of one fused scatter-add per ``it_force`` steps.
+
+``cnab2`` is first-order accurate in this response.  The nonlinear
+history it carries into the step after a kick lacks the kick, so that
+step integrates the kick's explicit terms with the weight 3/2 in place
+of 1: a relative error `$O(\Delta t)$` of the response, which the later
+steps carry on and a smaller step halves with it.  Where the solver
+evolves a perturbation, only its advection by itself is explicit, so the
+error vanishes with the perturbation the kick meets.  ``iterative-cn``
+evaluates both ends of the step and stays second-order.
 
 A kick's increment is generally **not** discretely solenoidal, and what happens
 to that part depends on the scheme.  Under the default ``res.consistent_imm``
@@ -59,11 +66,15 @@ Timing conventions (shared with the readers and resume)
 
 Amplitude guidance: each kick adds `$\varepsilon\sum_j w_j\,
 \mathbf{p}_j$` per mode with `$w_j \sim \mathcal{CN}(0,1)$` i.i.d.
-and unit-energy profiles, so the expected injected energy is
-`$\varepsilon^2$` per channel per kick and the stationary forced
-level follows from the operator's Lyapunov equation
-(``predicted_forced_variance`` in the ``ssi`` module).  Pick
-`$\varepsilon$` in the linear-response window: halving it must leave
+and profiles of unit norm in the operator export's energy
+coordinates, so the expected injected `$E'$` is
+`$\varepsilon^2/V$` per channel per kick, `$V$` the bundle's
+``volume_fac`` (2 in a channel, 1/2 in the pipe,
+`$(1+\eta)/(2(1-\eta))$` in an annulus), and the stationary
+forced level, in those coordinates, follows from the operator's
+Lyapunov equation (``predicted_forced_variance`` in the ``ssi``
+module).  Pick `$\varepsilon$` in the linear-response window: halving
+it must leave
 the identified operator unchanged.
 
 File format
@@ -112,7 +123,6 @@ modification (feedback control, another forcing scheme) can reuse it
 as is.
 """
 
-import hashlib
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -133,8 +143,13 @@ from dnsjax.param_surface import recorded_params_dump
 from dnsjax.parameters import derived_params, params
 from dnsjax.sharding import sharding
 from dnsjax.snapshot_meta import git_hash
+from dnsjax_lab.analysis.response.operator_tools import profiles_sha256
 from dnsjax_lab.extensions import force_params
-from dnsjax_lab.extensions._stream import mode_harmonics, open_stream
+from dnsjax_lab.extensions._stream import (
+    cut_advice,
+    mode_harmonics,
+    open_stream,
+)
 from dnsjax_lab.extensions.probes import _component_labels
 
 #: Sidecar schema version.  Bumped whenever the stored *meaning*
@@ -315,7 +330,7 @@ class StochasticForcer:
             "component_labels": _component_labels(n_components),
             "wall_normal_grid": derived_params.wall_normal_grid,
             "profiles": str(f.profiles),
-            "profiles_sha256": self._profiles_sha256(),
+            "profiles_sha256": profiles_sha256(self._profiles),
             "convention": (
                 "kicks fire at loop top when it % it_force == 0, after "
                 "the equal-t probe sample and any snapshot (both "
@@ -328,15 +343,6 @@ class StochasticForcer:
         }
         self.bin_path = Path(directory) / "forcing.bin"
         self.json_path = Path(directory) / "forcing.json"
-        n_existing = open_stream(
-            self.bin_path,
-            self.json_path,
-            self._sidecar,
-            _MATCH_KEYS,
-            self.record_dtype.itemsize,
-            "force",
-        )
-
         # The record count must equal the kicks the state has been
         # through: one at every multiple of it_force below it0 (a kick
         # fires before the step of its iteration, it = 0 included), so
@@ -349,6 +355,28 @@ class StochasticForcer:
         # duplicating times already present -- silently, since
         # ``_MATCH_KEYS`` compares only the (identical) configuration.
         n_taken = -(-params.init.it0 // f.it_force)
+        n_existing = open_stream(
+            self.bin_path,
+            self.json_path,
+            self._sidecar,
+            _MATCH_KEYS,
+            self.record_dtype.itemsize,
+            "force",
+            n_taken or None,
+        )
+        if n_existing > n_taken > 0:
+            # The seed and the number of draws taken fix the later
+            # ones, so the resumed run writes the same records again.
+            raise ValueError(
+                f"forcing.bin holds {n_existing} kick record(s) but a "
+                f"resume at init.it0 = {params.init.it0} with "
+                f"force.it_force = {f.it_force} has taken {n_taken}: the "
+                "stream was written past this snapshot. "
+                + cut_advice(
+                    self.bin_path, n_taken, self.record_dtype.itemsize
+                )
+                + "\nThe run then draws the same later kicks again."
+            )
         if n_existing != n_taken:
             where = (
                 f"a resume at init.it0 = {params.init.it0}"
@@ -407,8 +435,13 @@ class StochasticForcer:
                     )
             grid = np.asarray(npz["code_grid"], dtype=float)
             run_grid = np.asarray(derived_params.wall_normal_grid)
+            # A single-precision run holds its nodes rounded to float32.
+            tol = 1e-12 if params.res.double_precision else 1e-6
             if grid.shape != run_grid.shape or not np.allclose(
-                grid, run_grid, rtol=0, atol=1e-12
+                grid,
+                run_grid,
+                rtol=0,
+                atol=tol * max(1.0, float(np.abs(run_grid).max())),
             ):
                 raise SystemExit(
                     f"[force] {path} profiles live on a different "
@@ -445,12 +478,6 @@ class StochasticForcer:
                 "set force.n_channels to their minimum"
             )
         return profiles
-
-    def _profiles_sha256(self) -> str:
-        h = hashlib.sha256()
-        for arr in self._profiles:
-            h.update(np.ascontiguousarray(arr).tobytes())
-        return h.hexdigest()
 
     def _carried_kick(
         self, placements: list[tuple[int, int]], carries: bool

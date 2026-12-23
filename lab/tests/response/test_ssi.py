@@ -76,6 +76,7 @@ padded_res.set_padded_resolution(params)
 configure_jax_platform(platform_from_argv())
 
 import json  # noqa: E402
+import shutil  # noqa: E402
 import tempfile  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -231,7 +232,11 @@ def _write_forcing_stream(
         "dt": DT,
         "system": "plane-poiseuille",
         "profiles": str(profiles),
-        "profiles_sha256": "synthetic",
+        "profiles_sha256": (
+            ot.profiles_sha256([ot.load_modes_npz(profiles, 3, 0, m)])
+            if profiles.exists()
+            else "synthetic"
+        ),
         "git_hash": "synthetic",
         "params": {},
     }
@@ -346,6 +351,44 @@ def test_identify_ssi_files() -> None:
         # full exported A; its exactness is unit-tested above).
         assert result["var_measured"] > 0
         assert result["var_forced_predicted"] > 0
+
+        # The bundle is overwritten: a basis that recovers as well as
+        # the one the kicks went along, but is not it.
+        with np.load(cont_npz) as z:
+            fields = dict(z)
+        original = fields["profiles_3_0"]
+        fields["profiles_3_0"] = original[::-1]
+        np.savez(cont_npz, **fields)
+        try:
+            identify_ssi([tmp / "run_a"], 3, 0, op_npz, lags=[5 * DELTA])
+        except ValueError as e:
+            assert "forced with" in " ".join(str(e).split()), e
+        else:
+            raise AssertionError("another bundle's basis was accepted")
+        fields["profiles_3_0"] = original
+        np.savez(cont_npz, **fields)
+
+        # A run that forced a second mode, which the bundle lacks: the
+        # hash covers both, so it is not compared, and the first mode is
+        # identified as before.
+        alone = identify_ssi([tmp / "run_a"], 3, 0, op_npz, lags=[5 * DELTA])
+        meta = json.loads((tmp / "run_a" / "forcing.json").read_text())
+        w = read_forcing(tmp / "run_a").w
+        both = tmp / "run_both"
+        shutil.copytree(tmp / "run_a", both)
+        meta["modes"].append([5, 1])
+        meta["profiles_sha256"] = "of two modes"
+        (both / "forcing.json").write_text(json.dumps(meta))
+        t = read_forcing(tmp / "run_a").t
+        rec = np.zeros(
+            t.size, np.dtype([("t", "<f8"), ("w", "<f8", (2, w.shape[2], 2))])
+        )
+        rec["t"] = t
+        rec["w"][:, 0, :, 0], rec["w"][:, 0, :, 1] = w[:, 0].real, w[:, 0].imag
+        rec["w"][:, 1] = 7.0
+        rec.tofile(both / "forcing.bin")
+        second = identify_ssi([both], 3, 0, op_npz, lags=[5 * DELTA])
+        assert_allclose(second["L"], alone["L"], atol=0)
 
         out = tmp / "ssi.npz"
         _run(

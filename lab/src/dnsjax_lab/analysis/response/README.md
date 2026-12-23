@@ -229,11 +229,31 @@ all three routes fit in those coordinates, on the same basis, and
 report the same quantities, their operators can be compared directly —
 against each other and against the reference operator restricted to
 the same subspace (`G_ref`, from $P^H A P$). On a truncated basis that
-restriction is not what a perfect fit returns: the noise-free linear
-data are a semigroup only when the basis spans an $A$-invariant
-subspace, so the fitted generator drifts with the horizon even then,
-and `G_proj`, the growth of $P^H e^{t A} P$, is the curve a perfect fit
-tracks at each horizon (the `lim.py` docstring).
+restriction is not what a perfect fit returns: unless the basis spans a
+subspace invariant under $A$ or its adjoint, the noise-free linear data
+are in general no semigroup, and the fitted generator drifts with the
+horizon even then.
+`G_proj`, the growth of $P^H e^{t A} P$, is the curve a perfect fit
+tracks at each horizon in the `ensemble` and `ssi` routes. `lim`
+regresses on the coordinates kept, and so tracks it if the basis is
+also invariant under the covariance of the unforced run, and in general
+not otherwise (the `lim.py` docstring).
+
+One difference remains when the run moves with the flow. The operator
+is exported in the laboratory frame (unless the export sets
+`phys.u_grid`), while the probes record the frame of the run,
+`phys.u_grid`, by default the laminar bulk velocity in plane Poiseuille
+flow and in the pipe. A generator identified from such a run is
+$A + \mathrm{i} k_0 U_\mathrm{grid} I$, with $k_0$ the mode's wavenumber
+along the direction the grid moves in (the bundle's `mode_wn3`): every
+frequency is shifted by $k_0 U_\mathrm{grid}$, while growth rates, growth
+curves and variances are the same in both frames.
+
+The fit needs $|\mathrm{Im}\,\lambda|\,\tau < \pi$ at every lag $\tau$,
+with $\lambda$ in the frame of the run. Past that it returns a wrong
+frequency, and the residuals need not show it: lags that are multiples
+of the shortest one can all fit the same wrong frequency. The exported
+spectrum, shifted as above, says which lags are short enough.
 
 ## Module map
 

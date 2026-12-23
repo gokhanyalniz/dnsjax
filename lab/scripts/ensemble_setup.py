@@ -34,7 +34,10 @@ Three subcommands:
     convention are its own) and a generated ``parameters.toml`` (the
     seed inherits the physics; the TOML layer sets only the stop
     horizon, with ``check_laminarization`` off, the probe stream, and
-    no initial or final snapshot).  Pairing (``--pairing``):
+    no initial or final snapshot).  A parent whose ``it`` is not a
+    multiple of ``--it-probes`` is refused: ``dnsjax`` samples on the
+    absolute step count, so its member would record at other times.
+    Pairing (``--pairing``):
 
     - ``antithetic`` (default): members ``mNNNN_p`` / ``mNNNN_m``
       seeded with ``+eps`` / ``-eps`` from the *same* parent.  The

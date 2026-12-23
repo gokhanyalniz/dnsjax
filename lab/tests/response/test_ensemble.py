@@ -29,8 +29,8 @@ full chain with solver runs is the manual pipeline of
    generated from the *restriction* of the exported operator, plus
    noise -> ``identify_from_responses`` recovers it (noise-free to
    1e-8, noisy to 5%), refuses a horizon past the record and a
-   response on another time grid, and the ``identify`` CLI writes
-   matching ``G_id``/``G_ref`` curves.
+   response on another time grid (one step off included), and the
+   ``identify`` CLI writes matching ``G_id``/``G_ref`` curves.
 
 Usage::
 
@@ -122,6 +122,7 @@ def _build_tree(tmp: Path) -> Path:
     """Real harvest + build (antithetic, --npy source) -> tree path."""
     parents = tmp / "parents"
     parents.mkdir()
+    _make_parent(parents / "state00006.tar", t=8.0, it=800, seed=6)
     _make_parent(parents / "state00007.tar", t=10.0, it=1000, seed=1)
     _make_parent(parents / "state00008.tar", t=12.0, it=1200, seed=2)
     _make_parent(parents / "state00009.tar", t=15.0, it=1500, seed=3)
@@ -146,7 +147,7 @@ def _build_tree(tmp: Path) -> Path:
     )
     with open(manifest) as f:
         picked = json.load(f)["snapshots"]
-    # Spacing 4 from t=10 skips t=12 and takes t=15.
+    # t=8 is below --t-min; spacing 4 from t=10 skips t=12, takes t=15.
     assert [s["t"] for s in picked] == [10.0, 15.0]
 
     rng = np.random.default_rng(4)
@@ -426,16 +427,18 @@ def test_direct_identification() -> None:
             raise AssertionError("a horizon past the record was accepted")
         with np.load(files[1]) as z:
             fields = dict(z)
-        fields["t_rel"] = 1.1 * fields["t_rel"]
-        np.savez(files[1], **fields)
-        try:
-            identify_from_responses(
-                files, op_npz, cont_npz, horizons=[0.5, 1.0]
-            )
-        except SystemExit as e:
-            assert "time grid differs" in str(e), e
-        else:
-            raise AssertionError("mismatched response grids were accepted")
+        t_1 = fields["t_rel"]
+        for other in (1.1 * t_1, t_1 + DT):  # a cadence; one step
+            fields["t_rel"] = other
+            np.savez(files[1], **fields)
+            try:
+                identify_from_responses(
+                    files, op_npz, cont_npz, horizons=[0.5, 1.0]
+                )
+            except SystemExit as e:
+                assert "time grid differs" in str(e), e
+            else:
+                raise AssertionError("mismatched response grids accepted")
 
         # Noisy: 5% recovery.
         files = _synthetic_responses(

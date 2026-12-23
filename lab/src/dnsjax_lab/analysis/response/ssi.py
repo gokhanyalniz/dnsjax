@@ -371,6 +371,7 @@ def identify_ssi(
         check_stream,
         load_modes_npz,
         load_operator,
+        profiles_sha256,
         recover_basis,
     )
 
@@ -403,6 +404,29 @@ def identify_ssi(
                 f"the sidecar's profile bundle {modes_npz} no longer "
                 "exists; pass --modes-npz explicitly"
             )
+    # The kicks went along the profiles the run loaded, whatever the
+    # bundle at that path holds now.  The recorded hash is of all the
+    # forced modes together, so a bundle without one cannot be judged.
+    with np.load(modes_npz, allow_pickle=False) as npz:
+        absent = [
+            f"{j2},{j3}"
+            for j2, j3 in f0["modes"]
+            if f"profiles_{j2}_{j3}" not in npz
+        ]
+    if absent:
+        print(
+            f"[ssi] {modes_npz} lacks the forced mode(s) "
+            f"{'; '.join(absent)}: its profiles are not compared with "
+            "the SHA-256 in forcing.json."
+        )
+    elif f0["profiles_sha256"] != profiles_sha256(
+        load_modes_npz(modes_npz, *mode, n_ch) for mode in f0["modes"]
+    ):
+        raise ValueError(
+            f"{modes_npz} does not hold the profiles {runs[0]} was forced "
+            "with (their SHA-256 differs from forcing.json's); pass the "
+            "original bundle as --modes-npz"
+        )
     p = recover_basis(op, load_modes_npz(modes_npz, i2, i3, n_ch))
 
     # Probe streams can be multi-GB: read one run at a time and
