@@ -674,8 +674,7 @@ def radial_derivative(
     if parity not in ("even", "odd"):
         raise ValueError(
             f"parity={parity!r} invalid; use 'even', 'odd' or None. "
-            "(Component *labels* go through "
-            "snapshot_ops._PARITY_CLASS, not here.)"
+            "(A component's label is resolved by snapshot_ops.derivative.)"
         )
     d1_even, d1_odd = parity_radial_d1(grid, fd_order)
     m_even = (complex_harmonics(info.n[1]) * info.azimuthal_m0) % 2 == 0

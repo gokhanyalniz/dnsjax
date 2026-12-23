@@ -81,17 +81,16 @@ This is the optimal energy growth of Reddy & Henningson, *J. Fluid
 Mech.* **252**, 209 (1993).
 The energy norm `$\lVert\mathbf{q}\rVert_E^2 = \mathbf{q}^{H} W
 \mathbf{q}$` is the solver's own kinetic energy (``get_norm2*``): `$W$`
-is diagonal, `$W = \mathrm{diag}_c(m_c\,w_y)$` with the wall-normal
-quadrature weights `$w_y$` (``flow.y_weights``; the radial Jacobian
-`$r$` is baked in for pipe / Taylor-Couette) and the component metric
-`$m_c = 1$` in every family: this driver works in the **physical**
-component basis throughout (``_linear_step`` converts the
-cylindrical / annular solver basis at the stepper boundary), and a
-physical triad is pointwise orthonormal, so ``get_norm2*`` is the
-plain component sum.  The Hermitian ``k_metric`` factor and ``volume_fac`` are
-constants for a fixed mode and cancel in the ratio `$G$`, so they are
-omitted (all reported quantities -- `$G$`, `$G_{\max}$`, the abscissae
--- are ratios or rates invariant under an overall scaling of `$W$`).
+is diagonal and carries the wall-normal quadrature weights `$w_y$`
+(``flow.y_weights``; the radial Jacobian `$r$` is baked in for pipe /
+Taylor-Couette) for each of the three components.  They weigh the same
+because this driver works in the **physical** component basis
+throughout (``_linear_step`` converts the cylindrical / annular solver
+basis at the stepper boundary), a pointwise orthonormal triad.  The
+Hermitian ``k_metric`` factor and ``volume_fac`` are constants for a
+fixed mode and are omitted: every reported quantity (`$G$`,
+`$G_{\max}$`, the abscissae) is a ratio or a rate, invariant under an
+overall scaling of `$W$`.
 
 The generator `$\mathcal{A}$` is extracted from **one** solver step.
 With CN weight `$\theta = 1$` (backward Euler,
@@ -223,9 +222,7 @@ Conventions and choices
 - **Backward Euler probe** (`$\theta = 1$`): exact generator recovery;
   the extraction is best conditioned near `$\Delta t \approx 10^{-2}$`
   (large `$\Delta t$` ill-conditions `$\Phi_S$`; tiny `$\Delta t$`
-  cancels in `$(1 - 1/\mu)/\Delta t$`).  A trapezoidal `$\theta=\tfrac12$`
-  Cayley variant `$\mathcal{A} = \tfrac{2}{\Delta t}(\Phi_S -
-  I)(\Phi_S + I)^{-1}$` is an alternative, not implemented here.
+  cancels in `$(1 - 1/\mu)/\Delta t$`).
 
 Choosing the knobs
 ------------------
@@ -476,13 +473,6 @@ _COMPONENT_LABELS = {
     "cartesian": ("u_x", "u_y", "u_z"),
     "cylindrical": ("u_z", "u_r", "u_theta"),
     "annular": ("u_z", "u_r", "u_theta"),
-}
-# Energy component metric m_c in the stored basis, per family (every
-# native basis is a pointwise orthonormal physical triad).
-_COMPONENT_METRIC = {
-    "cartesian": (1.0, 1.0, 1.0),
-    "cylindrical": (1.0, 1.0, 1.0),
-    "annular": (1.0, 1.0, 1.0),
 }
 # TG-owned step fields; warn if the user tries to set them.
 _TG_OWNED_STEP = (
@@ -1064,18 +1054,13 @@ def _build_propagators(
     return phi, err_max, nc_max
 
 
-def _energy_weight_diag(family: str, flow: Any) -> np.ndarray:
+def _energy_weight_diag(flow: Any) -> np.ndarray:
     r"""Diagonal energy weights `$W$` (component-major, length `$3N_y$`).
 
-    Matches the solver's ``get_norm2*`` kinetic energy up to the
-    per-mode ``k_metric`` / ``volume_fac`` constants (which cancel in
-    `$G$`): `$m_c\,w_y$` with `$m_c = 1$` in every native basis (kept
-    as an explicit per-component metric for the exported
-    ``energy_weights``' self-description).
+    The solver's ``get_norm2*`` kinetic energy up to the per-mode
+    ``k_metric`` / ``volume_fac`` constants, which cancel in `$G$`.
     """
-    w_y = np.asarray(flow.y_weights, dtype=np.float64)
-    metric = _COMPONENT_METRIC[family]
-    return np.concatenate([m * w_y for m in metric])
+    return np.tile(np.asarray(flow.y_weights, dtype=np.float64), 3)
 
 
 def _analyze_mode(
@@ -1750,7 +1735,7 @@ def _run(cfg: TGParams) -> int:
     step = _linear_step(gmod, fmod)
     ny = params.res.ny
     y_code = np.asarray(derived_params.wall_normal_grid, dtype=np.float64)
-    w_diag = _energy_weight_diag(family, fmod.flow)
+    w_diag = _energy_weight_diag(fmod.flow)
     n2, n3 = sharding.spec_shape[1], sharding.spec_shape[2]
     i2_arr, i3_arr = _select_modes(cfg.modes, n2, n3)
     wn2_all, wn3_all, labels = _wavenumber_arrays(family)
