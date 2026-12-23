@@ -199,8 +199,7 @@ understand this codebase; (2) a technical reader assessing the work.
 - Plain words: the banned words of `lab/scripts/docs/banned_words.py`
   (`TONE`, `WORDS`) apply to commit messages as to docstrings. A banned
   word is permitted only where it is the correct and necessary
-  technical term (the cadence `anchor` argument of `lowres.lowres_due`
-  and the twin driver).
+  technical term (the sample-cadence anchor of `dnsjax_lab.twin.driver`).
 - `lab/scripts/docs/check_commit_message.py` rejects what of this and
   the next section a script can judge: prek's commit-msg hook runs it
   on every commit (`uv run prek install` installs both hooks).

@@ -1086,8 +1086,6 @@ def _np_dtype(name: str) -> np.dtype:
 
 def assemble_local_shards(
     fill_local: Callable[[np.ndarray, int, int, int, int], None],
-    *,
-    dtype: np.dtype | None = None,
 ) -> Array:
     r"""Assemble a sharded spectral state from per-device-generated shards.
 
@@ -1111,12 +1109,10 @@ def assemble_local_shards(
     Parameters
     ----------
     fill_local:
-        Callback filling one device's local buffer in place.
-    dtype:
-        Buffer dtype; defaults to the configured complex type.
+        Callback filling one device's local buffer, of the configured
+        complex type, in place.
     """
-    if dtype is None:
-        dtype = _np_dtype(_zarr3_dtype_name())
+    dtype = _np_dtype(_zarr3_dtype_name())
     local_shape = _padded_local_shape()
     per_device: list[Array] = []
     for device in jax.local_devices():
@@ -1351,15 +1347,6 @@ def _metadata(
     if layout is not None:
         meta.update(layout.extra)
     return meta
-
-
-def _metadata_bytes(
-    t: float, it: int, isnap: int = 0, carried: tuple[str, ...] = ()
-) -> bytes:
-    """A snapshot's ``_dnsjax_meta.json`` content (:func:`_metadata`)."""
-    return json.dumps(
-        _metadata(t, it, isnap, carried), indent=2, default=str
-    ).encode("utf-8")
 
 
 def read_metadata(path: Path) -> dict:
@@ -1636,7 +1623,8 @@ def _read_chunks_host(
                         raise OSError(
                             f"short read from {tar_path}: {n} of "
                             f"{dst.nbytes} bytes (component "
-                            f"{comp}); the archive is truncated."
+                            f"{comp}); the archive changed "
+                            "while it was read."
                         )
         per_device.append(jax.device_put(vec, device))
     return per_device

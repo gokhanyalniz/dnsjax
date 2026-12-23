@@ -596,9 +596,10 @@ def spectral_coords(info: GeometryInfo, wall_normal_grid) -> tuple:
 # ── Differentiation / integration primitives (used by ops) ───
 
 
-def _broadcast_along(vec: ndarray, axis: int, ndim: int = 3) -> ndarray:
-    shape = [1] * ndim
-    shape[axis] = np.asarray(vec).shape[0]
+def _broadcast_along(vec: ndarray, axis: int) -> ndarray:
+    """*vec* shaped to multiply a 3D field along *axis*."""
+    shape = [1, 1, 1]
+    shape[axis] = -1
     return np.asarray(vec).reshape(shape)
 
 

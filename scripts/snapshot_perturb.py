@@ -109,11 +109,9 @@ from dnsjax.ic.mean_mode import check_cartesian_mean_profile
 __all__ = [
     "PerturbParams",
     "PERTURB_EXTENSION",
-    "configure_from_snapshot",
     "load_profile_tg",
     "load_profile_modes",
     "load_profile_npy",
-    "perturb_state",
     "main",
 ]
 
@@ -284,57 +282,6 @@ perturb_params: PerturbParams = PERTURB_EXTENSION.values
 # ── Setup ────────────────────────────────────────────────────────
 
 
-def configure_from_snapshot(
-    snapshot: str | Path, platform: str = "cpu"
-) -> tuple[Any, Any, str]:
-    """Configure the dnsjax singletons from the snapshot's parameters.
-
-    Once per process, before any other dnsjax work: layers the
-    snapshot's embedded parameters (single device), matches the
-    snapshot's **stored precision** (so untouched modes round-trip
-    bit-identically; a resume instead keeps the run's own and refuses
-    a mismatch: :func:`dnsjax.snapshot.validate_snapshot_params`),
-    then imports the flow / geometry modules.  Returns
-    ``(fmod, gmod, family)``.
-    """
-    from dnsjax.bootstrap import configure_jax_platform
-    from dnsjax.parameters import (
-        padded_res,
-        params,
-        read_snapshot_params,
-        unregistered_sections,
-        update_parameters,
-        validate_parameters,
-    )
-    from dnsjax.snapshot_meta import read_snapshot_meta
-
-    snapshot = Path(snapshot)
-    snap = read_snapshot_params(snapshot)
-    if snap is None:
-        raise SystemExit(f"{snapshot} is not a dnsjax snapshot")
-    snap_params, _ = snap  # extension overlays are irrelevant offline
-    stored = read_snapshot_meta(snapshot)["params"]
-    unknown = unregistered_sections(stored)
-    if unknown:
-        # The perturbed snapshot records this run's parameters: a
-        # section nothing here registers would drop out of its lineage.
-        raise SystemExit(
-            f"{snapshot} records the parameter section(s) "
-            f"[{', '.join(unknown)}], which nothing installed here "
-            "registers; install the package that owns them."
-        )
-    stored_dp = bool(stored["res"]["double_precision"])
-    params.res.double_precision = stored_dp
-    update_parameters(snap_params)
-    validate_parameters()
-    padded_res.set_padded_resolution(params)
-    if params.dist.np0 * params.dist.np1 != 1:
-        raise SystemExit("snapshot_perturb is single-device (np0*np1 = 1)")
-    configure_jax_platform(platform, double_precision=stored_dp)
-
-    return _dispatch_supported(params.phys.system)
-
-
 def _dispatch_supported(system: str) -> tuple[Any, Any, str]:
     """``transient_growth._dispatch`` gated on the supported set."""
     from dnsjax.analysis.transient_growth import _dispatch
@@ -468,15 +415,6 @@ def load_profile_npy(path: str | Path) -> np.ndarray:
 
 
 # ── Injection ────────────────────────────────────────────────────
-
-
-def perturb_state(
-    state: Any, vec: np.ndarray, i2: int, i3: int, family: str, scale: float
-) -> Any:
-    """``state + scale * single_mode_state(vec, i2, i3)``."""
-    from dnsjax.analysis.transient_growth import single_mode_state
-
-    return state + scale * single_mode_state(vec, i2, i3)
 
 
 # ── CLI ──────────────────────────────────────────────────────────

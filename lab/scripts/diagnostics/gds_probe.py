@@ -75,6 +75,7 @@ report.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import time
 from pathlib import Path
@@ -866,7 +867,7 @@ def _part_c(args, outdir: Path) -> None:
     zarr_bytes = snap._zarr_json_bytes(on_disk, (1, *comp_shape), dtype_name)
     t_zarr = time.perf_counter() - t0
     t0 = time.perf_counter()
-    meta_bytes = snap._metadata_bytes(0.0, 0, 0)
+    meta_bytes = json.dumps(snap._metadata(0.0, 0, 0), default=str).encode()
     t_meta = time.perf_counter() - t0
     t0 = time.perf_counter()
     snap._write_tar_skeleton(

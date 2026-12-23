@@ -115,22 +115,11 @@ import math
 import numpy as np
 from numpy import ndarray
 
-from dnsjax.fd import build_diff_matrices, tanh_two_sided_grid
+from dnsjax.fd import build_diff_matrices, grid_nodes
 from dnsjax.harmonics import complex_harmonics, real_harmonics
 from dnsjax.parameters import round_up_padded_smooth
 
 # ── Grids and operators ───────────────────────────────────────────
-
-
-def cgl_grid(ny: int) -> ndarray:
-    r"""Chebyshev-Gauss-Lobatto grid `$y_j = -\cos(j\pi/(N-1))$`.
-
-    Mirrors the ``"cgl"`` branch of ``build_cartesian_grid``
-    (``geometries/wall_bounded/cartesian.py``, the authority), one
-    line reproduced so this script stays JAX-free: importing the
-    geometry module would build the singletons and pull in JAX.
-    """
-    return -np.cos(np.arange(ny) * np.pi / (ny - 1))
 
 
 def chebyshev_d1(ny: int) -> ndarray:
@@ -139,7 +128,7 @@ def chebyshev_d1(ny: int) -> ndarray:
     The ``cheb`` construction of Trefethen, *Spectral Methods in
     MATLAB* (2000), ch. 6, returned in dnsjax's
     wall-first (ascending `$y$`) node ordering so it composes with
-    :func:`cgl_grid`.
+    ``dnsjax.fd.grid_nodes``.
     """
     x = np.cos(np.pi * np.arange(ny) / (ny - 1))  # descending
     c = np.ones(ny)
@@ -153,11 +142,7 @@ def chebyshev_d1(ny: int) -> ndarray:
 
 def build_grid(kind: str, ny: int, stretch: float) -> ndarray:
     """Grid points for a named ``geo.grid_type`` on ``[-1, 1]``."""
-    if kind == "cgl":
-        return cgl_grid(ny)
-    if kind == "tanh":
-        return tanh_two_sided_grid(ny, stretch)
-    raise ValueError(f"unknown grid {kind!r} (cgl, tanh)")
+    return grid_nodes("cartesian", ny, kind, stretch)
 
 
 def build_d2(kind: str, ny: int, order: int | None, stretch: float) -> ndarray:
@@ -318,7 +303,7 @@ def cmd_resolve(args: argparse.Namespace) -> None:
         d2 = build_d2(kind, ny, order, s)
         n_lo, first_complex = resolved_modes(d2, args.tol)
         n_hi, _ = resolved_modes(d2, args.tol_tight)
-        y = cgl_grid(ny) if order is None else build_grid(kind, ny, s)
+        y = build_grid("cgl" if order is None else kind, ny, s)
         d = np.diff(y)
         label = "chebyshev" if order is None else kind
         if order is not None and kind == "tanh":

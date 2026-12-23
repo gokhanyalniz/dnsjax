@@ -932,7 +932,7 @@ class Resolution(BaseModel):
             "amplified at the walls (converging under refinement); "
             "it is kept for reference and is not recommended.  "
             "Trajectory-defining, and inherited from a resumed "
-            "snapshot like every other [res] field -- so a run "
+            "snapshot like the resolution -- so a run "
             "continued from a snapshot written before this became "
             "the default stays on the legacy scheme (a clean "
             "continuation, reported in the startup printout) until "
@@ -2300,7 +2300,7 @@ def unregistered_sections(stored: dict) -> list[str]:
 _TRAJECTORY_SECTIONS: tuple[str, ...] = ("phys", "geo", "res")
 
 
-def random_ic_selected(p: Parameters | None = None) -> bool:
+def random_ic_selected() -> bool:
     """Whether this run's start mode is the random-field IC.
 
     Mirrors -- and is used by -- the start-mode precedence chain in
@@ -2309,10 +2309,8 @@ def random_ic_selected(p: Parameters | None = None) -> bool:
     reads it to decide whether the run needs ``init.random_seed``
     resolved at all: a laminar, rolls or resume start draws nothing and
     so needs no entropy source.
-
-    *p* defaults to the global :data:`params`.
     """
-    init = (p if p is not None else params).init
+    init = params.init
     return (
         init.snapshot is None
         and not init.start_from_laminar

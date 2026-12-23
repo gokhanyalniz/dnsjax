@@ -27,7 +27,7 @@ EXEMPT = re.compile(
     r"devising|revise[sd]?|revising|supervise[sd]?|surprise[sd]?|"
     r"surprising|premise|premises|promise[sd]?|enterprise|expertise|"
     r"franchise|merchandise|kleiser|praise|poise|cruise|bruise|guise|"
-    r"disguise[sd]?|paradise|treatise|incise|excise|precis\w*)$"
+    r"disguise[sd]?|(un)?raisable|paradise|treatise|incise|excise|precis\w*)$"
 )
 OTHER = [
     (re.compile(r"\bmodeling\b"), "modelling"),

@@ -2295,7 +2295,7 @@ def _print_banner(setup: ResolvedSetup) -> None:
     print("Distribution initialized at", datetime.now(), flush=True)
     print("Code version:", git_hash(), flush=True)
     if setup.snapshot_params_used:
-        # The parent snapshot's own provenance (``_metadata_bytes``
+        # The parent snapshot's own provenance (``snapshot._metadata``
         # always records it; the format-6 floor rejects anything
         # older), as in :func:`dnsjax.__main__.main`.
         print(

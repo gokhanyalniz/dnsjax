@@ -204,10 +204,8 @@ _VALID_PLATFORMS: tuple[str, ...] = get_args(
 )
 
 
-def platform_from_argv(
-    argv: list[str] | None = None, default: str = "cpu"
-) -> str:
-    """Extract ``--dist.platform`` from *argv* (default ``sys.argv``).
+def platform_from_argv() -> str:
+    """Extract ``--dist.platform`` from ``sys.argv``.
 
     A single-process script or offline test must know its JAX backend
     *before* importing :mod:`dnsjax.sharding` or any geometry module
@@ -215,15 +213,14 @@ def platform_from_argv(
     ``argparse`` runs.  This does a minimal early parse of the same
     ``--dist.platform`` flag the production CLI accepts -- both
     ``--dist.platform cuda`` and ``--dist.platform=cuda`` -- and returns
-    *default* when it is absent (unknown flags are ignored).  Pair it
+    ``"cpu"`` when it is absent (unknown flags are ignored).  Pair it
     with :func:`configure_jax_platform`.
     """
     import argparse
 
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--dist.platform", dest="platform", default=default)
-    known, _ = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
-    return known.platform
+    parser.add_argument("--dist.platform", dest="platform", default="cpu")
+    return parser.parse_known_args()[0].platform
 
 
 def configure_jax_platform(
@@ -1314,11 +1311,12 @@ def _select_cpu_collectives(lib: str | None) -> str:
     return f"CPU cross-process collectives: MPI via MPItrampoline ({lib})."
 
 
-def configure_jax_runtime(distributed: bool = True) -> bool:
+def configure_jax_runtime() -> bool:
     r"""Configure the JAX runtime from the resolved global ``params``.
 
-    The production path (``distributed=True``, used by the ``dnsjax``
-    console script / ``python -m dnsjax``): pin the CPU threading via
+    The path of the ``dnsjax`` and ``dnsjax-twin`` entry points (a
+    single-process script calls :func:`configure_jax_platform`
+    instead): pin the CPU threading via
     ``NPROC`` / ``XLA_FLAGS`` before JAX is imported (CPU platform
     only; one thread per rank, see the ``Distribution`` docstring),
     select platform and precision from ``params.dist.platform`` /
@@ -1327,10 +1325,6 @@ def configure_jax_runtime(distributed: bool = True) -> bool:
     (:func:`_bootstrap_distributed`), and choose the CPU collective
     backend (:func:`_select_cpu_collectives`, multi-device CPU runs
     only -- a single rank has no cross-process collectives to route).
-    ``distributed=False`` runs only the platform/precision half -- for
-    single-process drivers whose parameters were resolved through
-    :func:`resolve_parameters`; scripts with their own CLI usually
-    call :func:`configure_jax_platform` directly instead.
 
     Four environment variables steer the multi-process setup, none
     of them a dnsjax parameter (they describe the machine, not the
@@ -1355,12 +1349,7 @@ def configure_jax_runtime(distributed: bool = True) -> bool:
     geometry module.
     """
     devices = params.dist.np0 * params.dist.np1
-    if (
-        distributed
-        and params.dist.platform == "cpu"
-        and devices > 1
-        and _solo_launch()
-    ):
+    if params.dist.platform == "cpu" and devices > 1 and _solo_launch():
         raise SystemExit(
             f"dnsjax: error: this is one process, but np0 * np1 = "
             f"{devices} asks for {devices} CPU devices.  A CPU run "
@@ -1368,7 +1357,7 @@ def configure_jax_runtime(distributed: bool = True) -> bool:
             f"`mpirun -np {devices} ...`."
         )
     mpiwrapper = None
-    if distributed and params.dist.platform == "cpu":
+    if params.dist.platform == "cpu":
         pin_cpu_threads()
         # Before JAX is imported: MPItrampoline reads the variable as
         # jaxlib loads (see ``_mpiwrapper_lib``).  Exporting it even
@@ -1392,13 +1381,9 @@ def configure_jax_runtime(distributed: bool = True) -> bool:
     # the backend the choice has to precede.  Every multi-process
     # CPU launch is one device per rank, so the two agree there.
     note = None
-    if distributed:
-        _bootstrap_distributed()
-        if (
-            params.dist.platform == "cpu"
-            and params.dist.np0 * params.dist.np1 > 1
-        ):
-            note = _select_cpu_collectives(mpiwrapper)
+    _bootstrap_distributed()
+    if params.dist.platform == "cpu" and devices > 1:
+        note = _select_cpu_collectives(mpiwrapper)
     main = bool(jax.process_index() == 0)
     if note is not None and main:
         print(note, flush=True)

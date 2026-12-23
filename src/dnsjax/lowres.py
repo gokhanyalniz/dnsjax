@@ -104,17 +104,6 @@ def lowres_path(directory: str | Path, stem: str, it: int) -> Path:
     return Path(directory) / f"{stem}_{it:0{IT_WIDTH}d}.tar"
 
 
-def lowres_due(it: int, anchor: int = 0) -> bool:
-    """Whether ``[lowres]`` writes the state the run holds at *it*.
-
-    *anchor* is the step the cadence counts from: ``0`` for the solver
-    (the absolute count, like ``outs.it_snapshot``), the step another
-    entry point's run started from.
-    """
-    cadence = params.lowres.it_lowres
-    return cadence is not None and (it - anchor) % cadence == 0
-
-
 @partial(jit, static_argnames=("parity", "zero_rows", "ky"))
 def _reduce(
     field: Array,
@@ -241,9 +230,13 @@ class LowResWriter:
             for axis in ("nx", "ny", "nz")
         }
 
-    def due(self, it: int, anchor: int = 0) -> bool:
-        """:func:`lowres_due` (a method, for callers holding a writer)."""
-        return lowres_due(it, anchor)
+    def due(self, it: int) -> bool:
+        """Whether the solver writes the state it holds at *it*.
+
+        The cadence is on the absolute step, like ``outs.it_snapshot``.
+        """
+        cadence = params.lowres.it_lowres
+        return cadence is not None and it % cadence == 0
 
     def static_pressure(self, state_phys: Array) -> Array:
         """The full-resolution static pressure of a state.
