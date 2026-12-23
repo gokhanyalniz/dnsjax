@@ -20,7 +20,7 @@ entry-point group; the aggregation (system list, lookup,
 stored-metadata helpers) in :mod:`dnsjax.flows.registry`.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -218,6 +218,11 @@ class FlowSpec:
     stepper machinery are component-count-agnostic (the leading state
     axis is replicated).
 
+    ``positive_stats`` maps a ``get_stats`` column to what a value of
+    zero or below says about the run, for a quantity the equations keep
+    positive and the discretization need not: the run warns the first
+    time it reads one (:class:`dnsjax.dat_stream.PositiveColumns`).
+
     The stored components and axes, as the snapshot analysis
     (:func:`dnsjax.analysis.geometry_info`) labels them:
 
@@ -275,6 +280,7 @@ class FlowSpec:
     axis_names: tuple[str, str, str] | None = None
     analysis_metric: str | None = None
     total_field: bool = False
+    positive_stats: Mapping[str, str] = field(default_factory=dict)
 
     #: ``(section, name) -> FieldSpec`` over :attr:`fields` (cached).
     field_map: dict[tuple[str, str], FieldSpec] = field(

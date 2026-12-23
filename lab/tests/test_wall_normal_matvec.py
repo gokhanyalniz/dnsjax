@@ -25,12 +25,12 @@ CASES: dict[str, dict[str, object]] = {
     "viscoelastic-dean": {
         "phys": {"wi": 20.0, "el": 20.0},
         "geo": {"lx": 5.0},
-        "init": {"random_conformation_amplitude": 10.0},
+        "init": {"random_conformation_amplitude": 0.1},
     },
     "viscoelastic-pipe": {
         "phys": {"wi": 20.0, "el": 0.02},
         "geo": {"lx": 5.0},
-        "init": {"random_conformation_amplitude": 10.0},
+        "init": {"random_conformation_amplitude": 0.1},
     },
 }
 

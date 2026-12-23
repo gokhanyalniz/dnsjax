@@ -191,7 +191,7 @@ from .bootstrap import (
     resolve_parameters,
     resolve_run_seeds,
 )
-from .dat_stream import DatStream
+from .dat_stream import DatStream, PositiveColumns
 from .extensions import (
     build_run_hooks,
     relevant_extensions,
@@ -743,6 +743,12 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         sharding.print(f"FATAL: {reason}; aborting.")
         sys.exit(EXIT_NON_FINITE)
 
+    # Columns the equations keep positive (``FlowSpec.positive_stats``):
+    # the initial state here, the later rows as the stream writes them.
+    positive = PositiveColumns(_spec.positive_stats)
+    if (warning := positive.warning(stats, t)) is not None:
+        sharding.print(warning)
+
     if check_laminarization:
         # Compile the E' kernel outside the benchmark window; it is
         # read at the it_error_check cadence in the main loop.  The
@@ -819,7 +825,9 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     stats_stream = steps_stream = corr_stream = None
     bad_t0: str | None = None
     if params.outs.it_stats is not None:
-        stats_stream = DatStream("stats.dat", list(stats) + driving_names)
+        stats_stream = DatStream(
+            "stats.dat", list(stats) + driving_names, positive
+        )
         bad_t0 = stats_stream.push(_stats_row(stats, driving), t)
 
     # --- CN/AB2 scheme: seed the Adams-Bashforth history ---------------
@@ -1310,6 +1318,8 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             bad = stats_stream.push(_stats_row(stats, last_driving), t)
             if bad is not None:
                 _abort_non_finite(bad)
+        elif (warning := positive.warning(stats, t)) is not None:
+            sharding.print(warning)
 
     # Extension records of the final state: the loop samples *before*
     # each step, so the post-step final state is never sampled there.

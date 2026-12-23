@@ -85,7 +85,6 @@ Measurements and rejected alternatives: ``lab/docs/design/viscoelastic.md``.
 """
 
 from dataclasses import dataclass
-from math import pi
 
 import numpy as np
 from jax import Array, jit
@@ -101,16 +100,8 @@ from dnsjax.geometries.wall_bounded.cylindrical import (
     integrate_scalar,
     with_carried,
 )
-from dnsjax.harmonics import complex_harmonics, real_harmonics
 from dnsjax.ic.localized_rolls import generate_cylindrical_rolls
-from dnsjax.ic.random_field import (
-    column_draw,
-    hermitian_column,
-    normalize_mode,
-    real_product,
-    scaled_wall_window,
-    wall_normal_filter,
-)
+from dnsjax.ic.random_field import generate_cylindrical, wall_normal_filter
 from dnsjax.parameters import derived_params, params
 from dnsjax.sharding import register_dataclass_pytree, sharding
 from dnsjax_lab.geometries.wall_bounded._total_field import (
@@ -119,7 +110,10 @@ from dnsjax_lab.geometries.wall_bounded._total_field import (
     zero_base_flow,
 )
 from dnsjax_lab.geometries.wall_bounded._viscoelastic_common import (
+    TENSOR_SPIN,
     polymer_columns,
+    random_conformation,
+    spin_to_phys_combos,
     to_spin_basis,
 )
 from dnsjax_lab.geometries.wall_bounded.cylindrical_viscoelastic import (
@@ -129,7 +123,6 @@ from dnsjax_lab.geometries.wall_bounded.cylindrical_viscoelastic import (
     build_viscoelastic_stepper,
     fourier,
     from_solver_basis,  # noqa: F401 — re-exported (basis boundary)
-    get_norm2_conformation,
     parity_d1_even,
     viscoelastic_laminar_profiles,
 )
@@ -365,201 +358,47 @@ def get_perturbation_energy(state: Array) -> Array:
 # ── Initial conditions ───────────────────────────────────────────
 
 
-def add_viscoelastic_pipe_laminar(vel_state: Array) -> Array:
-    r"""Turn a velocity perturbation into a viscoelastic pipe total state.
+def add_viscoelastic_pipe_laminar(velocity: Array) -> Array:
+    """A velocity perturbation on the laminar pair of :func:`init_state`.
 
-    Adds the Hagen-Poiseuille laminar velocity to *vel_state* and
-    appends the laminar sPTT-equilibrium conformation (both at the mean
-    mode), giving the 9-component total-field IC in the physical
-    layout.  Used by the localized-rolls IC (a velocity-only
-    perturbation); the random IC builds its 9 components directly.  The
-    laminar pair is :func:`init_state`'s.
+    Returns the 9-component total field, its conformation the laminar
+    one.
     """
-    laminar = init_state()
-    return jnp.concatenate([vel_state + laminar[:3], laminar[3:]])
+    return init_state().at[:3].add(velocity)
 
 
-# Viscoelastic conformation noise: each physical tensor component
-# (c_zz, c_rz, c_theta_z, c_rr, c_theta_theta, c_r_theta) is the
-# transform of a real field, drawn by the velocity's per-component
-# machinery and keyed apart from the velocity draw at the same mode by
-# ``stream=(1,)`` (``random_field.column_draw``).
+def _axis_envelope(col: np.ndarray, m: int) -> np.ndarray:
+    r"""Axis regularity of one mode's tensor column, `$(6, N_r)$`.
 
-
-def generate_viscoelastic_pipe(
-    amplitude: float,
-    conf_amplitude: float,
-    smoothness: float,
-    wall_smoothness: float,
-    wall_confinement: float,
-    seed: int,
-) -> Array:
-    r"""Random 9-component IC for viscoelastic (sPTT) pipe flow.
-
-    Built per device (no full-array replication): the velocity part is
-    the divergence-free pipe draw of :func:`generate_cylindrical` (rows
-    ``0:3``); the conformation part (rows ``3:9``) is windowed,
-    spectrally-decaying symmetric-tensor noise.  Velocity and
-    conformation noise are rescaled to *amplitude* / *conf_amplitude*
-    separately, then the analytical laminar pair (Hagen-Poiseuille
-    velocity + sPTT-equilibrium conformation) is added at the mean mode
-    (total-field IC).  The conformation noise vanishes at the wall and
-    at the mean mode (so the laminar wall / mean values are preserved).
-
-    Unlike the annular flow, the inner end is the pipe **axis**, so
-    each tensor column also carries the axis-regularity envelope
-    `$r^{|m+s|}$` of its spin weight `$s$` -- applied in the spin
-    basis, for the same reason the velocity envelope is
-    (:func:`generate_cylindrical`): the condition is a cancellation
-    *between* physical components, so enveloping them separately would
-    leave the high-spin combinations orders too large near the axis.
-    Parity follows from the envelope.
+    Each spin component `$s$` takes `$r^{|m+s|}$`, which carries its
+    parity too.  Applied to the spin combinations and not to the
+    physical components, as the velocity's envelope is
+    (:func:`dnsjax.ic.random_field.generate_cylindrical`): the condition
+    is a cancellation *between* physical components, so enveloping them
+    separately would leave the high-spin combinations orders too large
+    near the axis.
     """
-    from jax import numpy as jnp
-
-    from dnsjax.geometries.wall_bounded.cylindrical import (
-        build_cylindrical_grid,
-        fourier,
-        get_norm2_cyl,
+    rs = np.asarray(flow.rs)
+    c_zz, c_rz, c_thz, c_rr, c_thth, c_rth = col
+    minus = c_rr - c_thth
+    c_rr, c_thth, c_rth, c_rz, c_thz, c_zz = spin_to_phys_combos(
+        *(
+            c * rs ** abs(m + s)
+            for c, s in zip(
+                (
+                    c_zz,
+                    c_rz + 1j * c_thz,
+                    c_rz - 1j * c_thz,
+                    c_rr + c_thth,
+                    minus + 2j * c_rth,
+                    minus - 2j * c_rth,
+                ),
+                TENSOR_SPIN,
+                strict=True,
+            )
+        )
     )
-    from dnsjax.snapshot import assemble_local_shards
-
-    nx = params.res.nx
-    Nr = params.res.ny
-    nz = params.res.nz
-
-    rs, D1_even, D1_odd, _, y_weights, _, inv_r = build_cylindrical_grid(
-        Nr,
-        params.res.fd_order,
-        params.geo.wall_grid,
-        params.geo.grid_type,
-        params.geo.grid_stretch,
-    )
-    derived_params.wall_normal_grid = [float(v) for v in np.asarray(rs)]
-
-    rs_np = np.asarray(rs)
-    inv_r_np = np.asarray(inv_r)
-    D1_even_np = np.asarray(D1_even)
-    D1_odd_np = np.asarray(D1_odd)
-    yw_np = np.asarray(y_weights)
-    kz_np = real_harmonics(nx) * (2 * pi / params.geo.lx)  # axial
-    # Physical azimuthal wavenumbers m = m0 * harmonic over the wedge.
-    m_np = params.geo.m0 * complex_harmonics(nz)
-
-    decay = 1.0 - smoothness
-    # Filter in x = r^2 (an axis-regular field is analytic in it), then
-    # a wall window; the r^|m+s| envelopes below supply the axis
-    # behaviour and the parity, for the velocity and the tensor alike.
-    wn_filter = wall_normal_filter(rs_np**2, 1.0 - wall_smoothness)
-    window_base = 1.0 - rs_np
-
-    def fill_local(buf, m_start, n_m, kz_start, n_kz):
-        for li in range(n_m):
-            g2 = m_start + li
-            m_val = int(m_np[g2])
-            D1_v = D1_even_np if (m_val + 1) % 2 == 0 else D1_odd_np
-            # Axis-regularity envelope per spin weight s (u_z and the
-            # spin-0 tensor slots at s = 0, u_pm / c_z+- at s = +-1,
-            # c_+-+- at s = +-2).
-            env = {s: rs_np ** abs(m_val + s) for s in (0, 1, -1, 2, -2)}
-            for lj in range(n_kz):
-                g3 = kz_start + lj
-                if g2 == 0 and g3 == 0:
-                    # Mean mode: zero in both fields, ``buf``'s initial
-                    # value (the (0, 0) conservation laws are only
-                    # established for the Cartesian flows,
-                    # ``dnsjax.ic.mean_mode``); the laminar pair is added
-                    # below.
-                    continue
-                kz_val = kz_np[g3]
-                envelope = decay ** (abs(kz_val) + abs(m_val))
-                window_wall = scaled_wall_window(
-                    window_base, np.hypot(kz_val, m_val), wall_confinement
-                )
-                window_wn = window_wall**2
-
-                # ── Velocity (rows 0:3): the divergence-free pipe draw
-                # of ``generate_cylindrical`` (same windows, envelope
-                # and per-mode continuity closure). ──
-                if g3 == 0:
-                    col = hermitian_column(seed, g2, nz, Nr)
-                else:
-                    col = column_draw(seed, g2, g3, Nr)
-                col = real_product(col, wn_filter.T)
-                col[0] *= window_wall
-                col[1] *= window_wn
-                col[2] *= window_wn
-                cp = (col[1] + 1j * col[2]) * env[1]
-                cm = (col[1] - 1j * col[2]) * env[-1]
-                col[1] = (cp + cm) / 2
-                col[2] = (cp - cm) / 2j
-                col[0] *= env[0]
-                if kz_val != 0:
-                    div_perp = (
-                        real_product(col[1], D1_v.T)
-                        + inv_r_np * col[1]
-                        + 1j * m_val * inv_r_np * col[2]
-                    )
-                    col[0] = -div_perp / (1j * kz_val)
-                else:  # k_z = 0, so m != 0: close through u_theta
-                    col[2] = (
-                        1j
-                        * rs_np
-                        * (real_product(col[1], D1_v.T) + inv_r_np * col[1])
-                        / m_val
-                    )
-                col = normalize_mode(col, yw_np, envelope)
-                buf[0:3, :, li, lj] = col
-
-                # ── Conformation (rows 3:9): windowed, wall-vanishing
-                # noise, axis-enveloped in the spin basis. ──
-                if g3 == 0:
-                    ccol = hermitian_column(
-                        seed, g2, nz, Nr, rows=6, stream=(1,)
-                    )
-                else:
-                    ccol = column_draw(seed, g2, g3, Nr, rows=6, stream=(1,))
-                ccol = real_product(ccol, wn_filter.T) * window_wn
-                # Stored physical order (c_zz, c_rz, c_thz, c_rr,
-                # c_thth, c_rth) -> spin combos (the definitions of
-                # ``_viscoelastic_common.phys_combos_to_spin``, inlined
-                # in NumPy for this host-side per-mode loop) ->
-                # envelope by spin weight -> back.
-                c_zz, c_rz, c_thz = ccol[0], ccol[1], ccol[2]
-                c_rr, c_thth, c_rth = ccol[3], ccol[4], ccol[5]
-                c_zp = (c_rz + 1j * c_thz) * env[1]
-                c_zm = (c_rz - 1j * c_thz) * env[-1]
-                c_pm = (c_rr + c_thth) * env[0]
-                c_pp = ((c_rr - c_thth) + 2j * c_rth) * env[2]
-                c_mm = ((c_rr - c_thth) - 2j * c_rth) * env[-2]
-                d = (c_pp + c_mm) / 2  # = c_rr - c_theta_theta
-                ccol = np.stack(
-                    [
-                        c_zz * env[0],
-                        (c_zp + c_zm) / 2,
-                        -0.5j * (c_zp - c_zm),
-                        c_pm / 2 + d / 2,
-                        c_pm / 2 - d / 2,
-                        -0.5j * (c_pp - c_mm) / 2,
-                    ]
-                )
-                ccol = normalize_mode(ccol, yw_np, envelope)
-                buf[3:9, :, li, lj] = ccol
-
-    state = assemble_local_shards(fill_local)
-
-    # Rescale velocity and conformation noise separately.
-    vel_norm2 = get_norm2_cyl(state[:3], fourier.k_metric, y_weights)
-    conf_norm2 = get_norm2_conformation(state[3:], fourier.k_metric, y_weights)
-    state = jnp.concatenate(
-        [
-            state[:3] * (amplitude / vel_norm2**0.5),
-            state[3:] * (conf_amplitude / conf_norm2**0.5),
-        ]
-    )
-
-    # Add the laminar pair at the mean mode (total-field IC).
-    return state + init_state()
+    return np.stack([c_zz, c_rz, c_thz, c_rr, c_thth, c_rth])
 
 
 def init_random_state(
@@ -570,20 +409,34 @@ def init_random_state(
     seed: int,
     mean_flow: bool = False,
 ) -> Array:
-    """The random IC: :func:`generate_viscoelastic_pipe`.
+    """The random IC: a noisy velocity and a randomly stretched tensor.
 
-    Velocity and conformation noise on the laminar pair, the tensor's
-    amplitude ``init.random_conformation_amplitude``.  *mean_flow*
-    is deferred for this flow, so always false.
+    The velocity is :func:`dnsjax.ic.random_field.generate_cylindrical`'s
+    draw on the laminar profile, the tensor
+    :func:`.random_conformation` at
+    ``init.random_conformation_amplitude``.
+    *mean_flow* is deferred for this flow, so always false.
     """
-    return generate_viscoelastic_pipe(
-        amplitude,
+    velocity = generate_cylindrical(
+        amplitude, smoothness, wall_smoothness, wall_confinement, seed
+    )
+    rs = np.asarray(flow.rs)
+    laminar = init_state()
+    conformation = random_conformation(
+        laminar[3:],
         params.init.random_conformation_amplitude,
+        flow.rs,
+        flow.y_weights,
+        fourier.k_metric,
+        1.0 - rs,
+        # In r^2, in which an axis-regular field is analytic.
+        wall_normal_filter(rs**2, 1.0 - wall_smoothness),
         smoothness,
-        wall_smoothness,
         wall_confinement,
         seed,
+        _axis_envelope,
     )
+    return jnp.concatenate([laminar[:3] + velocity, conformation])
 
 
 def init_localized_rolls(

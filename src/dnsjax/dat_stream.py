@@ -18,7 +18,7 @@ made.
 """
 
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -62,6 +62,30 @@ def write_dat_header(path: Path, columns: list[str], width: int) -> None:
         f.write("#" + " ".join(padded) + "\n")
 
 
+class PositiveColumns:
+    """Warns, once per column, of a value that must stay positive.
+
+    *meanings* maps a column to what a value of zero or below says about
+    the run (``FlowSpec.positive_stats``); columns a row does not hold
+    are ignored.  :meth:`warning` only composes the message: the caller
+    prints it on the main process.
+    """
+
+    def __init__(self, meanings: Mapping[str, str]) -> None:
+        self._pending = dict(meanings)
+
+    def warning(self, row: Mapping[str, float], t: float) -> str | None:
+        """What to print for *row* at time *t*; ``None`` if nothing new."""
+        bad = [c for c in self._pending if c in row and float(row[c]) <= 0]
+        if not bad:
+            return None
+        return "\n".join(
+            f"WARNING: {c} = {float(row[c]):.3e} at t = {t:.6g}: "
+            f"{self._pending.pop(c)}  This is reported once."
+            for c in bad
+        )
+
+
 class DatStream:
     """One buffered ``.dat`` file with the columns ``t`` and *names*.
 
@@ -69,16 +93,23 @@ class DatStream:
     points; the main process alone writes.  :meth:`push` and
     :meth:`flush` return the message of the non-finite check, ``None``
     when all is well and on every other process: the caller aborts the
-    run on it.
+    run on it.  A flush also prints the warnings of *positive* for the
+    rows it writes.
     """
 
-    def __init__(self, path: str | Path, names: Iterable[str]) -> None:
+    def __init__(
+        self,
+        path: str | Path,
+        names: Iterable[str],
+        positive: PositiveColumns | None = None,
+    ) -> None:
         from jax import numpy as jnp
 
         from .sharding import sharding
 
         self.path = Path(path)
         self.names = list(names)
+        self._positive = positive or PositiveColumns({})
         columns = ["t", *self.names]
         self._digits = params.outs.stats_precision - 1
         self._width = max(
@@ -126,6 +157,10 @@ class DatStream:
                 )
             f.flush()
             os.fsync(f.fileno())
+        for t, row in zip(times, data, strict=True):
+            named = dict(zip(self.names, row, strict=True))
+            if (warning := self._positive.warning(named, t)) is not None:
+                print(warning, flush=True)
         finite = np.isfinite(data)
         if not check or finite.all():
             return None

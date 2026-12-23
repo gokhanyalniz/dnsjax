@@ -131,18 +131,34 @@ class _Geometry:
 
 
 class _Initiation:
-    """``[init]``: the sPTT random IC's tensor amplitude."""
+    """``[init]``: the amplitude of the sPTT random IC's stretch."""
 
     # Radially windowed to zero at the walls (the pipe's one, the
     # annulus's two), which keep their laminar conformation; shares the
     # velocity draw's ``random_smoothness`` /
     # ``random_wall_smoothness`` / ``random_wall_confinement`` shaping.
     random_conformation_amplitude: float = Field(
-        default=700.0,
+        default=0.0,
         description=(
-            "Amplitude of the random symmetric-tensor perturbation "
-            "added to the laminar conformation in the viscoelastic "
-            "random IC."
+            "Norm of the random symmetric tensor n that stretches the "
+            "laminar conformation, [c + (I + n) c (I + n)] / 2, in the "
+            "viscoelastic random IC: a relative change, which keeps the "
+            "conformation positive definite. 0 starts from the laminar "
+            "one."
+        ),
+    )
+
+
+class _Outputs:
+    """``[outs]``: what the sPTT flows add to ``stats.dat``."""
+
+    conformation_eig_min: bool = Field(
+        default=True,
+        description=(
+            "Record the conformation tensor's smallest eigenvalue "
+            "(c_eig_min in stats.dat) and warn the first time it is not "
+            "positive, which an under-resolved run alone reaches. False "
+            "drops both."
         ),
     )
 
@@ -160,4 +176,5 @@ FIELDS: dict[str, dict[str, tuple[object, FieldInfo]]] = {
     "phys": _fields(_Physics),
     "geo": _fields(_Geometry),
     "init": _fields(_Initiation),
+    "outs": _fields(_Outputs),
 }

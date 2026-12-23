@@ -20,6 +20,11 @@ The rheology defaults ``beta = 0.8``, ``epsilon = 1e-3`` and
 ``kappa = 5e-5`` are those of Lellep, Linkmann & Morozov, *Proc. Natl.
 Acad. Sci. USA* **121**, e2318851121 (2024), shared with
 ``viscoelastic-dean``.
+
+The random start's velocity amplitude is 0.01, a tenth of the other
+flows': at this Reynolds number and ``kappa`` a start of 0.03 or 0.1
+loses the conformation's positive definiteness on the coarse grids
+measured (``lab/docs/design/viscoelastic.md``, "The random start").
 """
 
 from math import pi
@@ -85,6 +90,17 @@ COMPONENT_PARITY: tuple[bool, ...] = (
 )
 
 
+#: ``FlowSpec.positive_stats`` of both sPTT flows.
+POSITIVE_STATS: dict[str, str] = {
+    "c_eig_min": (
+        "the conformation tensor is no longer positive definite.  The "
+        "equations keep it so, so the run is under-resolved: refine the "
+        "grid, raise phys.kappa or start from less noise "
+        "(outs.conformation_eig_min = false drops this check)."
+    ),
+}
+
+
 def solvent_viscosity(params) -> float:
     """The solvent's share ``beta/re`` of the viscosity.
 
@@ -123,7 +139,9 @@ SPEC = FlowSpec(
         FieldSpec("phys", "beta", default=0.8),
         FieldSpec("phys", "epsilon", default=0.001),
         FieldSpec("phys", "kappa", default=5.0e-5),
+        FieldSpec("init", "random_amplitude", default=0.01),
         FieldSpec("init", "random_conformation_amplitude"),
+        FieldSpec("outs", "conformation_eig_min"),
     ),
     deferred=(DEFERRED_TILT, DEFERRED_MEAN_FLOW, DEFERRED_LOWRES_PRESSURE),
     grid_type_default=_grid_default,
@@ -132,4 +150,5 @@ SPEC = FlowSpec(
     rehydrate=_rehydrate,
     viscosity=solvent_viscosity,
     component_parity=COMPONENT_PARITY,
+    positive_stats=POSITIVE_STATS,
 )

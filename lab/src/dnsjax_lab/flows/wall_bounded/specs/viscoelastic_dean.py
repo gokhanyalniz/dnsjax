@@ -24,6 +24,7 @@ from dnsjax.flows.wall_bounded.specs._family import (
 from dnsjax_lab.flows.wall_bounded.specs.viscoelastic_pipe import (
     COMPONENT_PARITY,
     COMPONENTS,
+    POSITIVE_STATS,
     solvent_viscosity,
 )
 
@@ -72,6 +73,7 @@ SPEC = FlowSpec(
         FieldSpec("phys", "kappa", default=5.0e-5),
         FieldSpec("phys", "block_mean_spanwise_velocity"),
         FieldSpec("init", "random_conformation_amplitude"),
+        FieldSpec("outs", "conformation_eig_min"),
     ),
     deferred=(DEFERRED_TILT, DEFERRED_MEAN_FLOW, DEFERRED_LOWRES_PRESSURE),
     grid_type_default="cgl",
@@ -79,4 +81,5 @@ SPEC = FlowSpec(
     rehydrate=_rehydrate,
     viscosity=solvent_viscosity,
     component_parity=COMPONENT_PARITY,
+    positive_stats=POSITIVE_STATS,
 )

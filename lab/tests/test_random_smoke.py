@@ -116,7 +116,7 @@ SYSTEMS: list[dict] = [
             "--phys.el",
             "0.02",
             "--init.random_conformation_amplitude",
-            "10",
+            "0.1",
             "--geo.lz",
             "5",
         ],
@@ -138,7 +138,7 @@ SYSTEMS: list[dict] = [
             "--phys.el",
             "0.02",
             "--init.random_conformation_amplitude",
-            "10",
+            "0.1",
             "--geo.lz",
             "5",
         ],
@@ -148,14 +148,12 @@ SYSTEMS: list[dict] = [
         # + 6 conformation-tensor) driven through the full coupled
         # nonlinear path (advection Christoffels, stretching, relaxation,
         # polymer-stress divergence).  Total-field IC = analytical laminar
-        # pair + windowed tensor noise (``random_conformation_amplitude``).
+        # pair, its tensor stretched (``random_conformation_amplitude``).
         # Re = wi/el is derived (no --phys.re).  The kappa > 0 default
         # also builds the conformation Helmholtz operator (``Hc_op``).
-        # wi = el = 20 (Re = 1) and a reduced conformation-noise amplitude
-        # (10, against the default 700) keep the coupled system stable at
-        # the coarse smoke resolution -- the default wi = 105 with the
-        # full noise is a genuinely stiff elastic instability on a 32^3
-        # grid, not a solver defect.
+        # wi = el = 20 (Re = 1) and a stretch of 0.1 (the default is
+        # none) keep the tensor positive definite on a coarse grid
+        # (lab/docs/design/viscoelastic.md, "The random start").
         "name": "viscoelastic-dean",
         "args": [
             "--phys.system",
@@ -165,7 +163,7 @@ SYSTEMS: list[dict] = [
             "--phys.el",
             "20",
             "--init.random_conformation_amplitude",
-            "10",
+            "0.1",
             "--geo.lz",
             "5",
         ],
@@ -182,7 +180,7 @@ SYSTEMS: list[dict] = [
             "--phys.el",
             "20",
             "--init.random_conformation_amplitude",
-            "10",
+            "0.1",
             "--geo.lz",
             "5",
         ],
@@ -212,7 +210,7 @@ SYSTEMS: list[dict] = [
             "--phys.el",
             "20",
             "--init.random_conformation_amplitude",
-            "10",
+            "0.1",
             "--geo.lz",
             "5",
             "--solver.backend",
@@ -238,7 +236,7 @@ SYSTEMS: list[dict] = [
             "--phys.el",
             "0.02",
             "--init.random_conformation_amplitude",
-            "10",
+            "0.1",
             "--geo.lz",
             "5",
             "--solver.backend",
@@ -305,7 +303,7 @@ SYSTEMS: list[dict] = [
             "--phys.el",
             "0.02",
             "--init.random_conformation_amplitude",
-            "10",
+            "0.1",
             "--geo.lz",
             "5",
             "--step.scheme",
@@ -329,7 +327,7 @@ SYSTEMS: list[dict] = [
             "--phys.el",
             "20",
             "--init.random_conformation_amplitude",
-            "10",
+            "0.1",
             "--geo.lz",
             "5",
             "--step.scheme",

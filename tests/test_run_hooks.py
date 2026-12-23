@@ -35,7 +35,9 @@ random IC, a snapshot every two):
 A fifth check drives a :class:`dnsjax.dat_stream.DatStream` alone, in a
 subprocess: the rows reach the file when the buffer fills and not
 before; a non-finite value among them is reported by column and time,
-its row written all the same; an unchecked flush reports nothing.
+its row written all the same; an unchecked flush reports nothing; and a
+column that must stay positive is warned of once, at its first value of
+zero or below.
 
 Run::
 
@@ -320,6 +322,20 @@ assert stream.flush() is None and len(lines()) == 4, "a row came twice"
 assert stream.push(np.array([np.inf, 6.0]), 1.5) is None
 assert stream.flush(check=False) is None
 np.testing.assert_array_equal(rows()[3:], [[1.5, np.inf, 6]])
+
+import contextlib, io
+from dnsjax.dat_stream import PositiveColumns
+watch = PositiveColumns({"b": "B is gone.", "absent": "never read"})
+stream = DatStream("watched.dat", ["a", "b"], watch)
+said = io.StringIO()
+with contextlib.redirect_stdout(said):
+    for t, b in ((0.0, 2.0), (0.5, 1.0), (1.0, 0.0), (1.5, -3.0)):
+        assert stream.push(np.array([-1.0, b]), t) is None
+    assert stream.flush() is None
+said = said.getvalue()
+assert said.count("WARNING") == 1, said
+assert "b = 0.000e+00 at t = 1: B is gone." in said, said
+assert watch.warning({"b": -1.0}, 2.0) is None, "a column warned twice"
 """
 
 

@@ -135,13 +135,13 @@ SYS_ARGS: dict[str, dict[str, float]] = {
     "viscoelastic-dean": {
         "phys.wi": 20.0,
         "phys.el": 20.0,
-        "init.random_conformation_amplitude": 10.0,
+        "init.random_conformation_amplitude": 0.1,
         "geo.lx": 5.0,
     },
     "viscoelastic-pipe": {
         "phys.wi": 20.0,
         "phys.el": 0.02,
-        "init.random_conformation_amplitude": 10.0,
+        "init.random_conformation_amplitude": 0.1,
         "geo.lx": 5.0,
     },
 }

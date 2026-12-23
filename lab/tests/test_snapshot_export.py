@@ -118,7 +118,7 @@ def _viscoelastic_dean(state, probe, outdir):
 
 #: re = wi/el = 1 (derived) for both sPTT flows.
 _SPTT = {"wi": 5.0, "el": 5.0}
-_CONF = {"random_conformation_amplitude": 10.0}
+_CONF = {"random_conformation_amplitude": 0.1}
 
 CASES: list[dict] = [
     {

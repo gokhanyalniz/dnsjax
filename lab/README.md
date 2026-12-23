@@ -98,6 +98,14 @@ solver's flows and the lab's: [`tests/README.md`](../tests/README.md).
   the velocity profile; the defect, not small at the defaults, is
   measured in
   [The laminar defect](docs/design/viscoelastic.md#the-laminar-defect).
+- **An under-resolved sPTT run loses the conformation's positive
+  definiteness.** The equations preserve it; the scheme, which steps the
+  tensor's components, preserves it to truncation error only, and a run
+  that loses it can stop on the corrector's or the non-finite check.
+  `stats.dat` records the smallest eigenvalue (`c_eig_min`) and the run
+  warns the first time it is not positive; a finer grid, a larger
+  `phys.kappa` or a weaker start delays the loss
+  ([The random start](docs/design/viscoelastic.md#the-random-start)).
 
 ## References
 

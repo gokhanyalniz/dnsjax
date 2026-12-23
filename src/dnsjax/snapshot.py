@@ -985,8 +985,8 @@ def _n_components() -> int:
     return spec_for(params.phys.system).n_components
 
 
-def _padded_local_shape() -> tuple[int, ...]:
-    """Padded per-device vector shape for the current mesh.
+def _padded_local_shape(n_components: int) -> tuple[int, ...]:
+    """Padded per-device shape of *n_components* fields on the mesh.
 
     The buffers :func:`assemble_local_shards` fills.  Each sharded axis
     (``kz`` by ``np0``, ``kx`` by ``np1``) is divided by its mesh axis
@@ -994,10 +994,9 @@ def _padded_local_shape() -> tuple[int, ...]:
     """
     local_kz = sharding.nz_spec // sharding.np0
     local_kx = sharding.nx_spec // sharding.np1
-    nc = _n_components()
     if _is_periodic():
-        return (nc, params.res.ny - 1, local_kz, local_kx)
-    return (nc, params.res.ny, local_kz, local_kx)
+        return (n_components, params.res.ny - 1, local_kz, local_kx)
+    return (n_components, params.res.ny, local_kz, local_kx)
 
 
 def _shard_device_index(shard) -> int:
@@ -1029,6 +1028,7 @@ def _np_dtype(name: str) -> np.dtype:
 
 def assemble_local_shards(
     fill_local: Callable[[np.ndarray, int, int, int, int], None],
+    n_components: int | None = None,
 ) -> Array:
     r"""Assemble a sharded spectral state from per-device-generated shards.
 
@@ -1054,9 +1054,14 @@ def assemble_local_shards(
     fill_local:
         Callback filling one device's local buffer, of the configured
         complex type, in place.
+    n_components:
+        Fields to assemble: the flow's whole state when ``None``; 3 for
+        a velocity alone, whatever else the flow evolves.
     """
+    if n_components is None:
+        n_components = _n_components()
     dtype = _np_dtype(_zarr3_dtype_name())
-    local_shape = _padded_local_shape()
+    local_shape = _padded_local_shape(n_components)
     per_device: list[Array] = []
     for device in jax.local_devices():
         flat_idx = _mesh_device_index(device)
@@ -1065,7 +1070,7 @@ def assemble_local_shards(
         fill_local(buf, kz_start, nkz, kx_start, nkx)
         per_device.append(jax.device_put(buf, device))
     return jax.make_array_from_single_device_arrays(
-        (_n_components(), *sharding.spec_shape),
+        (n_components, *sharding.spec_shape),
         NamedSharding(sharding.mesh, sharding.spec_vector_shard),
         per_device,
     )

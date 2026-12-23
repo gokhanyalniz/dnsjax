@@ -109,8 +109,11 @@ In the pipe that spin weight also fixes the axis parity,
 docstring.  The annulus has no axis and ignores it.
 """
 
+from collections.abc import Callable
+from math import pi
+
 import numpy as np
-from jax import Array
+from jax import Array, jit
 from jax import numpy as jnp
 
 from dnsjax.fd import fornberg_weights
@@ -118,6 +121,15 @@ from dnsjax.geometries.wall_bounded._base import (
     extract_mean_mode,
     get_norm2,
 )
+from dnsjax.harmonics import complex_harmonics, real_harmonics
+from dnsjax.ic.random_field import (
+    column_draw,
+    hermitian_column,
+    normalize_mode,
+    real_product,
+    scaled_wall_window,
+)
+from dnsjax.operators import phys_to_spec_2d, spec_to_phys_2d
 from dnsjax.parameters import derived_params, params
 
 # ── Component counts and spin weights ───────────────────────────────
@@ -333,6 +345,95 @@ def get_norm2_conformation(
 # ── The polymer's statistics ────────────────────────────────────────
 
 
+def smallest_eigenvalue(tensor: Array) -> Array:
+    r"""Smallest eigenvalue of symmetric 3x3 tensors, elementwise.
+
+    *tensor* is ``(6, ...)`` in the stored order, physical space; the
+    result drops the leading axis.  Its error is round-off on the
+    *largest* eigenvalue: where the two largest lie close the smallest is
+    read off the characteristic cubic, elsewhere from the 2x2 block left
+    over by the largest one's eigenvector, as the cubic alone loses half
+    the digits there.  Elementwise arithmetic, so it needs no batched
+    LAPACK call and runs on sharded fields as they are.
+    """
+    zz, rz, tz, rr, tt, rt = tensor
+    third = (rr + tt + zz) / 3
+    dr, dt, dz = rr - third, tt - third, zz - third
+    size = jnp.sqrt((dr**2 + dt**2 + dz**2 + 2 * (rz**2 + tz**2 + rt**2)) / 6)
+    tiny = jnp.finfo(size.dtype).tiny ** 0.25
+    scale = jnp.maximum(size, tiny)
+    det = (
+        dr * (dt * dz - tz**2)
+        - rt * (rt * dz - tz * rz)
+        + rz * (rt * tz - dt * rz)
+    )
+    half_det = jnp.clip(det / (2 * scale**3), -1.0, 1.0)
+    angle = jnp.arccos(half_det) / 3
+    cubic = third + 2 * size * jnp.cos(angle + 2 * pi / 3)
+    largest = third + 2 * size * jnp.cos(angle)
+
+    # The largest one's eigenvector: the longest cross product of two
+    # rows of the shifted tensor.
+    rows = (
+        (rr - largest, rt, rz),
+        (rt, tt - largest, tz),
+        (rz, tz, zz - largest),
+    )
+    crosses = [_cross(rows[i], rows[j]) for i, j in ((0, 1), (0, 2), (1, 2))]
+    v, length = crosses[0], _dot(crosses[0], crosses[0])
+    for other in crosses[1:]:
+        longer = _dot(other, other) > length
+        v = [jnp.where(longer, b, a) for a, b in zip(v, other, strict=True)]
+        length = jnp.where(longer, _dot(other, other), length)
+    v = _unit(v)
+    # Two directions across it, and the tensor's block on them.
+    zero = jnp.zeros_like(rr)
+    along_r = jnp.abs(v[0]) > 0.6
+    p = _unit(
+        [
+            jnp.where(along_r, -v[1], zero),
+            jnp.where(along_r, v[0], -v[2]),
+            jnp.where(along_r, zero, v[1]),
+        ]
+    )
+    q = _cross(v, p)
+    on_p = [_dot(row, p) for row in ((rr, rt, rz), (rt, tt, tz), (rz, tz, zz))]
+    on_q = [_dot(row, q) for row in ((rr, rt, rz), (rt, tt, tz), (rz, tz, zz))]
+    pp, pq, qq = _dot(p, on_p), _dot(q, on_p), _dot(q, on_q)
+    block = (pp + qq) / 2 - jnp.sqrt(((pp - qq) / 2) ** 2 + pq**2)
+    return jnp.where(size <= tiny, third, jnp.where(det > 0, block, cubic))
+
+
+def _dot(a, b) -> Array:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _cross(a, b) -> tuple[Array, Array, Array]:
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def _unit(a) -> list[Array]:
+    length = jnp.sqrt(_dot(a, a))
+    length = jnp.where(length > 0, length, 1.0)
+    return [x / length for x in a]
+
+
+def conformation_eig_min(conformation: Array) -> Array:
+    """Smallest eigenvalue of the tensor over the nonlinear term's grid.
+
+    *conformation* is spectral, physical components; six inverse
+    transforms.  The wall-normal padding rows of that grid, zero in every
+    field, are left out.
+    """
+    lowest = smallest_eigenvalue(spec_to_phys_2d(conformation))
+    row = jnp.arange(lowest.shape[0])[:, None, None]
+    return jnp.min(jnp.where(row < params.res.ny, lowest, jnp.inf))
+
+
 def polymer_columns(
     state: Array,
     div_c: tuple[Array, Array, Array],
@@ -350,7 +451,9 @@ def polymer_columns(
       `$I = D_s - W_p$` (`$W_p < 0$`: the polymer drains it).
     - `$\langle\mathrm{tr}\,\mathbf{c}\rangle$` and the elastic
       energy `$E_p = \tfrac{1-\beta}{2\,\mathrm{Re}\,\mathrm{Wi}}
-      (\langle\mathrm{tr}\,\mathbf{c}\rangle - 3)$`.
+      (\langle\mathrm{tr}\,\mathbf{c}\rangle - 3)$`;
+    - with ``outs.conformation_eig_min``, ``c_eig_min``:
+      :func:`conformation_eig_min`, which the equations keep positive.
     """
     volfac = derived_params.volume_fac
     coef = (1.0 - params.phys.beta) / (params.phys.re * params.phys.wi)
@@ -362,11 +465,128 @@ def polymer_columns(
     mean = extract_mean_mode(state[3:])  # (6, Nr)
     trace = (mean[0] + mean[3] + mean[4]).real  # c_zz + c_rr + c_thth
     mean_trace = jnp.dot(y_weights, trace) / volfac
-    return {
+    columns = {
         "W_p": coef * jnp.dot(y_weights, work) / volfac,
         "E_p": coef / 2.0 * (mean_trace - 3.0),
         "TrC": mean_trace,
     }
+    if params.outs.conformation_eig_min:
+        columns["c_eig_min"] = conformation_eig_min(state[3:])
+    return columns
+
+
+# ── Random start of the conformation ────────────────────────────────
+
+#: Where the tensor's ``(i, j)`` entry, ``i, j`` over `$(r, \theta, z)$`,
+#: sits in the stored order, and the entry each stored component is.
+_ENTRY = ((3, 5, 1), (5, 4, 2), (1, 2, 0))
+_STORED = ((2, 2), (0, 2), (1, 2), (0, 0), (1, 1), (0, 1))
+
+
+@jit
+def _stretched(tensor: Array, noise: Array) -> Array:
+    r"""`$[\mathbf{c} + (I + \mathbf{n})\,\mathbf{c}\,(I + \mathbf{n})]/2$`.
+
+    Spectral fields in and out.
+    """
+    c, n = spec_to_phys_2d(tensor), spec_to_phys_2d(noise)
+    s = [[n[_ENTRY[i][j]] + (i == j) for j in range(3)] for i in range(3)]
+    left = [
+        [sum(s[i][k] * c[_ENTRY[k][j]] for k in range(3)) for j in range(3)]
+        for i in range(3)
+    ]
+    stretched = phys_to_spec_2d(
+        jnp.stack(
+            [sum(left[i][k] * s[k][j] for k in range(3)) for i, j in _STORED]
+        )
+    )
+    return (tensor + stretched) / 2
+
+
+def random_conformation(
+    laminar: Array,
+    amplitude: float,
+    nodes: Array,
+    y_weights: Array,
+    k_metric: Array,
+    window_base: np.ndarray,
+    wn_filter: np.ndarray,
+    smoothness: float,
+    wall_confinement: float,
+    seed: int,
+    envelope: Callable[[np.ndarray, int], np.ndarray] | None = None,
+) -> Array:
+    r"""The laminar conformation under a random stretch.
+
+    `$[\mathbf{c} + (I + \mathbf{n})\,\mathbf{c}\,(I + \mathbf{n})]/2$`
+    for the *laminar* `$\mathbf{c}$` and a random symmetric
+    `$\mathbf{n}$`.  The congruence is never indefinite, but singular
+    where `$I + \mathbf{n}$` is; the average with `$\mathbf{c}$` keeps
+    every eigenvalue above half of `$\mathbf{c}$`'s smallest there, so
+    the result is positive definite at any *amplitude*.  `$\mathbf{n}$`
+    holds the lower half of the stored modes, so the product lies in
+    the stored ones and nothing is truncated: this holds at every
+    `$(\theta, z)$`, not on the grid alone.
+
+    *laminar* and the result are ``(6, N_r, N_m, N_kz)``, the physical
+    components `$(c_{zz}, c_{rz}, c_{\theta z}, c_{rr},
+    c_{\theta\theta}, c_{r\theta})$`.  Those of `$\mathbf{n}$` are each
+    the transform of a real field, drawn, filtered (*wn_filter*) and
+    windowed (*window_base* narrowed to the mode, squared) as the
+    velocity's wall-normal component is (:mod:`dnsjax.ic.random_field`),
+    then passed through *envelope* ``(column, m)``, if any.
+    `$\mathbf{n}$` vanishes at the walls, which keep their laminar
+    values, and :func:`get_norm2_conformation` of it is *amplitude*
+    squared, so *amplitude* is a relative change.  Built per device; at
+    *amplitude* 0 the result is *laminar* itself.
+    """
+    from dnsjax.snapshot import assemble_local_shards
+
+    if amplitude == 0:
+        return laminar
+    n_theta, n = params.res.nz, len(nodes)
+    half_m, half_kz = (n_theta // 2 - 1) // 2, (params.res.nx // 2 - 1) // 2
+    if half_m == half_kz == 0:
+        raise ValueError(
+            "init.random_conformation_amplitude needs res.ntheta or res.nz "
+            "of at least 6: the stretch takes the lower half of the modes."
+        )
+    weights = np.asarray(y_weights)
+    kz = real_harmonics(params.res.nx) * (2 * pi / params.geo.lx)
+    # Physical azimuthal wavenumbers m = m0 * harmonic over the wedge.
+    harmonic = complex_harmonics(n_theta)
+    m = params.geo.m0 * harmonic
+    decay = 1.0 - smoothness
+
+    def fill_local(buf, m_start, n_m, kz_start, n_kz):
+        for li in range(n_m):
+            for lj in range(n_kz):
+                i, j = m_start + li, kz_start + lj
+                if i == j == 0 or abs(harmonic[i]) > half_m or j > half_kz:
+                    continue
+                # A stream of its own, apart from the velocity's draw at
+                # the same mode and seed.
+                if j == 0:
+                    col = hermitian_column(
+                        seed, i, n_theta, n, rows=N_TENSOR, stream=(1,)
+                    )
+                else:
+                    col = column_draw(
+                        seed, i, j, n, rows=N_TENSOR, stream=(1,)
+                    )
+                window = scaled_wall_window(
+                    window_base, np.hypot(kz[j], m[i]), wall_confinement
+                )
+                col = real_product(col, wn_filter.T) * window**2
+                if envelope is not None:
+                    col = envelope(col, int(m[i]))
+                buf[:, :, li, lj] = normalize_mode(
+                    col, weights, decay ** (abs(kz[j]) + abs(m[i]))
+                )
+
+    noise = assemble_local_shards(fill_local, N_TENSOR)
+    norm2 = get_norm2_conformation(noise, k_metric, y_weights)
+    return _stretched(laminar, noise * (amplitude / norm2**0.5))
 
 
 # ── Spectral tensor divergence (the curvature terms) ────────────────

@@ -26,7 +26,8 @@ paths:
 - A core field reaches the CLI, TOML and `--help` only through a
   surface. One every flow takes unchanged goes in
   `flows.registry.GLOBAL_FIELDS`, the only fields the bare `--help`
-  lists; any other gets a `FieldSpec` in each spec that takes it, and a
+  lists (a spec names one again only to give it a default of its own);
+  any other gets a `FieldSpec` in each spec that takes it, and a
   `DeferredSpec` where it is planned but missing. A field added to an
   extension model needs nothing more, but a new entry point's own
   section goes in `own_extensions`, or its bare `--help` omits it.

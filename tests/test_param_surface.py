@@ -46,6 +46,7 @@ sys.stdout.reconfigure(line_buffering=True)
 
 
 def case_coherence() -> None:
+    from dnsjax.flow_spec import UNSET, FieldSpec
     from dnsjax.flows import registry as R
     from dnsjax.parameters import Parameters
 
@@ -81,16 +82,20 @@ def case_coherence() -> None:
                 f"{system}: unique public name {key}",
             )
             publics.add(key)
-        # Global fields are never re-declared by a spec.
-        overlap = set(spec.field_map) & set(R.GLOBAL_FIELDS)
-        check(not overlap, f"{system}: no global overlap", overlap)
+        # A spec re-declares a global field for its default alone.
+        for key in set(spec.field_map) & set(R.GLOBAL_FIELDS):
+            fs = spec.field_map[key]
+            check(
+                fs == FieldSpec(*key, default=fs.default)
+                and fs.default is not UNSET,
+                f"{system}: {key} is global, so listed for its default",
+                fs,
+            )
 
     # A field every flow carries unchanged (no alias, default,
     # description or choices of its own) is global: listed per spec
     # instead, the bare --help, which shows the global fields alone,
     # would never show it.
-    from dnsjax.flow_spec import FieldSpec
-
     unchanged_everywhere = sorted(
         f"{section}.{name}"
         for section, model in models.items()

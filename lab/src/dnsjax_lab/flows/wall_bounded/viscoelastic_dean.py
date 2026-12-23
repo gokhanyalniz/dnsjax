@@ -63,23 +63,14 @@ Measurements and rejected alternatives: ``lab/docs/design/viscoelastic.md``.
 """
 
 from dataclasses import dataclass
-from math import pi
 
 import numpy as np
 from jax import Array, jit
 from jax import numpy as jnp
 
 from dnsjax.geometries.wall_bounded.annular import DRIVING_KEY_Z
-from dnsjax.harmonics import complex_harmonics, real_harmonics
 from dnsjax.ic.localized_rolls import generate_annular_rolls
-from dnsjax.ic.random_field import (
-    column_draw,
-    hermitian_column,
-    normalize_mode,
-    real_product,
-    scaled_wall_window,
-    wall_normal_filter,
-)
+from dnsjax.ic.random_field import generate_annular, wall_normal_filter
 from dnsjax.parameters import derived_params, params
 from dnsjax.sharding import register_dataclass_pytree, sharding
 from dnsjax_lab.geometries.wall_bounded._annular_forced import (
@@ -92,6 +83,7 @@ from dnsjax_lab.geometries.wall_bounded._total_field import (
 )
 from dnsjax_lab.geometries.wall_bounded._viscoelastic_common import (
     polymer_columns,
+    random_conformation,
 )
 from dnsjax_lab.geometries.wall_bounded.annular_viscoelastic import (
     Fourier,
@@ -100,7 +92,6 @@ from dnsjax_lab.geometries.wall_bounded.annular_viscoelastic import (
     build_viscoelastic_stepper,
     fourier,
     from_solver_basis,  # noqa: F401 — re-exported (basis boundary)
-    get_norm2_conformation,
     to_solver_basis,  # noqa: F401 — re-exported (basis boundary)
     viscoelastic_laminar_profiles,
 )
@@ -272,143 +263,13 @@ def get_driving(state: Array) -> dict[str, Array]:
 # ── Initial conditions ───────────────────────────────────────────
 
 
-def add_viscoelastic_laminar(vel_state: Array) -> Array:
-    r"""Turn a velocity perturbation into a viscoelastic Dean total state.
+def add_viscoelastic_laminar(velocity: Array) -> Array:
+    """A velocity perturbation on the laminar pair of :func:`init_state`.
 
-    The annular counterpart of the pipe's
-    ``add_viscoelastic_pipe_laminar``
-    (:mod:`~dnsjax_lab.flows.wall_bounded.viscoelastic_pipe`), on this
-    flow's laminar pair (:func:`init_state`'s).
+    Returns the 9-component total field, its conformation the laminar
+    one.
     """
-    laminar = init_state()
-    return jnp.concatenate([vel_state + laminar[:3], laminar[3:]])
-
-
-# Viscoelastic conformation noise: drawn as in the viscoelastic pipe
-# (the comment above ``viscoelastic_pipe.generate_viscoelastic_pipe``).
-
-
-def generate_viscoelastic_dean(
-    amplitude: float,
-    conf_amplitude: float,
-    smoothness: float,
-    wall_smoothness: float,
-    wall_confinement: float,
-    seed: int,
-) -> Array:
-    r"""Random 9-component IC for viscoelastic (sPTT) Dean flow.
-
-    Built as the pipe's ``generate_viscoelastic_pipe``
-    (:mod:`~dnsjax_lab.flows.wall_bounded.viscoelastic_pipe`), from the
-    divergence-free annular draw of :func:`generate_annular` (rows
-    ``0:3``) and the annular laminar pair, with conformation noise that
-    vanishes at both walls and needs no axis envelope.
-    """
-    from jax import numpy as jnp
-
-    from dnsjax.geometries.wall_bounded.annular import (
-        build_annular_grid,
-        fourier,
-        get_norm2_annular,
-    )
-    from dnsjax.snapshot import assemble_local_shards
-
-    nx = params.res.nx
-    Nr = params.res.ny
-    nz = params.res.nz
-    r1 = derived_params.r_inner
-    r2 = derived_params.r_outer
-    rs, D1, _, y_weights, inv_r = build_annular_grid(
-        Nr,
-        params.res.fd_order,
-        params.geo.wall_grid,
-        params.geo.grid_type,
-        params.geo.grid_stretch,
-        r_inner=r1,
-        r_outer=r2,
-    )
-    derived_params.wall_normal_grid = [float(v) for v in np.asarray(rs)]
-
-    rs_np = np.asarray(rs)
-    inv_r_np = np.asarray(inv_r)
-    D1_np = np.asarray(D1)
-    yw_np = np.asarray(y_weights)
-    kz_np = real_harmonics(nx) * (2 * pi / params.geo.lx)  # axial
-    # Physical azimuthal wavenumbers m = m0 * harmonic over the wedge,
-    # as in ``generate_annular`` (which says why).
-    m_np = params.geo.m0 * complex_harmonics(nz)
-
-    decay = 1.0 - smoothness
-    wn_filter = wall_normal_filter(rs_np, 1.0 - wall_smoothness)
-    window_base = (rs_np - r1) * (r2 - rs_np)
-    window_base = window_base / np.max(window_base)
-
-    def fill_local(buf, m_start, n_m, kz_start, n_kz):
-        for li in range(n_m):
-            g2 = m_start + li
-            m_val = int(m_np[g2])
-            for lj in range(n_kz):
-                g3 = kz_start + lj
-                if g2 == 0 and g3 == 0:
-                    # Mean mode: zero in both fields, as in
-                    # ``generate_viscoelastic_pipe``.
-                    continue
-                kz_val = kz_np[g3]
-                envelope = decay ** (abs(kz_val) + abs(m_val))
-                window_lin = scaled_wall_window(
-                    window_base, np.hypot(kz_val, m_val), wall_confinement
-                )
-                window_wn = window_lin**2
-
-                # Velocity (rows 0:3): divergence-free draw.
-                if g3 == 0:
-                    vcol = hermitian_column(seed, g2, nz, Nr)
-                else:
-                    vcol = column_draw(seed, g2, g3, Nr)
-                vcol = real_product(vcol, wn_filter.T)
-                vcol[0] *= window_lin
-                vcol[1] *= window_wn
-                vcol[2] *= window_wn
-                # Close continuity per mode against the annular
-                # divergence, exactly as :func:`generate_annular` does
-                # (same operator, same r-diagonal coefficients).
-                if kz_val != 0:
-                    div_perp = (
-                        real_product(vcol[1], D1_np.T)
-                        + inv_r_np * vcol[1]
-                        + 1j * m_val * inv_r_np * vcol[2]
-                    )
-                    vcol[0] = -div_perp / (1j * kz_val)
-                else:
-                    # k_z = 0 (so m != 0): u_z drops out; close through
-                    # u_theta.
-                    d1_v = real_product(vcol[1], D1_np.T)
-                    vcol[2] = 1j * rs_np * (d1_v + inv_r_np * vcol[1]) / m_val
-                vcol = normalize_mode(vcol, yw_np, envelope)
-                buf[0:3, :, li, lj] = vcol
-
-                # Conformation (rows 3:9): windowed, wall-vanishing noise.
-                if g3 == 0:
-                    ccol = hermitian_column(
-                        seed, g2, nz, Nr, rows=6, stream=(1,)
-                    )
-                else:
-                    ccol = column_draw(seed, g2, g3, Nr, rows=6, stream=(1,))
-                ccol = real_product(ccol, wn_filter.T) * window_wn
-                ccol = normalize_mode(ccol, yw_np, envelope)
-                buf[3:9, :, li, lj] = ccol
-
-    state = assemble_local_shards(fill_local)
-
-    # Rescale velocity and conformation noise separately.
-    vel_norm2 = get_norm2_annular(state[:3], fourier.k_metric, y_weights)
-    conf_norm2 = get_norm2_conformation(state[3:], fourier.k_metric, y_weights)
-    scale_v = amplitude / vel_norm2**0.5
-    scale_c = conf_amplitude / conf_norm2**0.5
-    state = jnp.concatenate([state[:3] * scale_v, state[3:] * scale_c])
-
-    # Add the laminar pair at the mean mode (total-field IC).
-    return state + init_state()
+    return init_state().at[:3].add(velocity)
 
 
 def init_random_state(
@@ -419,20 +280,33 @@ def init_random_state(
     seed: int,
     mean_flow: bool = False,
 ) -> Array:
-    """The random IC: :func:`generate_viscoelastic_dean`.
+    """The random IC: a noisy velocity and a randomly stretched tensor.
 
-    Velocity and conformation noise on the laminar pair, the tensor's
-    amplitude ``init.random_conformation_amplitude``.  *mean_flow*
-    is deferred for this flow, so always false.
+    The velocity is :func:`dnsjax.ic.random_field.generate_annular`'s
+    draw on the laminar profile, the tensor
+    :func:`.random_conformation` at
+    ``init.random_conformation_amplitude``.
+    *mean_flow* is deferred for this flow, so always false.
     """
-    return generate_viscoelastic_dean(
-        amplitude,
+    velocity = generate_annular(
+        amplitude, smoothness, wall_smoothness, wall_confinement, seed
+    )
+    rs = np.asarray(flow.rs)
+    window = (rs - derived_params.r_inner) * (derived_params.r_outer - rs)
+    laminar = init_state()
+    conformation = random_conformation(
+        laminar[3:],
         params.init.random_conformation_amplitude,
+        flow.rs,
+        flow.y_weights,
+        fourier.k_metric,
+        window / np.max(window),
+        wall_normal_filter(rs, 1.0 - wall_smoothness),
         smoothness,
-        wall_smoothness,
         wall_confinement,
         seed,
     )
+    return jnp.concatenate([laminar[:3] + velocity, conformation])
 
 
 def init_localized_rolls(

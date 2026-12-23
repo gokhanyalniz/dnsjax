@@ -535,7 +535,7 @@ def generate_cartesian(
                 )
                 buf[:, :, li, lj] = col
 
-    state = assemble_local_shards(fill_local)
+    state = assemble_local_shards(fill_local, 3)
     norm = get_norm(state, fourier.k_metric, y_weights)
     return state * (amplitude / norm)
 
@@ -705,7 +705,7 @@ def generate_cylindrical(
         seed,
         envelope,
     )
-    state = assemble_local_shards(fill_local)
+    state = assemble_local_shards(fill_local, 3)
     norm2 = get_norm2_cyl(state, fourier.k_metric, y_weights)
     return state * (amplitude / norm2**0.5)
 
@@ -765,7 +765,7 @@ def generate_annular(
         wall_confinement,
         seed,
     )
-    state = assemble_local_shards(fill_local)
+    state = assemble_local_shards(fill_local, 3)
     norm2 = get_norm2_annular(state, fourier.k_metric, y_weights)
     return state * (amplitude / norm2**0.5)
 
@@ -828,7 +828,7 @@ def generate_triply_periodic(
                     col[:, 0] = 0.0  # mean mode (ky=kz=kx=0)
                 buf[:, :, li, lj] = col
 
-    state = assemble_local_shards(fill_local)
+    state = assemble_local_shards(fill_local, 3)
     norm = get_norm(state, fourier.k_metric)
     return state * (amplitude / norm)
 

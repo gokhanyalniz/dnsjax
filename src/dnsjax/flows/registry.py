@@ -101,7 +101,8 @@ SPECS: dict[str, FlowSpec] = _canonical(
 #: internal ``parameters.Parameters`` models (public name = internal
 #: name for all of these).  A flow's full surface is these plus its
 #: ``spec.fields``.  A field every flow would list unchanged belongs
-#: here, not in the specs: the bare ``--help`` shows these alone.
+#: here, not in the specs: the bare ``--help`` shows these alone.  A
+#: spec lists one of them only to give it a default of its own.
 GLOBAL_FIELDS: tuple[tuple[str, str], ...] = (
     ("dist", "np0"),
     ("dist", "np1"),
