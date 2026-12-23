@@ -21,7 +21,8 @@ along ``nx``, with ``c`` the arrays that have no streamwise axis (the
 dense wall-normal matrices, the wavenumber vectors).  Each row
 therefore compiles **two** reduced problems, at one and two ``kx``
 modes per device (``nx = 2 np1`` and ``4 np1``; 16 and 32 when
-``np1 = 1``), fits ``c`` and ``k``, and evaluates the fit at the
+``np1 = 1``; under ``--gpu``, one and two of the kernel's mode tiles
+per device), fits ``c`` and ``k``, and evaluates the fit at the
 production ``nx``, its ``x`` pads included (:func:`_production_nx`).
 Scaling a single reduced problem instead would scale ``c`` too, and
 overstate a layout with many ``kx`` modes per device several-fold.
@@ -33,10 +34,13 @@ exception.  The reduced problems stay inside a memory budget
 peak per child at the default), which a layout with many ``kx`` modes
 per device exceeds at the production wall-normal size.  Such a layout
 is also reduced in ``ny`` (wall-bounded flows; to a multiple of
-``np0``, so the reduced problem carries no wall-normal padding), and
-scaled back by the larger of the two per-device ratios: physical rows,
-padding included, and spectral rows.  The printed ``y`` column shows
-the reduced size, so such rows can be told apart.
+``np0``, so the reduced problem carries no wall-normal padding).  Its
+arguments and outputs, all spectral, are scaled back by the spectral
+rows, and its temporaries, which mix both spaces, by the larger of the
+two per-device ratios: spectral rows, and physical rows, padding
+included.  That overstates them where ``np0`` pads ``ny`` by much; raise
+``--child-field-mib`` for the production size itself.  The printed ``y``
+column shows the reduced size, so such rows can be told apart.
 
 What is measured is the step program -- ``predict_and_fully_correct``,
 or ``step_cnab2`` under ``step.scheme = "cnab2"`` -- per device:
@@ -60,6 +64,22 @@ rank's exchange partners, ``np0 + np1 - 2`` (the ``dnsjax.parameters``
 Design notes, "Memory per exchange partner"), so measure it on the grid
 in question, or scale it by that law.
 
+**The step on an NVIDIA GPU, without one.**  ``--gpu SPEC`` compiles
+the same program for the GPU that *SPEC* describes and reads its
+device-memory assignment: XLA's CUDA compiler runs in full (fusion,
+layout, schedule, the Triton kernels, buffer assignment) on compile-only
+devices.  It needs JAX's CUDA plugin, so Linux with
+``dnsjax[cuda13]``, and neither a GPU nor a driver; on a Mac, a
+container in a virtual machine does.  *SPEC* is a target
+description in protobuf text, such as ``h100_sxm.txtpb`` in XLA's
+``xla/backends/gpu/target_config/specs``.  The solver makes its choices
+for a GPU: the banded kernel, whole-tile factors, the dense wall-normal
+matvec.  With ``--dump``, the dump holds the optimized program and the
+sequence of kernels and library calls a run would launch.  Outside its
+reach: speed; the choices XLA makes by timing candidates on the device
+(autotuning is off); and memory that is not in the program's buffer
+assignment, the work areas of cuFFT among it.
+
 Usage (from the repository root)::
 
     # the configuration of a parameters.toml, three layouts
@@ -76,6 +96,10 @@ Usage (from the repository root)::
         "--phys.system plane-poiseuille --res.nx 1280 --res.ny 385 \
          --res.nz 320" --layouts 1x1 --measured --dump dumps
     python lab/scripts/performance/memory_peak.py dumps/1x1-c1
+    # the memory of four H100s, on a machine without one
+    python lab/scripts/performance/memory_budget.py --solver-args \
+        "--phys.system plane-poiseuille --res.nx 512 --res.ny 385 \
+         --res.nz 512" --layouts 2x2 --gpu h100_sxm.txtpb
 
 One subprocess per reduced problem (the singletons are built at
 import, so a problem needs a process of its own), run one at a time;
@@ -112,16 +136,24 @@ def _layout(text: str) -> tuple[int, int]:
 
 
 def _reduction(
-    np0: int, np1: int, ny: int, nz: int, wall_bounded: bool, budget: int
+    np0: int,
+    np1: int,
+    ny: int,
+    nz: int,
+    wall_bounded: bool,
+    budget: int,
+    tile: int = 1,
 ) -> tuple[tuple[int, int], int]:
     """``((nx_lo, nx_hi), ny_red)`` for one layout.
 
     *budget* bounds one reduced field, ``nx_hi * ny_red * nz`` doubles,
     in bytes.  ``ny`` shrinks only when the production size would
     exceed it, to a multiple of ``np0`` and no fewer than
-    :data:`NY_MIN` points.
+    :data:`NY_MIN` points.  Under a *tile* of ``kx`` modes, which the GPU
+    kernel pads a device's modes to, the two problems hold one tile and
+    two: anything less grows in steps, not with ``nx``.
     """
-    nx_lo = 2 * np1 if np1 > 1 else 16
+    nx_lo = 2 * np1 * max(tile, 1 if np1 > 1 else 8)
     nx_hi = 2 * nx_lo
     ny_red = ny
     if wall_bounded and nx_hi * ny * nz * 8 > budget:
@@ -132,13 +164,14 @@ def _reduction(
     return (nx_lo, nx_hi), ny_red
 
 
-def _production_nx(p, np0: int, np1: int) -> float:
+def _production_nx(p, np0: int, np1: int, tile: int = 1) -> float:
     """The ``nx`` at which the fit reproduces the production device.
 
     The stored ``kx`` modes per device and the oversampled ``x`` points
     are both proportional to ``nx`` before divisibility padding and
     FFT-friendly rounding; whichever of the two the production layout
-    inflates more decides (the conservative reading).
+    inflates more decides (the conservative reading).  The modes count
+    in whole *tile*s (:func:`_reduction`).
     """
     from dnsjax.parameters import PaddedResolution
 
@@ -146,7 +179,7 @@ def _production_nx(p, np0: int, np1: int) -> float:
     q.dist.np0, q.dist.np1 = np0, np1
     pr = PaddedResolution()
     pr.set_padded_resolution(q)
-    kx_dev = math.ceil((p.res.nx // 2) / np1)
+    kx_dev = tile * math.ceil((p.res.nx // 2) / np1 / tile)
     return max(
         2 * np1 * kx_dev,
         2 * pr.nx_padded / p.phys.oversampling_factor,
@@ -168,16 +201,58 @@ def _production_padding(p, np0: int, np1: int, periodic: bool) -> str:
     return f"  [{y}kz {kz}, kx {kx}, z_pad {pr.nz_padded}]"
 
 
-def _y_scale(ny: int, ny_red: int, np0: int) -> float:
+def _y_scales(ny: int, ny_red: int, np0: int) -> tuple[float, float]:
     """Production / reduced per-device wall-normal rows.
 
-    The larger of the physical rows' ratio, padding included, and the
-    spectral rows'.
+    The spectral rows' ratio, which arguments and outputs scale by, and
+    an upper bound for the temporaries: the larger of that and the
+    physical rows' ratio, padding included.
     """
-    if ny_red == ny:
-        return 1.0
+    spec = ny / ny_red
     phys = math.ceil(ny / np0) / math.ceil(ny_red / np0)
-    return max(phys, ny / ny_red)
+    return spec, spec if ny_red == ny else max(phys, spec)
+
+
+def _gpu_mesh(spec: Path, shape: tuple[int, int], axes: tuple):
+    """An Explicit mesh of compile-only devices of the GPU *spec*."""
+    import jax
+    import numpy as np
+    from jax.experimental import topologies
+
+    devices = topologies.get_topology_desc(
+        platform="cuda",
+        target_config=spec.read_text(),
+        topology=f"1x1x{math.prod(shape)}",
+    ).devices
+    return jax.sharding.Mesh(
+        np.array(devices).reshape(shape),
+        axes,
+        axis_types=(jax.sharding.AxisType.Explicit,) * len(shape),
+    )
+
+
+def _lower_on(mesh, step, args: tuple):
+    """Lower the jitted *step* for *mesh*, placed as on the host's mesh."""
+    import jax
+    from jax.sharding import NamedSharding, PartitionSpec
+
+    from dnsjax.sharding import sharding
+
+    def abstract(leaf):
+        if not isinstance(leaf, jax.Array):
+            return leaf
+        placed = isinstance(leaf.sharding, NamedSharding)
+        partition = leaf.sharding.spec if placed else PartitionSpec()
+        return jax.ShapeDtypeStruct(
+            leaf.shape, leaf.dtype, sharding=NamedSharding(mesh, partition)
+        )
+
+    args = jax.tree.map(abstract, args)
+    sharding.mesh = mesh
+    # A host callback needs a live client of the target platform.
+    jax.debug.print = lambda *args, **kwargs: None
+    with jax.set_mesh(mesh):
+        return step.trace(*args).lower()
 
 
 def _child(args: argparse.Namespace) -> int:
@@ -215,36 +290,54 @@ def _child(args: argparse.Namespace) -> int:
 
     import jax.numpy as jnp
 
+    import dnsjax.solvers as solvers
     from dnsjax.flows.registry import spec_for
+    from dnsjax.sharding import sharding
 
+    if args.gpu:
+        # What a GPU run chooses, before the flow stores its factors.
+        # The setup runs on the host, its solves in interpret mode.
+        kernel = params.solver.pallas_kernel is not False
+        solvers._force_kernel_path = solvers._force_interpret = kernel
+        if params.solver.wall_normal_matvec == "auto":
+            params.solver.wall_normal_matvec = "dense"
     spec = spec_for(params.phys.system)
     mod = importlib.import_module(spec.flow_module)
     state = mod.init_state()
     to_solver = getattr(mod, "to_solver_basis", None)
     if to_solver is not None:
         state = to_solver(state)
+    solvers._force_interpret = False
 
     def cells(fn):
-        return dict(
+        """What the bound step closes over: the jitted step, its flow
+        and its ``fourier``, a module global in the periodic family."""
+        bound = dict(
             zip(
                 fn.__code__.co_freevars,
                 (c.cell_contents for c in fn.__closure__),
                 strict=True,
             )
         )
+        bound.setdefault("fourier", fn.__globals__.get("fourier"))
+        return bound
 
     suffix = "_measured" if args.measured else ""
     if params.step.scheme == "cnab2":
-        c = cells(getattr(mod, "step_cnab2" + suffix))
-        carry = jnp.zeros_like(state[: spec.n_components])
-        lowered = c[f"_step_cnab2{suffix}_jit"].lower(
-            state, carry, c["fourier"], c["flow"]
-        )
+        name = "step_cnab2"
+        carry = (jnp.zeros_like(state[: spec.n_components]),)
     else:
-        c = cells(getattr(mod, "predict_and_fully_correct" + suffix))
-        lowered = c[f"_predict_and_fully_correct{suffix}_jit"].lower(
-            state, c["fourier"], c["flow"]
+        name, carry = "predict_and_fully_correct", ()
+    c = cells(getattr(mod, name + suffix))
+    step = c[f"_{name}{suffix}_jit"]
+    step_args = (state, *carry, c["fourier"], c["flow"])
+    if args.gpu:
+        mesh = _gpu_mesh(
+            args.gpu, (args.np0, args.np1), sharding.mesh.axis_names
         )
+        lowered = _lower_on(mesh, step, step_args)
+    else:
+        lowered = step.lower(*step_args)
     m = lowered.compile().memory_analysis()
     print(
         "MEMORY_BUDGET "
@@ -291,6 +384,8 @@ def _run_child(
         cmd += ["--toml", str(Path(args.toml).resolve())]
     if args.measured:
         cmd.append("--measured")
+    if args.gpu:
+        cmd += ["--gpu", str(args.gpu.resolve())]
     env = dict(os.environ)
     flags = f"--xla_force_host_platform_device_count={np0 * np1} "
     if dump is not None:
@@ -298,6 +393,8 @@ def _run_child(
             f"--xla_dump_to={dump} --xla_dump_hlo_as_text "
             f"--xla_dump_hlo_module_re={STEP_MODULES} "
         )
+    if args.gpu:
+        flags += "--xla_gpu_autotune_level=0 "
     env["XLA_FLAGS"] = (flags + env.get("XLA_FLAGS", "")).strip()
     env["DNSJAX_QUIET_STARTUP"] = "1"
     proc = subprocess.run(
@@ -315,7 +412,8 @@ def _run_child(
     return None
 
 
-def main() -> int:
+def _parser() -> argparse.ArgumentParser:
+    """The options; :func:`_run_child` takes a namespace this parsed."""
     ap = argparse.ArgumentParser(
         description=__doc__.splitlines()[0],
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -344,6 +442,13 @@ def main() -> int:
         default=48.0,
         help="largest reduced field (MiB); bounds each child's memory",
     )
+    ap.add_argument(
+        "--gpu",
+        type=Path,
+        default=None,
+        metavar="SPEC",
+        help="compile for the GPU this XLA target description names",
+    )
     # Child-process plumbing.
     ap.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--np0", type=int, help=argparse.SUPPRESS)
@@ -351,7 +456,11 @@ def main() -> int:
     ap.add_argument("--chunk", type=int, help=argparse.SUPPRESS)
     ap.add_argument("--nx-red", type=int, help=argparse.SUPPRESS)
     ap.add_argument("--ny-red", type=int, help=argparse.SUPPRESS)
-    args = ap.parse_args()
+    return ap
+
+
+def main() -> int:
+    args = _parser().parse_args()
     if args.child:
         return _child(args)
 
@@ -368,11 +477,14 @@ def main() -> int:
     periodic = prod.phys.system in periodic_systems
     ny, nz = prod.res.ny, prod.res.nz
     budget = int(args.child_field_mib * 2**20)
+    kernel = args.gpu and wall and prod.solver.pallas_kernel is not False
+    tile = prod.solver.pallas_block_m1 if kernel else 1
     print(
         f"{prod.phys.system}, {prod.res.nx} x {ny} x {nz}, fd_order "
         f"{prod.res.fd_order}, scheme {prod.step.scheme}"
         f"{' (measured step)' if args.measured else ''}, "
         f"{'double' if prod.res.double_precision else 'single'} precision"
+        f"{f', for {args.gpu.stem}' if args.gpu else ''}"
     )
     print(
         "\nGiB per rank at production size: args = state + operators "
@@ -391,9 +503,11 @@ def main() -> int:
         np0, np1 = _layout(text)
         ranks = np0 * np1
         per_node = min(args.ranks_per_node or ranks, ranks)
-        (nx_lo, nx_hi), ny_red = _reduction(np0, np1, ny, nz, wall, budget)
-        nx_eval = _production_nx(prod, np0, np1)
-        ys = _y_scale(ny, ny_red, np0)
+        (nx_lo, nx_hi), ny_red = _reduction(
+            np0, np1, ny, nz, wall, budget, tile
+        )
+        nx_eval = _production_nx(prod, np0, np1, tile)
+        y_spec, y_temp = _y_scales(ny, ny_red, np0)
         pads = _production_padding(prod, np0, np1, periodic)
         for chunk in args.chunks:
             lo = _run_child(args, np0, np1, chunk, nx_lo, ny_red)
@@ -413,6 +527,7 @@ def main() -> int:
             pred = {}
             fixed = 0.0
             for key in FIELDS:
+                ys = y_temp if key == "temp" else y_spec
                 k = (hi[key] - lo[key]) / (nx_hi - nx_lo)
                 c = lo[key] - k * nx_lo
                 pred[key] = (c + k * nx_eval) * ys / GIB

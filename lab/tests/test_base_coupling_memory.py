@@ -22,19 +22,19 @@ Design notes
 ------------
 
 The bounds.  At ``SIZE`` (`$F$` = 8 x 33 x 31 complex doubles), Taylor-
-Couette's temporaries exceed Dean's by +0.16 `$F$` under iterative-CN
-and by -2.85 `$F$` under cnab2, and by +0.08 and -2.92 at twice the size
+Couette's temporaries exceed Dean's by +0.08 `$F$` under iterative-CN
+and by -1.92 `$F$` under cnab2, and by +0.04 and -1.96 at twice the size
 on every axis.  With the right-hand side's coupling formed whole and
-spectrally, unordered (rejected), the excess is +5.80 and -2.47: the
-iterative-CN row is what catches that placement, by 4.8 `$F$`, the cnab2
-row by 0.1.  The test sees no barrier: ``add_base_advection``'s shows in
-the right-hand side of the plane flows alone, and they have no flow
-without a profile to compare with, and in ``_l_bf`` it saves reads, not
-memory.  The production figures are in the ``_base`` Design notes ("The
-base-flow coupling's cost").
-The figures are XLA's and move with its scheduler: a JAX upgrade that
-trips a bound is a measurement to redo, with ``memory_budget.py --dump``
-and ``memory_peak.py`` naming the buffers behind it.
+spectrally, unordered (rejected), the excess is +10.1 and +8.1 at both
+sizes, so either row catches that placement, by 9 `$F$`.  The test sees
+no barrier: ``add_base_advection``'s shows in the right-hand side of the
+plane flows alone, and they have no flow without a profile to compare
+with, and in ``_l_bf`` it saves reads, not memory.  The production
+figures are in the ``_base`` Design notes ("The base-flow coupling's
+cost"). The figures are XLA's and move with its scheduler: a JAX
+upgrade, or a change to the solve that both flows share, that trips a
+bound is a measurement to redo, with ``memory_budget.py --dump`` and
+``memory_peak.py`` naming the buffers behind it.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ sys.stdout.reconfigure(line_buffering=True)
 SIZE = (16, 33, 32)
 #: Per scheme, the largest Taylor-Couette excess over Dean, in `$F$`
 #: (the module docstring's Design notes).
-BOUNDS = {"iterative-cn": 1.0, "cnab2": -2.6}
+BOUNDS = {"iterative-cn": 1.0, "cnab2": -1.0}
 #: Each flow's parameters beyond the size and the scheme.
 FLOWS = {
     "taylor-couette": "--phys.re1 100 --phys.re2 0",
@@ -81,15 +81,12 @@ def _field_bytes() -> int:
 def _temp_bytes(budget, system: str, scheme: str) -> int:
     """One flow's step temporaries at ``SIZE``, on one device."""
     nz, nr, ntheta = SIZE
-    args = argparse.Namespace(
-        solver_args=(
-            f"--phys.system {system} {FLOWS[system]} --geo.eta 0.5 "
-            f"--res.nz {nz} --res.nr {nr} --res.ntheta {ntheta} "
-            f"--step.scheme {scheme}"
-        ),
-        toml=None,
-        measured=False,
+    solver_args = (
+        f"--phys.system {system} {FLOWS[system]} --geo.eta 0.5 "
+        f"--res.nz {nz} --res.nr {nr} --res.ntheta {ntheta} "
+        f"--step.scheme {scheme}"
     )
+    args = budget._parser().parse_args(["--solver-args", solver_args])
     out = budget._run_child(args, 1, 1, 1, nz, nr)
     if out is None:
         raise SystemExit(f"{system} {scheme}: the compile failed")

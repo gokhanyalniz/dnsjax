@@ -297,7 +297,8 @@ Allocated temporaries per device at production size
 (`lab/scripts/performance/memory_budget.py --layouts 1x1 2x2`, with
 `--measured` for the measured step), in fields $F$ (one component of the state,
 `8 nx ny (nz - 1)` bytes), over the rotational coupling formed in the physical
-product (rejected in "The base-flow coupling's form"); plain / measured step:
+product (rejected in "The base-flow coupling's form"), with the banded factors
+stored whole on both sides; plain / measured step:
 
 | flow | iterative-cn, 1x1 | iterative-cn, 2x2 | cnab2, 1x1 | cnab2, 2x2 |
 |---|---|---|---|---|

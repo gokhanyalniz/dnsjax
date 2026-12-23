@@ -145,7 +145,7 @@ in-place sweep below included:
 
 | run | arguments | temporaries | node |
 |---|---|---|---|
-| plane Poiseuille `1280 x 385 x 384` | 0.308 -> 0.207 GiB | 0.682 -> 0.501 GiB | 126.7 -> 90.7 GiB |
+| plane Poiseuille `1280 x 385 x 384` | 0.231 -> 0.155 GiB | 0.610 -> 0.475 GiB | 107.7 -> 80.7 GiB |
 | pipe, 1280 axial, 192 radial, 384 azimuthal | 0.176 -> 0.119 GiB | 0.357 -> 0.281 GiB | 68.3 -> 51.2 GiB |
 
 The kernel path stores the factors whole: its loop has not been measured on a
