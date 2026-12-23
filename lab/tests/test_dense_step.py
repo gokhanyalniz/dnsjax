@@ -596,7 +596,7 @@ class Toroidal(Reference):
 
     # ── the metric terms, in space ───────────────────────────────────
 
-    def more(self, check, flow, fourier, put, get, a, rng) -> None:
+    def more(self, check, flow, fourier, get, a, rng) -> None:
         w = self.polynomial(rng)
         check(
             "metric terms in space",

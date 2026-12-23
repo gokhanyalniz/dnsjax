@@ -66,7 +66,7 @@ from jax import numpy as jnp
 from dnsjax.geometries.wall_bounded._base import apply_y_matrix
 from dnsjax.geometries.wall_bounded._cartesian_pressure import PoissonPressure
 from dnsjax.geometries.wall_bounded.cartesian import CartesianFlow, Fourier
-from dnsjax.parameters import derived_params, params
+from dnsjax.parameters import derived_params
 from dnsjax.sharding import register_dataclass_pytree
 
 
@@ -76,10 +76,9 @@ class DifferencePressure(PoissonPressure):
     r"""The difference field's pressure, and the work it does.
 
     :class:`~dnsjax.geometries.wall_bounded._cartesian_pressure.PoissonPressure`
-    -- the factored operator, built once -- plus the two readings the
-    twin budget makes of the pressure it solves for.  Registered
-    as a pytree in its own right (registration is per class); its
-    fields are the base class's.
+    -- the factored operator, built once -- plus the work of the
+    pressure it solves for.  Registered as a pytree in its own right
+    (registration is per class); its fields are the base class's.
     """
 
     def work_density(
@@ -120,34 +119,3 @@ class DifferencePressure(PoissonPressure):
         )
         work = sum((jnp.conj(delta[i]) * grad[i]).real for i in range(3))
         return -work * (fourier_.k_metric / derived_params.volume_fac)
-
-    def continuity_residual(
-        self,
-        delta: Array,
-        p_hat: Array,
-        n_y: Array,
-        flow_: CartesianFlow,
-        fourier_: Fourier,
-    ) -> tuple[Array, Array]:
-        r"""The wall divergence of the acceleration *p_hat* leaves.
-
-        `$(D_1\,\partial_t\Delta\hat v)|_w$` with
-        `$\partial_t\Delta\hat v = \hat{\mathcal N}_y - D_1\Delta\hat p +
-        Re^{-1}(D_2 - k^2)\Delta\hat v$`: the wall condition the solve
-        does *not* impose.  On a difference the dynamics produced it is
-        a wall-normal truncation diagnostic, which must shrink with
-        ``res.ny``; on one that was only just set it is `$O(1)$` (the
-        geometry module, "Wall condition: wall-normal momentum").
-
-        Returns it, ``(2, Nkz, Nkx)`` complex, walls ``[bottom, top]``,
-        and `$D_1\,\partial_t\Delta\hat v$` on every row, the scale to
-        measure it against.
-        """
-        v = delta[1]
-        dtv = (
-            n_y
-            - apply_y_matrix(flow_.D1, p_hat)
-            + (apply_y_matrix(flow_.D2, v) - fourier_.k2 * v) / params.phys.re
-        )
-        dy_dtv = apply_y_matrix(flow_.D1, dtv)
-        return dy_dtv[jnp.array([0, -1])], dy_dtv

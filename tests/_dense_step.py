@@ -201,7 +201,7 @@ class Reference:
             return a
         return np.stack([a[0], (a[1] + a[2]) / 2, (a[1] - a[2]) / 2j])
 
-    def more(self, check, flow, fourier, put, get, a, rng) -> None:
+    def more(self, check, flow, fourier, get, a, rng) -> None:
         """Further comparisons of a flow, on its physical state *a*."""
 
     # ── fields ───────────────────────────────────────────────────────
@@ -484,6 +484,80 @@ class Reference:
         return profiles, dict(zip(self.held, x[2 * n :], strict=True))
 
 
+class Plane(Reference):
+    """Plane Couette and plane Poiseuille flow, tilted or not."""
+
+    def base_profile(self) -> tuple[np.ndarray, np.ndarray]:
+        y = self.y
+        self.moving_walls = self.params.phys.system == "plane-couette"
+        profile, slope = (
+            (y, 0 * y + 1) if self.moving_walls else (1 - y**2, -2 * y)
+        )
+        return self.along[:, None] * profile, self.along[:, None] * slope
+
+    def stats(self, a: np.ndarray) -> dict[str, float]:
+        nu, out = self.nu, self.energies(a)
+        shear, bulk = self.mean_flow(a)
+        if self.moving_walls:
+            stress = nu * (1 + self.along @ shear)  # the walls move at +-1
+            out["I"] = (stress[0] + stress[-1]) / 2
+        else:
+            force = 2 * nu + self.driving(a).get("-dPds'", 0.0)
+            speed = self.weights @ (self.along @ self.base) / self.volume
+            out["I"] = force * (speed + self.along @ bulk)
+        for name, d in (("s", self.along), ("n", self.across)):
+            out[f"tau'_{name},b"] = nu * (d @ shear)[0]
+            out[f"tau'_{name},t"] = nu * (d @ shear)[-1]
+            out[f"Ub'_{name}"] = d @ bulk
+        return out
+
+    def pressure(self, velocity, source):
+        r"""Static pressure: the `$y$`-momentum equation in the wall rows."""
+        out = np.zeros_like(source[0])
+        d1, d2 = self.folded[1]
+        for i2, k2 in enumerate(self.k2):
+            for i0, k0 in enumerate(self.k0):
+                lap = d2 - (k0**2 + k2**2) * np.eye(self.n)
+                n = source[:, :, i2, i0]
+                rhs = 1j * k0 * n[0] + d1 @ n[1] + 1j * k2 * n[2]
+                balance = n[1] + self.nu * lap @ velocity[1, :, i2, i0]
+                lhs = lap.copy()
+                lhs[[0, -1]] = d1[[0, -1]]
+                rhs[[0, -1]] = balance[[0, -1]]
+                if k0 == k2 == 0:  # a gauge at the last point
+                    lhs[-1], rhs[-1] = np.eye(self.n)[-1], 0
+                out[:, i2, i0] = np.linalg.solve(lhs, rhs)
+        return out
+
+    def convective(self, a: np.ndarray) -> np.ndarray:
+        r"""`$-(\mathbf{u}\cdot\nabla)\mathbf{u}$`, less the base's own."""
+        self.grid(4 * self.n0, 4 * self.n2)
+        u, grad = self.phys(a), self.phys(self.gradient(a))
+        u[[0, 2]] += self.base[..., None, None]
+        grad[1, 0] += self.dbase[0][:, None, None]
+        grad[1, 2] += self.dbase[1][:, None, None]
+        frame = 1j * self.k0 * self.frame * a
+        return frame - self.spec(np.einsum("j...,ji...->i...", u, grad))
+
+    def more(self, check, flow, fourier, get, a, rng) -> None:
+        from dnsjax.geometries.wall_bounded import _cartesian_pressure as P
+
+        state, other = put(a), self.field(rng)
+        source, _ = P.convective_nonlinear(state, fourier, flow)
+        change, _ = P.convective_nonlinear(put(other), fourier, flow, state)
+        want = self.convective(a)
+        check("pressure source", get(source), want, SUM_TOL)
+        check(
+            "its change between states",
+            get(change),
+            self.convective(other) - want,
+            SUM_TOL,
+        )
+        poisson = P.PoissonPressure(flow, fourier)
+        got = P.static_pressure(state, poisson, fourier, flow)
+        check("static pressure", get(got), self.pressure(a, want), SOLVE_TOL)
+
+
 class CircularCouette(Reference):
     """The annulus between rotating cylinders."""
 
@@ -695,10 +769,11 @@ class _Mode:
         return lhs, rhs
 
 
-def _worker(
-    mesh: tuple[int, int], flags: str, reference: type[Reference]
-) -> int:
-    """Every comparison of one case; 1 if any exceeds its bound."""
+def configure(mesh: tuple[int, int], flags: str):
+    """Set the case's parameters and JAX up, on a forced CPU mesh.
+
+    Returns ``(params, derived_params, flow module)``.
+    """
     np0, np1 = mesh
     os.environ["XLA_FLAGS"] = (
         f"--xla_force_host_platform_device_count={np0 * np1}"
@@ -706,9 +781,7 @@ def _worker(
     from dnsjax.bootstrap import configure_jax_platform, resolve_parameters
 
     grid = ["--dist.np0", str(np0), "--dist.np1", str(np1)]
-    resolve_parameters(
-        [*_COMMON.split(), *flags.split(), *grid], toml_path=False
-    )
+    resolve_parameters([*flags.split(), *grid], toml_path=False)
     from dnsjax.parameters import (
         derived_params,
         padded_res,
@@ -718,15 +791,33 @@ def _worker(
 
     validate_parameters()
     padded_res.set_padded_resolution(params)
-    configure_jax_platform("cpu")
+    configure_jax_platform("cpu", double_precision=params.res.double_precision)
 
+    from dnsjax.flows.registry import spec_for
+
+    name = spec_for(params.phys.system).flow_module
+    return params, derived_params, importlib.import_module(name)
+
+
+def put(a: np.ndarray):
+    """A spectral host array on the mesh, with its padding."""
+    from dnsjax.sharding import sharding
+
+    pad = (0, sharding.nz_spec_pad), (0, sharding.nx_spec_pad)
+    a = np.pad(a, ((0, 0), (0, 0), *pad)).astype(sharding.complex_type)
+    return sharding.distribute(a, sharding.spec_vector_shard)
+
+
+def _worker(
+    mesh: tuple[int, int], flags: str, reference: type[Reference]
+) -> int:
+    """Every comparison of one case; 1 if any exceeds its bound."""
+    params, derived_params, mod = configure(mesh, f"{_COMMON} {flags}")
     import jax
     import jax.numpy as jnp
 
-    from dnsjax.flows.registry import spec_for
-    from dnsjax.sharding import sharding
+    from dnsjax.parameters import padded_res
 
-    mod = importlib.import_module(spec_for(params.phys.system).flow_module)
     flow = mod.flow
     ref = reference(params, derived_params, flow)
     package = "dnsjax.geometries.wall_bounded"
@@ -742,11 +833,6 @@ def _worker(
         name = "_cylindrical_stepping"
     stepping = importlib.import_module(ref.stepping or f"{package}.{name}")
     failed = 0
-
-    def put(a):
-        pad = (0, sharding.nz_spec_pad), (0, sharding.nx_spec_pad)
-        a = np.pad(a, ((0, 0), (0, 0), *pad))
-        return sharding.distribute(a, sharding.spec_vector_shard)
 
     def get(a):
         return np.asarray(a)[..., : len(ref.k2), : len(ref.k0)]
@@ -796,7 +882,7 @@ def _worker(
         check_all("inferred driving", mod.get_driving(state), ref.driving(a))
     check_all("CFL numbers", cfl, ref.cfl(b, padded_res, params.step.dt))
 
-    ref.more(check, flow, fourier, put, get, a, rng)
+    ref.more(check, flow, fourier, get, a, rng)
 
     # Whole steps from the field, and an unrelated previous term.
     a = 0.3 * a
@@ -917,14 +1003,18 @@ def _worker(
 def main(
     script: str,
     cases: dict[str, tuple[tuple[int, int], str, type[Reference]]],
+    worker=_worker,
 ) -> None:
-    """Run *cases*, ``name: (mesh, flags, reference)``, of *script*."""
+    """Run *cases*, ``name: (mesh, flags, reference)``, of *script*.
+
+    Each in a process of its own, by *worker*.
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument("--worker", choices=list(cases))
     parser.add_argument("--only", nargs="+", choices=list(cases))
     args = parser.parse_args()
     if args.worker:
-        sys.exit(_worker(*cases[args.worker]))
+        sys.exit(worker(*cases[args.worker]))
 
     def run(name: str):
         command = [sys.executable, os.path.abspath(script)]

@@ -41,3 +41,5 @@ uv run python lab/tests/test_transient_growth.py
 | The laminar conformation is in equilibrium with the laminar shear at $\epsilon > 0$, and the conformation's norm is the tensor's Frobenius norm | `lab/tests/test_viscoelastic.py` |
 | Host-built arrays reach the devices without JAX's cross-process gather, at every forcing kick and in the twin driver | `lab/tests/test_host_placement.py` |
 | A zero-energy twin perturbation reproduces the reference bit-for-bit, every stream included | `lab/tests/test_twin_driver.py` |
+| Each member of a twin pair is the solver's own run from its first snapshot, bit for bit | `lab/tests/test_twin_driver.py` |
+| Every energy, budget term, spectrum and cube of a twin pair, and the difference pressure, equal sums written out from their definitions, to round-off, in both plane flows, tilted and with held bulk velocities | `lab/tests/test_twin_dense.py` |

@@ -25,9 +25,8 @@ from _dense_step import (
     HOLD,
     LEGACY,
     ROUND,
-    SOLVE_TOL,
-    SUM_TOL,
     CircularCouette,
+    Plane,
     Reference,
     main,
 )
@@ -37,80 +36,6 @@ _CHANNEL = (
 )
 _TC = f"--phys.system taylor-couette --phys.re1 90 --phys.re2 -40 {ROUND}"
 _PIPE = f"--phys.system pipe --phys.re 80 {ROUND}"
-
-
-class Plane(Reference):
-    """Plane Couette and plane Poiseuille flow, tilted or not."""
-
-    def base_profile(self) -> tuple[np.ndarray, np.ndarray]:
-        y = self.y
-        self.moving_walls = self.params.phys.system == "plane-couette"
-        profile, slope = (
-            (y, 0 * y + 1) if self.moving_walls else (1 - y**2, -2 * y)
-        )
-        return self.along[:, None] * profile, self.along[:, None] * slope
-
-    def stats(self, a: np.ndarray) -> dict[str, float]:
-        nu, out = self.nu, self.energies(a)
-        shear, bulk = self.mean_flow(a)
-        if self.moving_walls:
-            stress = nu * (1 + self.along @ shear)  # the walls move at +-1
-            out["I"] = (stress[0] + stress[-1]) / 2
-        else:
-            force = 2 * nu + self.driving(a).get("-dPds'", 0.0)
-            speed = self.weights @ (self.along @ self.base) / self.volume
-            out["I"] = force * (speed + self.along @ bulk)
-        for name, d in (("s", self.along), ("n", self.across)):
-            out[f"tau'_{name},b"] = nu * (d @ shear)[0]
-            out[f"tau'_{name},t"] = nu * (d @ shear)[-1]
-            out[f"Ub'_{name}"] = d @ bulk
-        return out
-
-    def pressure(self, velocity, source):
-        r"""Static pressure: the `$y$`-momentum equation in the wall rows."""
-        out = np.zeros_like(source[0])
-        d1, d2 = self.folded[1]
-        for i2, k2 in enumerate(self.k2):
-            for i0, k0 in enumerate(self.k0):
-                lap = d2 - (k0**2 + k2**2) * np.eye(self.n)
-                n = source[:, :, i2, i0]
-                rhs = 1j * k0 * n[0] + d1 @ n[1] + 1j * k2 * n[2]
-                balance = n[1] + self.nu * lap @ velocity[1, :, i2, i0]
-                lhs = lap.copy()
-                lhs[[0, -1]] = d1[[0, -1]]
-                rhs[[0, -1]] = balance[[0, -1]]
-                if k0 == k2 == 0:  # a gauge at the last point
-                    lhs[-1], rhs[-1] = np.eye(self.n)[-1], 0
-                out[:, i2, i0] = np.linalg.solve(lhs, rhs)
-        return out
-
-    def convective(self, a: np.ndarray) -> np.ndarray:
-        r"""`$-(\mathbf{u}\cdot\nabla)\mathbf{u}$`, less the base's own."""
-        self.grid(4 * self.n0, 4 * self.n2)
-        u, grad = self.phys(a), self.phys(self.gradient(a))
-        u[[0, 2]] += self.base[..., None, None]
-        grad[1, 0] += self.dbase[0][:, None, None]
-        grad[1, 2] += self.dbase[1][:, None, None]
-        frame = 1j * self.k0 * self.frame * a
-        return frame - self.spec(np.einsum("j...,ji...->i...", u, grad))
-
-    def more(self, check, flow, fourier, put, get, a, rng) -> None:
-        from dnsjax.geometries.wall_bounded import _cartesian_pressure as P
-
-        state, other = put(a), self.field(rng)
-        source, _ = P.convective_nonlinear(state, fourier, flow)
-        change, _ = P.convective_nonlinear(put(other), fourier, flow, state)
-        want = self.convective(a)
-        check("pressure source", get(source), want, SUM_TOL)
-        check(
-            "its change between states",
-            get(change),
-            self.convective(other) - want,
-            SUM_TOL,
-        )
-        poisson = P.PoissonPressure(flow, fourier)
-        got = P.static_pressure(state, poisson, fourier, flow)
-        check("static pressure", get(got), self.pressure(a, want), SOLVE_TOL)
 
 
 class Pipe(Reference):

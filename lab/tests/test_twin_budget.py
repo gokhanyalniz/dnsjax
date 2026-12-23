@@ -567,17 +567,13 @@ def _check_closure(
     bad: list[str] = []
     finest = rows[ladder[-1]]
     for name, bound in cfg["bounds"].items():
-        # A (y, k) name is absent when the run used the other budget
-        # form, which names a different set (:func:`_yresolved`).
-        if name not in finest:
-            continue
         if not finest[name] < bound:
             bad.append(
                 f"ny={ladder[-1]} {name}={finest[name]:.2e} >= {bound:.2e}"
             )
     if len(ladder) < 2:
         return bad
-    for name in (n for n in cfg["converge"] if n in rows[ladder[0]]):
+    for name in cfg["converge"]:
         seq = [rows[ny][name] for ny in ladder]
         if not seq[-1] < seq[0]:
             trail = " -> ".join(f"{v:.2e}" for v in seq)
@@ -620,7 +616,7 @@ def run_config(cfg: dict, args: argparse.Namespace) -> str | None:
                     flush=True,
                 )
                 if not _measuring(args):
-                    for name in (n for n in _YEXACT if n in yres):
+                    for name in _YEXACT:
                         if not yres[name] < YEXACT_TOL:
                             bad.append(
                                 f"ny={ny} seed={seed}: {name}="

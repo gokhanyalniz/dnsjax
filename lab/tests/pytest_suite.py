@@ -73,6 +73,8 @@ _SCRIPTS: list[Row] = [
     ("test_snapshot_perturb.py", (), (), 1800),
     ("test_transient_growth.py", ("--fast",), (), 1800),
     ("test_twin_analysis.py", (), (), 1800),
+    # Five cases, three processes at once, on forced CPU devices.
+    ("test_twin_dense.py", (), (), 1800),
     ("test_twin_postprocess.py", ("--unit-only",), NO_MPI_ONLY, 1800),
     # Offline and matplotlib-only; skips itself with a message where
     # the ``plots`` dependency group is not installed.

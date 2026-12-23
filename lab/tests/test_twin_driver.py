@@ -100,6 +100,11 @@ scope, in temporary member directories:
     runs a member of its own: ``twin.x0_planes`` off (no plane; the
     ``(0, 0)`` mode and the bins as with it) and ``twin.spectra_ref =
     False`` (no reference half).  A sidecar-less ``.bin`` is refused.
+14. Each member of a pair is the run that ``dnsjax`` makes from its
+    first snapshot, bit for bit, under ``cnab2`` and with a held mean
+    velocity: the per-state streams and the final state of both, and
+    the reference's probes and reduced snapshots.  A sample cadence that
+    does not divide the number of steps takes no sample at the end.
 
 Usage::
 
@@ -183,7 +188,10 @@ from dnsjax_lab.analysis.twin.series import (  # noqa: E402
     read_twin,
 )
 from dnsjax_lab.extensions import force_params  # noqa: E402
-from numpy.testing import assert_allclose  # noqa: E402
+from numpy.testing import (  # noqa: E402
+    assert_allclose,
+    assert_array_equal,
+)
 
 from dnsjax.extensions import reset_extensions  # noqa: E402
 from dnsjax.snapshot_meta import read_snapshot_meta  # noqa: E402
@@ -257,15 +265,16 @@ def _run_twin(
     np_count: int = 1,
     np1: int = 1,
     expect: int = 0,
+    module: str = "dnsjax_lab.twin",
 ):
-    """Launch ``mpirun -np N python -m dnsjax_lab.twin`` in *workdir*."""
+    """Launch ``mpirun -np N python -m`` *module* in *workdir*."""
     cmd = [
         "mpirun",
         "-np",
         str(np_count),
         sys.executable,
         "-m",
-        "dnsjax_lab.twin",
+        module,
         "--dist.platform",
         "cpu",
         "--dist.np0",
@@ -282,7 +291,7 @@ def _run_twin(
     result = run_live(cmd, cwd=workdir, env=env)
     if result.returncode != expect:
         raise AssertionError(
-            f"dnsjax-twin exited {result.returncode}, expected {expect}:\n"
+            f"{module} exited {result.returncode}, expected {expect}:\n"
             + "\n".join(result.stdout.splitlines()[-15:])
             + "\n"
             + "\n".join(result.stderr.splitlines()[-15:])
@@ -553,6 +562,68 @@ def test_zero_perturbation_bit_identity() -> None:
                         "on format"
                     )
     print("e0 = 0 bit-identity (twin.dat + the three stream pairs): OK")
+
+
+def test_members_match_solver() -> None:
+    """Item 14 of the module docstring."""
+    from dnsjax_lab.analysis.twin import read_twin_yspectra
+
+    from dnsjax.analysis import read_pressure, read_state
+
+    def stored(path: Path) -> np.ndarray:
+        state = read_state(path, return_physical=False, return_spectral=True)
+        return np.stack(state.spectral)
+
+    n = 11
+    # Every second step runs the measuring stepper, the others the plain.
+    common = "--step.scheme cnab2 --outs.it_stats 2 --outs.it_steps 2"
+    common += " --outs.it_corrector 1 --outs.it_error_check 1"
+    common = [*common.split(), "--stop.max_sim_time", repr((n - 0.5) * DT)]
+    reference = "--probes.modes 0,1;1,2 --probes.it_probes 2"
+    reference += " --lowres.it_lowres 4 --lowres.pressure True"
+    reference = [*reference.split(), *_LOWRES]
+    with tempfile.TemporaryDirectory() as tmp:
+        twin = Path(tmp) / "twin"
+        twin.mkdir()
+        held = ["--phys.block_mean_spanwise_velocity", "True"]
+        cadence = ["--twin.it_yspectra", "3"]
+        args = [*_twin_args(PARENT_T), *common, *reference, *held, *cadence]
+        _run_twin(twin, args)
+        for suffix in ("", "_twin"):
+            alone = Path(tmp) / f"alone{suffix}"
+            alone.mkdir()
+            start = twin / f"state00000{suffix}.tar"
+            args = ["--init.snapshot", str(start), *common]
+            args += ["--outs.snapshot_save_initial", "False"]
+            args += [] if suffix else reference
+            _run_twin(alone, args, module="dnsjax")
+            for name in ("stats", "steps", "corrector"):
+                want = (alone / f"{name}.dat").read_text()
+                assert "nan" not in want and want.count("\n") > n // 2
+                got = (twin / f"{name}{suffix}.dat").read_text()
+                assert got == want, f"{name}{suffix}.dat"
+            assert "-dPdn'" in read_dat(alone / "stats.dat")
+            (final,) = alone.glob("state*.tar")
+            got = stored(twin / f"state00001{suffix}.tar")
+            assert_array_equal(got, stored(final), f"final state{suffix}")
+
+        alone = Path(tmp) / "alone"
+        got, want = (d / "probes.bin" for d in (twin, alone))
+        assert got.read_bytes() == want.read_bytes(), "probes.bin"
+        files = sorted(p.name for p in (alone / "lowres").iterdir())
+        assert files == sorted(p.name for p in (twin / "lowres").iterdir())
+        assert len(files) == 3, files
+        for name in files:
+            got, want = (d / "lowres" / name for d in (twin, alone))
+            assert_array_equal(stored(got), stored(want), name)
+            got, want = (read_pressure(p).physical[0] for p in (got, want))
+            assert_array_equal(got, want, name)
+
+        # The last step is off this stream's grid: no sample there.
+        t = read_twin_yspectra(twin).t
+        steps = np.rint((t - t[0]) / DT).astype(int)
+        assert steps.tolist() == [0, 3, 6, 9], steps
+    print("each member is the solver's own run from its start: OK")
 
 
 def test_error_check_running_max() -> None:
@@ -828,6 +899,10 @@ def test_cubes_and_lowres() -> None:
         e = read_twin_spectra3d(member)
         assert e.it.tolist() == steps, e.it
         assert e["e_u"].shape[1:] == (5, 3, 4), e["e_u"].shape
+        # Its rows run from the wall, where the difference is at rest, to
+        # the centre.
+        assert_allclose(e.wall_distance[[0, -1]], [0, 1], atol=1e-15)
+        assert (np.diff(e.wall_distance) > 0).all(), e.wall_distance
         assert read_twin_spectra3d_ref(member).it.tolist() == steps
         b = read_twin_budget3d(member)
         assert b.it.tolist() == steps and len(b.fields) == 7
@@ -1035,6 +1110,8 @@ def test_spectra_stream() -> None:
         read_twin_spectra,
     )
 
+    from dnsjax.analysis import read_state
+
     t_mid, t_end = 1.05, 1.1
     with tempfile.TemporaryDirectory() as tmp:
         spectra_args = ["--twin.it_spectra", "1"]
@@ -1067,6 +1144,19 @@ def test_spectra_stream() -> None:
         assert partner_of(final) == Path(tmp) / "state00002_twin.tar"
         lengths = integral_lengths(final, partner_of(final))
         lz = 3.7699111843077517
+        # Of the streaks alone: the mean mode is no part of it.
+        ref, twin = (
+            np.stack(
+                read_state(
+                    p, return_physical=False, return_spectral=True
+                ).spectral
+            )
+            for p in (final, partner_of(final))
+        )
+        centre = (twin - ref)[:, ref.shape[1] // 2, :, 0]
+        assert_allclose(
+            lengths["variance"], (np.abs(centre[:, 1:]) ** 2).sum(-1)
+        )
         assert (lengths["variance"] > 0).all()
         assert np.isfinite(lengths["l_z"]).all()
         assert (lengths["l_z"] > 0).all() and (lengths["l_z"] <= lz / 2).all()
@@ -1490,6 +1580,7 @@ if __name__ == "__main__":
         test_fresh_start_e0_exact,
         test_offphase_parent_grid,
         test_zero_perturbation_bit_identity,
+        test_members_match_solver,
         test_error_check_running_max,
         test_paired_restart_continuity,
         test_np2_run,

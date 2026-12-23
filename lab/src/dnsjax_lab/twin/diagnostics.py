@@ -63,7 +63,7 @@ Consequently
 .. math::
     E_{\Delta U} + E_{\Delta u_1} + E_{\Delta u_2} = E_\Delta
 
-holds to rounding (a guard in ``lab/tests/test_twin_unit.py``), where
+holds to rounding (a guard in ``lab/tests/test_twin_dense.py``), where
 each energy is the volume-averaged
 `$E_X = \|X\|^2 / 2$` in the solver measure (Parseval over the
 wall-parallel modes with the real-FFT weight ``k_metric``, quadrature
@@ -293,8 +293,7 @@ the same per-mode densities, computed at full resolution, then folded
 and subsampled (:func:`cube_selection`, :func:`_cube_replicated`).
 The budget cube shares the 2-D budget's density pass when both are
 due.  The folds, the thinning, what each entry means and the file
-layout: :mod:`dnsjax_lab.twin.cubes`; ``lab/tests/test_twin_unit.py``
-pins the full-sampling sums against the matching marginals.
+layout: :mod:`dnsjax_lab.twin.cubes`.
 
 Frame invariance
 ----------------
@@ -690,17 +689,6 @@ _TRANSPORT: tuple[tuple[str, str, str], ...] = (
 _MEANS: frozenset[str] = frozenset({"dU", "rU"})
 
 
-def budget_names() -> list[str]:
-    """The ``twin_budget`` keys (unsorted; JIT sorts the columns)."""
-    names = [
-        f"{kind}_{a}({b},{c})"
-        for kind, table in (("P", _PRODUCTION), ("T", _TRANSPORT))
-        for a, b, c in table
-    ]
-    names += ["eps_dU", "eps_du1", "eps_du2", "P_tot", "T_tot", "eps_tot"]
-    return names
-
-
 @jit
 def _twin_budget_jit(
     state1: Array, state2: Array, fourier_: Fourier, flow_: object
@@ -921,7 +909,7 @@ def _twin_spectra_jit(
     decorrelation measure: fully decorrelated independent fields give
     1).  True modes only (padding stripped); summing ``e_delta``
     reproduces ``twin.dat``'s ``E_d`` to rounding (a
-    ``lab/tests/test_twin_unit.py`` guard).
+    ``lab/tests/test_twin_dense.py`` guard).
 
     *ref* and *delta* are **static** (module docstring,
     "Reference halves and 3-D cubes"): a half that is off is never
@@ -1748,63 +1736,3 @@ def difference_pressure(
 ) -> tuple[Array, Array]:
     """Wrapper around ``_difference_pressure_jit`` binding the singletons."""
     return _difference_pressure_jit(state1, state2, fourier, flow, pressure)
-
-
-@jit
-def _twin_pressure_check_jit(
-    state1: Array,
-    state2: Array,
-    fourier_: Fourier,
-    flow_: object,
-    pressure: DifferencePressure,
-) -> dict[str, Array]:
-    r"""Residuals of the difference-pressure solve.
-
-    Built from the *same* :func:`_convective_sources` the budget uses,
-    so nothing here can drift from what ``Wp`` is computed from.
-    Returns:
-
-    - ``poisson``: the interior Poisson residual
-      `$(D_2 - k^2)\Delta\hat p - \widehat{\nabla\cdot\mathcal N}$`,
-      machine zero;
-    - ``wall``: `$(D_1\Delta\hat p)|_w - \hat{\mathcal N}_y|_w -
-      Re^{-1}(D_2\Delta\hat v)|_w$`, the wall condition that *was*
-      imposed: machine zero, the mean mode's gauge row apart;
-    - ``continuity``: `$(D_1\,\partial_t\Delta\hat v)|_w$`, the one that
-      was not
-      (:meth:`~dnsjax_lab.twin.pressure.DifferencePressure.continuity_residual`),
-      a truncation diagnostic on a developed difference and `$O(1)$` on
-      one just set, not an error;
-    - ``div_n``, ``dy_dtv``: the Poisson source and
-      `$\partial_y\,\partial_t\Delta\hat v$` -- what the residuals
-      above are measured *against*, returned so a caller can normalize
-      by them.  Both **full-size** `$(N_y, N_{k_z}, N_{k_x})$` complex
-      arrays -- this entry point is for tests, not for a cadenced
-      stream.
-    """
-    src = _convective_sources(state1, state2, fourier_, flow_)
-    delta = src.delta
-    p_hat = pressure.solve(delta, src.div_n, src.n_hat[1], flow_, fourier_)
-    lap = apply_y_matrix(flow_.D2, p_hat) - fourier_.k2 * p_hat
-    momentum = (
-        apply_y_matrix(flow_.D1, p_hat)
-        - src.n_hat[1]
-        - apply_y_matrix(flow_.D2, delta[1]) / params.phys.re
-    )
-    continuity, dy_dtv = pressure.continuity_residual(
-        delta, p_hat, src.n_hat[1], flow_, fourier_
-    )
-    return {
-        "poisson": (lap - src.div_n)[1:-1],
-        "wall": momentum[jnp.array([0, -1])],
-        "continuity": continuity,
-        "div_n": src.div_n,
-        "dy_dtv": dy_dtv,
-    }
-
-
-def twin_pressure_check(
-    state1: Array, state2: Array, pressure: DifferencePressure
-) -> dict[str, Array]:
-    """Wrapper around ``_twin_pressure_check_jit`` binding the singletons."""
-    return _twin_pressure_check_jit(state1, state2, fourier, flow, pressure)
