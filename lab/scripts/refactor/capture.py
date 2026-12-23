@@ -19,7 +19,9 @@ commit).  Writes into *OUT*:
   same-grid resumes, the probe and forcing streams, a twin member and
   the transient-growth CLI -- with their snapshots, streams and
   sidecars, an XLA HLO dump (``hlo/``) of the random-start runs, and
-  the JAX-free reader's view of the final snapshot;
+  the JAX-free reader's view of the final snapshot; the ``end.*`` runs
+  make the solver and the twin driver end in each way that a short run
+  can reach on its own (:func:`ending_runs`), for ``compare.py --logs``;
 - ``manifest.json``: every command, its exit code and its duration,
   the HLO fingerprints and the analysis views.
 
@@ -27,11 +29,12 @@ The runs are CPU-only and small (about 12 minutes at ``--jobs 4``).
 ``--only REGEX`` keeps the texts and runs whose names it matches; a
 resume, stream or twin run reads its parent run's final snapshot, so
 select the parent too, or ``--merge`` into a capture that holds it.
-Three exit nonzero by design: the curved pipe refuses ``cnab2`` (both
-its runs), and its regridding resume stops on a corrector failure at
-this resolution; a refactor keeps those exits as they are.  The run
-list names the lab's flows and streams, so it needs a tree where the
-lab is installed (``uv sync``).
+Some exit nonzero by design: the curved pipe refuses ``cnab2`` (both
+its runs), its regridding resume stops on a corrector failure at this
+resolution, and so do the ``end.*`` runs that provoke one (exit 4) or a
+non-finite value (exit 3); a refactor keeps those exits as they are.
+The run list names the lab's flows and streams, so it needs a tree where
+the lab is installed (``uv sync``).
 """
 
 from __future__ import annotations
@@ -377,6 +380,66 @@ def wave2_runs(out: Path) -> list[dict]:
     return runs
 
 
+def ending_runs(parent: str | None) -> list[dict]:
+    """Runs that end in each way the stepping loop knows.
+
+    Of the solver, or of the twin driver when *parent* names the
+    snapshot it starts from.  What they pin is the last lines of the
+    log and the status file, so each is as short as its ending allows.
+    An ending that needs a clock, a signal or a second process is left
+    to ``test_run_status.py`` and ``test_wall_time_stop.py``.
+    """
+    if parent is None:
+        entry = ""
+        start = ["dnsjax", "--phys.system", "plane-couette", *RANDOM]
+        start += [*SYSTEMS["plane-couette"], *res_flags("plane-couette")]
+        # Finite states whose energy, or whose next step's, overflows.
+        overflow = ["--init.random_amplitude", "1e200"]
+        blow_up = ["--init.random_amplitude", "1e100"]
+    else:
+        entry = "twin-"
+        start = ["dnsjax-twin", "--init.snapshot", parent]
+        start += ["--twin.seed", "3", "--twin.e0", "1e-6"]
+        overflow = ["--twin.e0", "1e307"]
+        blow_up = ["--twin.e0", "1e200"]
+    # A state that blows up steps on until a guard sees it.
+    blow_up += ["--step.corrector_tolerance", "1e300"]
+    blow_up += ["--outs.it_corrector", "0", "--outs.it_steps", "0"]
+    tight = ["--step.corrector_tolerance", "1e-300"]
+    cases = {
+        "one-step": ["--stop.max_sim_time", "0.005"],
+        "corrector": tight,
+        "fixed-count": ["--step.corrector_iterations", "2", *tight],
+        "laminarized": [
+            "--stop.check_laminarization",
+            "True",
+            "--stop.laminarization_threshold",
+            "1",
+            "--outs.it_corrector",
+            "2",
+            "--outs.it_error_check",
+            "2",
+        ],
+        "no-time": ["--stop.max_wall_time", "PT0S"],
+        "unit-buffer": ["--outs.nbuffer", "1"],
+        "nonfinite-start": overflow,
+        "nonfinite-row": [
+            *blow_up,
+            "--outs.nbuffer",
+            "1",
+            "--outs.it_error_check",
+            "100",
+        ],
+        "nonfinite-error": [*blow_up, "--outs.it_error_check", "1"],
+        "nonfinite-final": [*blow_up, "--outs.it_error_check", "100"],
+    }
+    # A repeated option takes its last value.
+    return [
+        {"name": f"end.{entry}{case}", "cmd": [*start, *COMMON, *extra]}
+        for case, extra in cases.items()
+    ]
+
+
 def _ccf(re1: float, re2: float, eta: float) -> tuple[float, float]:
     """Circular-Couette A0, B0 (a copy of ``tests/_transient_growth.ccf``)."""
     re_ref = re1 if re1 > 0 else re2
@@ -478,7 +541,7 @@ def run_one(tree: Path, out: Path, spec: dict, hlo: bool) -> dict:
     t0 = time.time()
     with open(rdir / "out.log", "w") as log:
         proc = subprocess.run(
-            ["nice", "-n", "10", *_exe(tree, spec["cmd"])],
+            _exe(tree, spec["cmd"]),
             cwd=rdir,
             env=_env(hlo_dir),
             stdout=log,
@@ -645,8 +708,13 @@ def main() -> None:
             ):
                 manifest["runs"][spec["name"]] = info
 
-    wave(solver_runs())
-    wave(wave2_runs(out) + tg_runs())
+    wave(solver_runs() + ending_runs(None))
+    parent = out / "runs" / "plane-couette.random.iterative-cn"
+    wave(
+        wave2_runs(out)
+        + ending_runs(str(parent / "state00001.tar"))
+        + tg_runs()
+    )
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
     bad = [n for n, i in manifest["runs"].items() if i["exit"] != 0]
     bad += [

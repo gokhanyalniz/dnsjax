@@ -4,7 +4,7 @@
 Usage::
 
     compare.py REF NEW [--allow REGEX ...] [--reorder REGEX ...]
-                       [--only REGEX] [--rtol R] [--atol A]
+                       [--only REGEX] [--logs] [--rtol R] [--atol A]
 
 What counts as equal:
 
@@ -26,6 +26,13 @@ another order, for the texts it names (a flow list that changed order,
 say).  ``--only REGEX`` restricts the report to the runs and texts it
 names.  Exit status 1 on any unallowed difference.
 
+``--logs`` compares what each run printed as well (``out.log``, both
+streams), line by line, once :data:`LOG_MASKS` has blanked what differs
+between two runs of one tree: dates, durations and rates, memory
+figures, the code version, the capture root.  A run whose processes
+splice their lines has no such order, so it needs one-process runs,
+which the capture's are.
+
 ``--rtol R`` (with ``--atol A``, default 0) is for a change that may
 move round-off and nothing else, such as another JAX version: floating
 point numbers then agree within ``A + R * scale``, everything else as
@@ -45,6 +52,7 @@ compared; pass ``--allow ': hlo '`` where the compiler changed.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import re
 import sys
@@ -319,6 +327,45 @@ def cmp_file(a: Path, b: Path) -> list[str]:
 _HASH = re.compile(r"[0-9a-f]{16}")
 
 
+#: What a log says about the launch rather than the run, as ``(pattern,
+#: replacement)`` applied in order to each line (:func:`_log_diffs`).
+LOG_MASKS: tuple[tuple[re.Pattern, str], ...] = tuple(
+    (re.compile(pattern), new)
+    for pattern, new in (
+        (r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?", "<date>"),
+        (r"(code version:|Code version:) \S+", r"\1 <hash>"),
+        (r"(alive for|Ran for) [\d.]+s", r"\1 <time>"),
+        (r"[-+.\de]+ (s/t|s/rhs|NP x s)\b", r"<rate> \1"),
+        (
+            r"(between host syncs:) [\d.]+ s, from it = \d+ to \d+",
+            r"\1 <interval>",
+        ),
+        (r"[\d.]+ GiB", "<size> GiB"),
+    )
+)
+#: Whether to compare the logs (``--logs``).
+LOGS = False
+
+
+def _log_lines(path: Path) -> list[str]:
+    text = path.read_text(errors="replace")
+    for root in ROOTS:
+        text = text.replace(root, "<ROOT>")
+    lines = text.splitlines()
+    for pattern, new in LOG_MASKS:
+        lines = [pattern.sub(new, line) for line in lines]
+    return lines
+
+
+def _log_diffs(a: Path, b: Path) -> list[str]:
+    """Each line that only one of the two masked logs holds."""
+    return [
+        f"log {d[0]} {d[2:]}"
+        for d in difflib.ndiff(_log_lines(a), _log_lines(b))
+        if d[0] in "+-"
+    ]
+
+
 REORDER: list[re.Pattern] = []
 SKIP_DIRS = {"hlo"}
 SKIP_FILES = {"out.log", "profile.txt"}
@@ -374,6 +421,11 @@ def compare(ref: Path, new: Path) -> list[str]:
             else:
                 diffs.append(f"run {name}: analysis {aa} -> {ab}")
         rdir, ndir = ref / "runs" / name, new / "runs" / name
+        if LOGS:
+            diffs += [
+                f"run {name}: {d}"
+                for d in _log_diffs(rdir / "out.log", ndir / "out.log")
+            ]
         for f in sorted(rdir.rglob("*")):
             rel = f.relative_to(rdir)
             if f.is_dir() or rel.parts[0] in SKIP_DIRS or f.name in SKIP_FILES:
@@ -398,7 +450,7 @@ def compare(ref: Path, new: Path) -> list[str]:
 
 
 def main() -> int:
-    global TOL
+    global TOL, LOGS
     ap = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -408,6 +460,7 @@ def main() -> int:
     ap.add_argument("--allow", action="append", default=[])
     ap.add_argument("--reorder", action="append", default=[])
     ap.add_argument("--only", default=None)
+    ap.add_argument("--logs", action="store_true")
     ap.add_argument("--rtol", type=float, default=None, metavar="R")
     ap.add_argument("--atol", type=float, default=0.0, metavar="A")
     a = ap.parse_args()
@@ -415,6 +468,7 @@ def main() -> int:
         TOL = (a.rtol, a.atol)
     elif a.atol:
         ap.error("--atol needs --rtol")
+    LOGS = a.logs
     REORDER.extend(re.compile(p) for p in a.reorder)
     allow_reordered = re.compile(r"lines reordered \(allowed\)")
     allow = [re.compile(p) for p in a.allow]
