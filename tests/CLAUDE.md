@@ -69,16 +69,17 @@ Banded solve and Pallas kernel:
 Geometry operators and grids:
 - `test_cylindrical.py` (both suites), `test_cartesian.py`,
   `test_annular.py` (operators, band-vs-dense parity); the lab's
-  `test_curved_pipe.py` (`--only`), `test_viscoelastic.py` (annular
-  sPTT), `test_viscoelastic_pipe.py`.
+  `test_curved_pipe.py` (`--only`), `test_viscoelastic.py` (both sPTT
+  flows, `--system`).
 - `test_integration.py` (quadrature, interpolation),
   `test_mean_mask.py` (one-hot under padding), `test_padding.py`
   (padded sizes, FFT exactness, `chunked_transform`).
 
 Stepping:
-- `test_dense_step.py` (`--only`): the step under both schemes, the
+- `test_dense_step.py` (both suites, `--only`; the reference both
+  build on: `_dense_step.py`): the step under both schemes, the
   right-hand side, the statistics, the CFL numbers and the static
-  pressure of every wall-bounded core flow against NumPy sums and dense
+  pressure of every wall-bounded flow against NumPy sums and dense
   solves; run it first after any change to their equations.
 - `test_laminar_smoke.py` (both suites: every wall-bounded flow but
   the curved pipe), `test_random_smoke.py` (both suites: every stepping

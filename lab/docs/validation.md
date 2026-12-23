@@ -31,13 +31,13 @@ uv run python lab/tests/test_transient_growth.py
 
 | Claim | Pinned by |
 |---|---|
+| The time step under every scheme a flow takes, its right-hand side, every `stats.dat` column and the CFL numbers solve the stated discrete equations to round-off, in every lab flow; the curved pipe's metric terms agree with the same flow written in Cartesian components | `lab/tests/test_dense_step.py` |
 | On the toroidal pipe, where the metric makes the constraint iterative, the discrete divergence tracks the corrector tolerance | `lab/tests/test_curved_pipe.py` |
-| The toroidal equation set reproduces that of Webster & Humphrey (*Phys. Fluids* **9**, 407, 1997), and $\kappa = 0$ reproduces the straight pipe to truncation, the difference falling with the radial spacing | `lab/tests/test_curved_pipe.py` |
+| The azimuthal grid of `phys.curvature_padding` leaves no aliasing of the curved pipe's metric terms, and its random initial condition meets the toroidal continuity, both to round-off | `lab/tests/test_curved_pipe.py` |
 | Curvature produces Dean vortices: the streamwise maximum moves to the outer wall and the flux drops under a fixed pressure gradient | `lab/tests/test_curved_pipe.py` |
-| On the toroidal pipe the applied mean-mode driving column agrees with the whole mean-momentum balance | `lab/tests/test_curved_pipe.py` |
 | On the annulus, the base-flow coupling adds at most one field to an iterative-CN step's temporaries over those of a total-field flow on the same steppers, and leaves a cnab2 step's at least two and a half fields below them | `lab/tests/test_base_coupling_memory.py` |
 | Laminar states step at machine precision, every lab flow with a closed-form laminar state (all but the curved pipe; the sPTT rows at $\epsilon = \kappa = 0$, where that state is exact) | `lab/tests/test_laminar_smoke.py` |
 | The whole time step of Dean flow, the curved pipe and the two viscoelastic flows lowers for CUDA with its Triton kernels, under every scheme the flow takes, on one device and on a `(2, 2)` mesh | `lab/tests/test_cuda_lowering.py` |
-| The viscoelastic operators and matvecs match independent NumPy constructions | `lab/tests/test_viscoelastic.py`, `lab/tests/test_viscoelastic_pipe.py` |
+| The laminar conformation is in equilibrium with the laminar shear at $\epsilon > 0$, and the conformation's norm is the tensor's Frobenius norm | `lab/tests/test_viscoelastic.py` |
 | Host-built arrays reach the devices without JAX's cross-process gather, at every forcing kick and in the twin driver | `lab/tests/test_host_placement.py` |
 | A zero-energy twin perturbation reproduces the reference bit-for-bit, every stream included | `lab/tests/test_twin_driver.py` |

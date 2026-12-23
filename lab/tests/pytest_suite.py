@@ -46,6 +46,8 @@ _SCRIPTS: list[Row] = [
     # ~3 min, no mpirun.
     ("test_curved_pipe.py", (), (), 1800),
     ("test_cylindrical.py", (), (), 1800),
+    # Eleven cases, three processes at once, on forced CPU devices.
+    ("test_dense_step.py", (), (), 1800),
     ("test_forcing.py", ("--unit-only",), NO_MPI_ONLY, 1800),
     ("test_localized_rolls.py", (), (), 1800),
     # In-process (forced CPU device) workers, one per case; no mpirun.
@@ -77,7 +79,6 @@ _SCRIPTS: list[Row] = [
     ("test_twin_spectral_maps.py", (), (), 1800),
     ("test_twin_unit.py", (), (), 1800),
     ("test_viscoelastic.py", (), (), 1800),
-    ("test_viscoelastic_pipe.py", (), (), 1800),
     # Three in-process (forced CPU device) workers, one per case, each
     # compiling one step twice; no mpirun.
     ("test_wall_normal_matvec.py", (), (), 1800),

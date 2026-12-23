@@ -41,12 +41,10 @@ name do (``tests/test_laminar_smoke.py`` says why).
 ``curved-pipe`` is deliberately **absent**: at its own curvature it has
 no laminar fixed point to sit at (its laminar state is the
 two-dimensional Dean solution, which is numerical), and at
-``geo.curvature = 0`` every curvature term is switched off at trace
-time, so the entry would pin the straight pipe a second time.  What it
-would have covered is covered better elsewhere -- the `$\kappa = 0$`
-identity with ``pipe`` to `$10^{-15}$` through five nonlinear steps in
-``lab/tests/test_curved_pipe.py``, and the CLI path at finite curvature
-by the ``curved-pipe`` entry of ``lab/tests/test_random_smoke.py``.
+``geo.curvature = 0`` every curvature term vanishes, so the entry would
+pin the straight pipe a second time.  Its step is compared with dense
+solves in ``lab/tests/test_dense_step.py``, and its CLI path runs in the
+``curved-pipe`` entry of ``lab/tests/test_random_smoke.py``.
 
 Usage::
 

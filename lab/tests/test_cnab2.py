@@ -12,14 +12,7 @@ The lab's cases of ``tests/test_cnab2.py`` (the worker:
   FFT-free (jaxpr); (b) with the mean coupling off it is exactly the
   polymer-stress divergence (velocity) + linear relaxation
   (conformation) + the moving-frame term, to machine precision
-  (``SPLIT_RTOL``); (c) a mean-only state at `$\epsilon = 0$` has a
-  vanishing explicit conformation remainder (``get_rhs`` conf ==
-  ``_l_bf`` conf, to 1e-10 relative), validating the conformation
-  mean advection + stretching jointly (the identity `$I$` in the
-  relaxation is gated to the mean mode -- a spectral subtlety
-  ``_get_rhs_core`` gets for free in physical space); (d) the
-  moving-frame term is `$i k_z U_{\mathrm{grid}} u$` on all 9 slots
-  in **both** ``get_rhs`` and ``_l_bf`` (``SPLIT_RTOL``).
+  (``SPLIT_RTOL``).
 
 Run::
 
@@ -38,23 +31,12 @@ from _cnab2 import LX, SPLIT_RTOL, count_ffts, run_cases, worker
 def _check_viscoelastic_split(gmod, fmod, state, fourier_, flow_) -> None:
     r"""Viscoelastic CN/AB2 ``_l_bf`` split guards (both geometries).
 
-    Checks (a)-(d) of the module docstring.  The 9-component split
+    Checks (a) and (b) of the module docstring.  The 9-component split
     differs from the perturbation flows: the velocity slice adds the
     polymer-stress divergence, the conformation slice is mean advection
     / stretching (gated by ``implicit_mean_coupling``) plus the
-    always-implicit linear relaxation.  The velocity mean-flow coupling
-    reuses the geometry's own ``_l_bf``, already pinned by that
-    geometry's Newtonian entry (``dean`` / ``pipe``).
-
-    Why (d) is here and not covered by the Newtonian branch's
-    ``get_rhs - _l_bf - self_adv`` check: this function *replaces* that
-    check for the viscoelastic flows, (b) pins only ``_l_bf``'s copy of
-    the frame term, and (c) runs on a mean-only state where the term
-    vanishes identically -- so without (d) the one in ``_get_rhs_core``
-    is pinned by nothing.  A regression dropping it would leave
-    ``iterative-cn`` silently frame-free and ``cnab2`` with a spurious
-    `$-i k_z U_{\mathrm{grid}} u$` in the explicit AB2 remainder, both
-    of which still run.
+    always-implicit linear relaxation.  With the gate open the whole
+    split is compared with sums in ``lab/tests/test_dense_step.py``.
     """
     import jax
     import jax.numpy as jnp
@@ -130,73 +112,12 @@ def _check_viscoelastic_split(gmod, fmod, state, fourier_, flow_) -> None:
         f"{params.phys.system}: l_bf(mean off) == polymer div + linear relax"
     )
 
-    # (c) A mean-only state has no fluctuation advection / stretching
-    # and, at eps = 0, no nonlinear relaxation, so get_rhs - l_bf
-    # vanishes on the conformation.  Velocity = laminar profile (u_r ==
-    # 0 exactly, so the dropped u_r d_r c term is truly zero);
-    # conformation = 2x the laminar tensor -- a valid mean-mode
-    # (Hermitian-partner) tensor that is *not* the equilibrium, so the
-    # remainder scale is O(1/Wi) rather than machine zero.
-    lam = gmod.to_spin_basis(fmod.init_state())
-    mstate = jnp.concatenate([lam[:3], 2.0 * lam[3:]])
-    rhs_m = np.asarray(gmod._get_rhs(mstate, fourier_, flow_))[3:]
-    lbf_m = np.asarray(gmod._l_bf(mstate, fourier_, flow_))[3:]
-    cscale = float(np.max(np.abs(rhs_m)))
-    d_mo = float(np.max(np.abs(rhs_m - lbf_m)))
-    assert d_mo <= 1e-10 * cscale, (
-        f"mean-only conformation invariant off by {d_mo:.3e} "
-        f"(conf scale {cscale:.3e})"
-    )
-    print(
-        f"{params.phys.system}: mean-only conf get_rhs == l_bf "
-        f"(rel {d_mo / cscale:.2e})"
-    )
-
-    # (d) Difference get_rhs and _l_bf each against itself at u_grid =
-    # 0 (the term is a trace-time branch on ``derived_params.u_grid``,
-    # and neither function is jitted here).  Probe a nonzero speed even
-    # where the flow ships 0 -- the annular twin defaults to 0, but the
-    # code path is shared, so a flow that later turns it on inherits a
-    # checked one.
-    u_probe = derived_params.u_grid or 0.5
-    saved = derived_params.u_grid
-    try:
-        derived_params.u_grid = 0.0
-        rhs_0 = np.asarray(gmod._get_rhs(state, fourier_, flow_))
-        lbf_0 = np.asarray(gmod._l_bf(state, fourier_, flow_))
-        derived_params.u_grid = u_probe
-        rhs_u = np.asarray(gmod._get_rhs(state, fourier_, flow_))
-        lbf_u = np.asarray(gmod._l_bf(state, fourier_, flow_))
-    finally:
-        derived_params.u_grid = saved
-    frame_probe = np.asarray((1j * u_probe) * fourier_.kz * state[:9])
-    fscale = float(np.max(np.abs(frame_probe)))
-    assert fscale > 0, "frame probe is identically zero"
-    d_frhs = float(np.max(np.abs((rhs_u - rhs_0) - frame_probe)))
-    d_flbf = float(np.max(np.abs((lbf_u - lbf_0) - frame_probe)))
-    assert d_frhs <= SPLIT_RTOL * fscale, (
-        f"get_rhs frame term != i k_z U_grid u by {d_frhs:.3e} "
-        f"(scale {fscale:.3e}, u_grid probe {u_probe})"
-    )
-    assert d_flbf <= SPLIT_RTOL * fscale, (
-        f"_l_bf frame term != i k_z U_grid u by {d_flbf:.3e} "
-        f"(scale {fscale:.3e}, u_grid probe {u_probe})"
-    )
-    print(
-        f"{params.phys.system}: frame term == i k_z U_grid u in get_rhs "
-        f"and _l_bf (rel {max(d_frhs, d_flbf) / fscale:.2e}; "
-        f"u_grid probe {u_probe})"
-    )
-
 
 # ── worker (one system, singletons owned by this process) ────────
 
 
-#: Re = wi/el is derived (no explicit re); eps = kappa = 0 so the
-#: mean-only conformation invariant is exact (no nonlinear relaxation,
-#: no diffusion).  The annular delta defaults to 11; the pipe has no
-#: radius parameter at all.
-_SPTT = {"el": 20.0, "wi": 20.0, "beta": 0.8, "epsilon": 0.0, "kappa": 0.0}
+#: Re = wi/el is derived (no explicit re).
+_SPTT = {"el": 20.0, "wi": 20.0}
 
 #: ``system -> case`` (the keys: :func:`_cnab2.worker`).
 CASES: dict[str, dict] = {

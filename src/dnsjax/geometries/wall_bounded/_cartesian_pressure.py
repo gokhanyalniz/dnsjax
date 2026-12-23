@@ -55,7 +55,10 @@ no-slip leaves `$\hat v = \partial_t\hat v = 0$`:
 
 It is the pressure's condition for **any** solenoidal no-slip field,
 one that was only just set (a random start, a state to which a
-perturbation was added) included.
+perturbation was added) included: the normal momentum equation holds at
+the wall from `$t = 0$` on, the wall-parallel ones in general for
+`$t > 0$` alone (Gresho & Sani, *Int. J. Numer. Methods Fluids* **7**,
+1111, 1987, Eq. (6) and the text after Eq. (10)).
 
 The time step has another condition at the wall, and this one does not
 replace it.  Its influence matrix imposes `$(D_1\hat v)|_w = 0$` on the

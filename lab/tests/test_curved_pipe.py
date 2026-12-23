@@ -1,21 +1,10 @@
 #!/usr/bin/env python3
 r"""Curved (toroidal) pipe guards (offline, subprocess per config).
 
-Nine checks, cheapest first.  Each runs in its own subprocess: the
-geometry singletons, `$\kappa$` among them, are captured at import.
-
-``reference``
-    The toroidal equation set, against Webster & Humphrey,
-    *Phys. Fluids* **9**, 407 (1997), Eqs. (2)-(5) -- the reference the
-    implementation is written from.  Their primitive-variable
-    convective and viscous terms are reproduced by
-    `$\nabla(|u|^2/2) - u\times\omega$` and `$\nabla(\nabla\cdot u) -
-    \nabla\times\nabla\times u$` in the toroidal metric, evaluated with
-    independent finite differences on an analytic field.  This is what
-    lets the solver take the rotational form and never transcribe a
-    curvature term: it pins the claim that curvature enters *only*
-    through `$\nabla$`, `$\nabla\cdot$` and `$\nabla\times$`.
-    Pure NumPy, no solver import.
+What ``lab/tests/test_dense_step.py`` does not see of this flow: that
+script compares its right-hand side, step, statistics and driving with
+dense solves.  Each check runs in its own subprocess: the geometry
+singletons, `$\kappa$` among them, are captured at import.
 
 ``metric``
     The `$m \pm 1$` structure (the defining property of the `$\chi$`
@@ -27,21 +16,6 @@ geometry singletons, `$\kappa$` among them, are captured at import.
     ``dnsjax.analysis.divergence`` divides by, match their closed
     forms (:func:`dnsjax_lab.harmonics.inverse_metric_harmonics`) to
     machine precision.
-
-``defect``
-    The algebraic identity behind
-    :meth:`~dnsjax_lab.geometries.wall_bounded.cylindrical_curved.CurvedCylindricalFlow.divergence_defect`,
-    on the code's own grid and parity-reduced operators: for **any**
-    state,
-
-    .. math::
-        r\,(\nabla_0\cdot w) + \kappa\,[h A + B]
-        = h\,\partial_r(r h w_r) + h\,\partial_\theta(h w_\theta)
-          + r\,\partial_s w_s ,
-
-    whose right-hand side is `$r h^2$` times the toroidal divergence.
-    Discretized with the *scheme's* radial form, so it also pins the
-    choice of `$r D_1 x + x$` over `$D_1(r x)$`.
 
 ``initial``
     The random initial condition meets that toroidal discrete
@@ -57,49 +31,12 @@ geometry singletons, `$\kappa$` among them, are captured at import.
     rule alone leaves the aliasing of `$1/h^2$` (three grids, one
     subprocess each, compared at the end).
 
-``straight``
-    `$\kappa = 0$` must reproduce ``pipe`` to truncation.  Five
-    nonlinear steps from the same random initial condition, comparing
-    the **total** field (this flow's state against ``pipe``'s
-    perturbation plus its base flow) and the reported diagnostics.  It
-    exercises the whole path -- RHS, influence matrix, driving, both
-    basis crossings -- and is the one check that would catch a
-    curvature term that is wrong in a way that does not vanish with
-    `$\kappa$`.  The two are not one discrete flow: ``pipe`` forms its
-    base-flow coupling convectively, this flow inside the rotational
-    product of its total field, and the two forms differ by the
-    finite-difference product-rule defect of the coupling's gradient
-    part (the :mod:`dnsjax.geometries.wall_bounded._base` Design notes,
-    "The base-flow coupling's form"), which vanishes with the radial
-    spacing.  So the comparison runs at the two ``nr`` of
-    :data:`STRAIGHT_NR`: the difference must stay below its bound at
-    the first and fall by :data:`STRAIGHT_FALL` or more by the second,
-    which a curvature term that does not vanish with `$\kappa$` would
-    not do.  Over seeds 3, 5, 7, 11 and 13 at ``nr = 24`` the field
-    differs by at most `$2.7\times10^{-5}$` relative and the diagnostics
-    by at most `$1.1\times10^{-6}$`, falling at least 4.5 and 10 times
-    by ``nr = 48``: the bounds sit a decade above the largest
-    difference, the fall threshold below the smallest fall.  With the
-    rotational base-flow coupling (rejected) the two agree to
-    `$10^{-15}$`.
-
 ``continuity``
     The stepped state satisfies the **toroidal** discrete divergence.
     Unlike the straight pipe, where the reconstruction makes it
     machine-eps by construction, here it holds at the corrector's fixed
     point, so the residual tracks ``step.corrector_tolerance`` -- which
     is what this check measures, over three decades of it.
-
-``driving``
-    Under ``constant_bulk_velocity`` the corrector *applies* the
-    mean-mode force each step, while ``get_driving`` *infers* it from a
-    state's `$(0,0)$` streamwise momentum balance -- the value the
-    ``t = t0`` row and every row's ``I`` carry.  The two must agree on
-    a steady Dean state, and they do only if the inference takes the
-    wall shear of the **carried** `$w_s = h\,u_s$` (whose poloidal
-    mean keeps the `$\cos\theta$` harmonic of the shear) rather than
-    the physical `$u_s$`: measured at the default `$\kappa$`, 6.8e-8
-    relative against 3.6e-4 for the physical-shear reading.
 
 ``dean``
     The physics, at a Dean number where it is unambiguous: the
@@ -111,153 +48,25 @@ geometry singletons, `$\kappa$` among them, are captured at import.
 Usage::
 
     uv run python lab/tests/test_curved_pipe.py
-    uv run python lab/tests/test_curved_pipe.py --only straight
+    uv run python lab/tests/test_curved_pipe.py --only metric
 """
 
 import argparse
-import json
 import subprocess
 import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import _repo  # noqa: E402, F401 -- the core suite's helpers
 from _live import report  # noqa: E402
 
-KAPPA = 0.037  # the shipped default
+KAPPA = 0.055  # the shipped default
+JOBS = 3  # processes at once
 #: Largest RHS gap, relative, between the curvature-padded grid and the
 #: reference grid of the dealiasing comparison.
 DEALIAS_TOL = 1e-13
-#: Radial resolutions of the straight-limit comparison, the bounds on its
-#: relative field and diagnostics differences at the first, and the
-#: factor both must fall by at the second (the module docstring's
-#: ``straight``).
-STRAIGHT_NR = (24, 48)
-STRAIGHT_TOL = 3e-4
-STRAIGHT_STATS_TOL = 1e-5
-STRAIGHT_FALL = 2.0
-
-
-# ── reference: Webster & Humphrey (2)-(5) vs the rotational form ──
-
-
-def _check_reference() -> str:
-    """Independent FD check of the toroidal equation set."""
-    import numpy as np
-
-    kap = 0.17  # large, so every curvature term is well above roundoff
-
-    def h(x):
-        return 1.0 + kap * x[0] * np.cos(x[1])
-
-    def d(f, i, x, st=1e-4):
-        x = np.asarray(x, float)
-        e = np.zeros(3)
-        e[i] = st
-        return (f(x - 2 * e) - 8 * f(x - e) + 8 * f(x + e) - f(x + 2 * e)) / (
-            12 * st
-        )
-
-    def U(x):
-        r, th, s = x
-        return np.array(
-            [
-                (r * r + 0.3) * np.cos(2 * th + 0.3) * np.sin(1.3 * s),
-                (0.7 + r) * np.sin(th - 0.4) * np.cos(0.8 * s + 0.2),
-                (1 - r * r) * (0.5 + np.cos(th + 0.2)) * np.sin(0.6 * s),
-            ]
-        )
-
-    def co(i):
-        return lambda y: U(y)[i]
-
-    def curl(A, x):
-        r, hx = x[0], h(x)
-        ar = lambda y: A(y)[0]  # noqa: E731
-        has = lambda y: h(y) * A(y)[2]  # noqa: E731
-        rat = lambda y: y[0] * A(y)[1]  # noqa: E731
-        return np.array(
-            [
-                (d(has, 1, x) - d(rat, 2, x)) / (r * hx),
-                (d(ar, 2, x) - d(has, 0, x)) / hx,
-                (d(rat, 0, x) - d(ar, 1, x)) / r,
-            ]
-        )
-
-    def grad(f, x):
-        return np.array([d(f, 0, x), d(f, 1, x) / x[0], d(f, 2, x) / h(x)])
-
-    def div(A, x):
-        r, hx = x[0], h(x)
-        return (
-            d(lambda y: y[0] * h(y) * A(y)[0], 0, x)
-            + d(lambda y: h(y) * A(y)[1], 1, x)
-            + r * d(lambda y: A(y)[2], 2, x)
-        ) / (r * hx)
-
-    def lap(f, x):
-        r, hx = x[0], h(x)
-        return (
-            d(lambda y: y[0] * h(y) * d(f, 0, y), 0, x)
-            + d(lambda y: (h(y) / y[0]) * d(f, 1, y), 1, x)
-            + d(lambda y: (y[0] / h(y)) * d(f, 2, y), 2, x)
-        ) / (r * hx)
-
-    X = np.array([0.63, 0.9, 0.4])
-    r, th, _ = X
-    hx = h(X)
-    ur, ut, us = U(X)
-    ct, st_ = np.cos(th), np.sin(th)
-
-    # W&H (3)-(5), left-hand sides: (u.grad)u with every curvature term.
-    def adv(i):
-        return (
-            ur * d(co(i), 0, X)
-            + (ut / r) * d(co(i), 1, X)
-            + (us / hx) * d(co(i), 2, X)
-        )
-
-    wh_adv = np.array(
-        [
-            adv(0) - ut * ut / r - (kap * ct / hx) * us * us,
-            adv(1) + ur * ut / r + (kap * st_ / hx) * us * us,
-            adv(2) + (kap * us / hx) * (ur * ct - ut * st_),
-        ]
-    )
-    rot = grad(lambda y: 0.5 * float(np.dot(U(y), U(y))), X) - np.cross(
-        U(X), curl(U, X)
-    )
-    e_adv = float(np.abs(wh_adv - rot).max())
-
-    # W&H (3)-(5), viscous brackets.
-    lp = np.array([lap(co(i), X) for i in range(3)])
-    dsu = np.array([d(co(i), 2, X) for i in range(3)])
-    dtu = np.array([d(co(i), 1, X) for i in range(3)])
-    wh_vis = np.array(
-        [
-            lp[0]
-            - 2 * dtu[1] / r**2
-            - ur / r**2
-            + (kap * st_ / (r * hx)) * ut
-            + (kap * kap * ct / hx**2) * (ut * st_ - ur * ct)
-            - 2 * kap * ct * dsu[2] / hx**2,
-            lp[1]
-            + 2 * dtu[0] / r**2
-            - ut / r**2
-            - (kap * st_ / (r * hx)) * ur
-            - (kap * kap * st_ / hx**2) * (ut * st_ - ur * ct)
-            + 2 * kap * st_ * dsu[2] / hx**2,
-            lp[2]
-            + (2 * kap / hx**2) * (ct * dsu[0] - st_ * dsu[1])
-            - (kap * kap / hx**2) * us,
-        ]
-    )
-    vec_lap = grad(lambda y: div(U, y), X) - curl(lambda y: curl(U, y), X)
-    e_vis = float(np.abs(wh_vis - vec_lap).max())
-
-    assert e_adv < 1e-9, f"W&H advective terms differ by {e_adv:.2e}"
-    assert e_vis < 1e-6, f"W&H viscous terms differ by {e_vis:.2e}"
-    return f"advective {e_adv:.1e}, viscous {e_vis:.1e} (nested-FD roundoff)"
 
 
 # ── in-process workers (one subprocess each) ─────────────────────
@@ -383,45 +192,6 @@ def _check_metric(kappa: float) -> str:
     )
 
 
-def _check_defect(kappa: float) -> str:
-    r"""The closed form of `$\nabla_0\cdot w$` against the toroidal one."""
-    _configure(kappa)
-    import dnsjax_lab.flows.wall_bounded.curved_pipe as cp
-    from jax import numpy as jnp
-
-    from dnsjax.geometries.wall_bounded._base import from_pm_basis
-    from dnsjax.geometries.wall_bounded._cylindrical_stepping import (
-        _parity_y_matvec,
-    )
-    from dnsjax.geometries.wall_bounded.cylindrical import fourier
-    from dnsjax.ic.random_field import generate_random_state
-
-    flow = cp.flow
-    state = cp.to_solver_basis(generate_random_state(0.2, 0.4, 0.4, 0.14, 3))
-    w = from_pm_basis(state)
-    psv = 1 - fourier.m_is_even * 2
-    r_col = flow.rs[:, None, None]
-    im = 1j * fourier.m
-
-    def dr(x):
-        return r_col * _parity_y_matvec(flow.D1_pos, flow.D1_ghost, x, psv) + x
-
-    def hmul(x):
-        return x + kappa * flow.chi_mul(x)
-
-    straight = dr(w[1]) + im * w[2] + r_col * 1j * fourier.kz * w[0]
-    toroidal = (
-        hmul(dr(hmul(w[1])))
-        + hmul(im * hmul(w[2]))
-        + r_col * 1j * fourier.kz * w[0]
-    )
-    defect = flow.divergence_defect(state, fourier) * r_col
-    err = float(jnp.abs(straight - defect - toroidal).max())
-    scale = float(jnp.abs(straight).max())
-    assert err < 1e-12 * max(scale, 1.0), f"defect identity off by {err:.2e}"
-    return f"|r div0 w - r g - r h^2 div_c u| = {err:.1e} (scale {scale:.1e})"
-
-
 def _steps(module, state, n: int):
     """Advance *n* steps, copying (the steppers donate)."""
     from jax import numpy as jnp
@@ -431,50 +201,6 @@ def _steps(module, state, n: int):
             jnp.copy(state)
         )
     return state, float(err), int(nc)
-
-
-def _check_straight(
-    _kappa: float, out: str = "", system: str = "", nr: int = 24
-) -> str:
-    """One half of the kappa = 0 comparison at ``nr``; writes its field."""
-    import numpy as np
-    from jax import numpy as jnp
-
-    _configure(0.0, system=system, res={"ny": nr})
-    import importlib
-
-    from dnsjax.flows.registry import spec_for
-    from dnsjax.ic.random_field import generate_random_state
-
-    mod = importlib.import_module(spec_for(system).flow_module)
-    state = generate_random_state(0.15, 0.4, 0.4, 0.14, 7)
-    s, err, nc = _steps(mod, mod.to_solver_basis(state), 5)
-    total = np.asarray(mod.from_solver_basis(s))
-    stats = mod.get_stats(mod.from_solver_basis(s))
-    if system == "pipe":
-        from dnsjax.geometries.wall_bounded.cylindrical import fourier
-        from dnsjax.parameters import params
-
-        prof = 1.0 - mod.flow.rs**2
-        zero = jnp.zeros((params.res.ny,) + total.shape[2:])
-        total = total + np.asarray(
-            jnp.stack(
-                [
-                    jnp.where(fourier.mean_mask, prof[:, None, None], 0.0),
-                    zero,
-                    zero,
-                ]
-            )
-        )
-        keys = {"E": "E", "I": "I", "Ub": "Ub'_z"}
-    else:
-        keys = {"E": "E", "I": "I", "Ub": "Ub_s"}
-    np.save(out, total)
-    vals = {k: float(stats[v]) for k, v in keys.items()}
-    if system == "pipe":
-        vals["Ub"] += 0.5  # pipe reports the perturbation bulk
-    Path(out + ".json").write_text(json.dumps({"err": err, "nc": nc, **vals}))
-    return f"{system}: err={err:.1e} nc={nc}"
 
 
 def _toroidal_residual(state, kappa: float) -> float:
@@ -565,8 +291,8 @@ def _check_continuity(kappa: float, tol: float = 1e-9) -> str:
     rel = _toroidal_residual(s, kappa)
     # The defect is read on the corrector iterate, so the residual is
     # bounded by the accepted iterate's distance from the fixed point.
-    # Measured: 0.7, 2.8 and 0.9 times the tolerance at 1e-6, 1e-9 and
-    # 1e-12 (kappa = 0.037, nr = 24).
+    # Measured: 2.3, 2.1 and 2.4 times the tolerance at 1e-6, 1e-9 and
+    # 1e-12 (kappa = 0.055, nr = 24).
     assert rel < 1e4 * tol + 1e-15, (
         f"continuity residual {rel:.2e} at tolerance {tol:.0e}"
     )
@@ -604,7 +330,11 @@ def _check_dean(kappa: float) -> str:
     """Steady-state structure at a Dean number where it is unambiguous."""
     _configure(
         kappa,
-        phys={"re": 100.0, "u_grid": 0.0},
+        phys={
+            "re": 100.0,
+            "u_grid": 0.0,
+            "driving": "constant_pressure_gradient",
+        },
         res={"nx": 4, "ny": 32, "nz": 16},
         step={"dt": 0.01, "corrector_tolerance": 1e-10},
     )
@@ -659,59 +389,19 @@ def _check_dean(kappa: float) -> str:
     )
 
 
-#: Relative applied-vs-inferred driving bound on the relaxed state
-#: (the measured values: the module docstring's ``driving``).
-DRIVING_TOL = 1e-5
-
-
-def _check_driving(kappa: float) -> str:
-    """Applied vs inferred mean-mode driving on a relaxed Dean state."""
-    _configure(
-        kappa,
-        phys={"re": 50.0, "u_grid": 0.0, "driving": "constant_bulk_velocity"},
-        res={"nx": 4, "ny": 24, "nz": 16},
-        step={"dt": 0.05, "corrector_tolerance": 1e-11},
-    )
-    import dnsjax_lab.flows.wall_bounded.curved_pipe as cp
-    from jax import numpy as jnp
-
-    # From the straight-pipe profile to the steady Dean state: ~35
-    # viscous-relaxation units at this Re, after which the flux no
-    # longer drifts and the inference is exact up to the time
-    # discretization.
-    state = cp.to_solver_basis(cp.init_state())
-    for _ in range(700):
-        state, _err, _nc, aux = cp.predict_and_fully_correct(jnp.copy(state))
-    key = cp.flow.driving_key
-    applied = float(aux[key])
-    inferred = float(cp.get_driving(cp.from_solver_basis(state))[key])
-    rel = abs(inferred - applied) / abs(applied)
-    assert rel < DRIVING_TOL, (
-        f"inferred driving {inferred:.10e} vs applied {applied:.10e}: "
-        f"{rel:.2e} relative (> {DRIVING_TOL:.0e})"
-    )
-    return f"applied {applied:.8e}, inferred to {rel:.1e} relative"
-
-
 # ── driver ───────────────────────────────────────────────────────
 
 WORKERS = {
-    "reference": lambda a: _check_reference(),
     "metric": lambda a: _check_metric(a.kappa),
-    "defect": lambda a: _check_defect(a.kappa),
-    "straight": lambda a: _check_straight(a.kappa, a.out, a.system, a.nr),
     "initial": lambda a: _check_initial(a.kappa),
     "continuity": lambda a: _check_continuity(a.kappa, a.tol),
     "dealias": lambda a: _check_dealias(a.kappa, a.variant, a.out),
-    "driving": lambda a: _check_driving(a.kappa),
     "dean": lambda a: _check_dean(a.kappa),
 }
 
 #: ``(label, check, extra worker args)``, cheapest first.
 CASES: list[tuple[str, str, list[str]]] = [
-    ("reference (W&H Eqs. 2-5)", "reference", []),
     ("metric coupling", "metric", []),
-    ("divergence defect", "defect", []),
     ("initial continuity", "initial", []),
     ("dealiasing grid: 3/2 rule", "dealias", ["--variant", "off"]),
     ("dealiasing grid: curvature padding", "dealias", ["--variant", "on"]),
@@ -719,88 +409,32 @@ CASES: list[tuple[str, str, list[str]]] = [
     ("continuity @ 1e-6", "continuity", ["--tol", "1e-6"]),
     ("continuity @ 1e-9", "continuity", ["--tol", "1e-9"]),
     ("continuity @ 1e-12", "continuity", ["--tol", "1e-12"]),
-    *(
-        (
-            f"straight limit: {s}, nr {n}",
-            "straight",
-            ["--system", s, "--nr", str(n)],
-        )
-        for n in STRAIGHT_NR
-        for s in ("pipe", "curved-pipe")
-    ),
-    ("applied vs inferred driving", "driving", []),
     ("Dean structure", "dean", []),
 ]
 
 
+def _run_case(case: tuple[str, str, list[str]], kappa: float, tmp: str):
+    """One case in its own process: ``(label, passed, last line)``."""
+    label, check, extra = case
+    args = [sys.executable, __file__, "--worker", check]
+    args += ["--kappa", str(kappa), *extra]
+    if check == "dealias":
+        args += ["--out", f"{tmp}/{check}-{extra[-1]}.npy"]
+    proc = subprocess.run(args, capture_output=True, text=True)
+    lines = (proc.stdout + proc.stderr).strip().splitlines()
+    note = lines[-1] if lines else "(no output)"
+    ok = proc.returncode == 0
+    print(f"  {'PASS' if ok else 'FAIL'}  {label}: {note}", flush=True)
+    return label, ok, note
+
+
 def main(only: str | None, kappa: float) -> int:
-    import tempfile
-
-    passed, failures = 0, []
+    cases = [c for c in CASES if not only or only in c[0] or only == c[1]]
     with tempfile.TemporaryDirectory() as tmp:
-        for label, check, extra in CASES:
-            if only and only not in label and only != check:
-                continue
-            args = [
-                sys.executable,
-                __file__,
-                "--worker",
-                check,
-                "--kappa",
-                str(kappa),
-                *extra,
-            ]
-            if check in ("straight", "dealias"):
-                name = "-".join(extra[1::2])
-                args += ["--out", f"{tmp}/{check}-{name}.npy"]
-            proc = subprocess.run(args, capture_output=True, text=True)
-            tail = (proc.stdout + proc.stderr).strip().splitlines()
-            note = tail[-1] if tail else "(no output)"
-            if proc.returncode != 0:
-                print(f"  FAIL  {label}: {note}")
-                failures.append((label, note))
-                continue
-            print(f"  PASS  {label}: {note}")
-            passed += 1
-        # the straight-limit comparison needs both halves at both nr
-        import numpy as np
-
-        diff = {}
-        for n in STRAIGHT_NR:
-            both = [
-                f"{tmp}/straight-{s}-{n}.npy" for s in ("pipe", "curved-pipe")
-            ]
-            if not all(Path(p).exists() for p in both):
-                break
-            a, b = (np.load(p) for p in both)
-            ja, jb = (json.loads(Path(p + ".json").read_text()) for p in both)
-            diff[n] = (
-                float(np.abs(a - b).max() / np.abs(a).max()),
-                max(
-                    abs(ja[k] - jb[k]) / max(abs(ja[k]), 1e-30)
-                    for k in ("E", "I", "Ub")
-                ),
-            )
-        if len(diff) == len(STRAIGHT_NR):
-            (rel, stat), (rel2, stat2) = (diff[n] for n in STRAIGHT_NR)
-            ok = (
-                rel < STRAIGHT_TOL
-                and stat < STRAIGHT_STATS_TOL
-                and rel > STRAIGHT_FALL * rel2
-                and stat > STRAIGHT_FALL * stat2
-            )
-            note = (
-                f"{rel:.2e} -> {rel2:.2e} relative, diagnostics "
-                f"{stat:.1e} -> {stat2:.1e} (nr {STRAIGHT_NR[0]} -> "
-                f"{STRAIGHT_NR[1]})"
-            )
-            print(
-                f"  {'PASS' if ok else 'FAIL'}  straight limit: "
-                f"|pipe - curved(kappa=0)| = {note}"
-            )
-            passed += ok
-            if not ok:
-                failures.append(("straight limit", note))
+        with ThreadPoolExecutor(JOBS) as pool:
+            done = list(pool.map(lambda c: _run_case(c, kappa, tmp), cases))
+        passed = sum(ok for _, ok, _ in done)
+        failures = [(label, note) for label, ok, note in done if not ok]
         # the dealiasing comparison needs all three grids
         grids = {v: Path(f"{tmp}/dealias-{v}.npy") for v in _DEALIAS_GRIDS}
         if all(p.exists() for p in grids.values()):
@@ -830,10 +464,8 @@ if __name__ == "__main__":
     parser.add_argument("--only")
     parser.add_argument("--kappa", type=float, default=KAPPA)
     parser.add_argument("--tol", type=float, default=1e-9)
-    parser.add_argument("--system", default="curved-pipe")
     parser.add_argument("--out", default="")
     parser.add_argument("--variant", default="on")
-    parser.add_argument("--nr", type=int, default=24)
     args = parser.parse_args()
     if args.worker:
         print(WORKERS[args.worker](args))
