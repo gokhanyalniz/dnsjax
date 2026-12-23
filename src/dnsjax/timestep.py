@@ -26,45 +26,7 @@ components -- see ``_imm_iteration`` in each geometry.
 
 Design notes
 ------------
-**Re-deriving the curl in ``l_bf_fn``.**  Under
-``step.implicit_mean_coupling`` (the default), ``l_bf_fn(state)``
-re-derives the spectral curl (and, in the cylindrical and annular
-geometries, the `$u_\pm$` conversion) that ``get_rhs_fn(state)`` built
-for the same state, for its mean-flow part.  This costs nothing: both
-live in one jit scope on the same input, and XLA's
-common-subexpression elimination merges the identical subgraphs --
-verified on the optimized HLO under either ``solver.wall_normal_matvec``
-(Cartesian, pipe and annular: the pair compiles to one curl `$D_1$`
-GEMM, or one stencil, not two) -- so no fused ``get_rhs`` + ``l_bf``
-contract is needed.  With the mean coupling off, ``l_bf_fn`` forms no
-curl at all: its base-flow coupling is pointwise in `$y$`.
-
-**The cnab2 fallback.**  The FFT-free base-flow-coupling corrector of
-``cnab2`` is a Picard iteration whose contraction rate reaches 1 once
-``c dt |k . (U - U_grid)|``, the base flow's advection at the resolved
-wavenumbers, approaches 1; it then fails to reach
-``corrector_tolerance`` within ``max_corrector_iterations``.  Measured
-on plane Couette (``Re = 330``, a ``5 x 2 x 5`` box at
-``32 x 48 x 32``, a random IC of amplitude ``1e-3``, the corrector to
-``1e-12`` within 60 iterations): 5, 9, 14, 23 and 45 iterations per
-step at ``dt`` 0.02, 0.04, 0.06, 0.08 and 0.1 (a base-flow CFL of
-0.64 at 0.1), and no convergence from ``dt = 0.12``, where
-``c dt k_x U`` reaches 1.13 at the highest resolved `$k_x$`.  The step
-is then redone with the full iterative-CN corrector (``_step_core``,
-reusing the RHS already evaluated at `$u^n$`), deliberately the
-*unsplit* one: the split corrector's coupling tail is the same Picard
-iteration that failed.
-``lax.cond`` runs that branch, and its extra FFTs, only on the hard
-steps, so the one-FFT path is unchanged elsewhere.  It does not lift
-the coupling corrector's own limit: the iterative-CN corrector
-iterates the same advection, and in the runs above it fails from the
-same ``dt`` with the same error.  Nor does it cover the
-explicit-``N_nl`` advective stability limit that every
-explicit-nonlinear scheme shares, which is what bounds ``dt`` for a
-strongly non-normal base flow such as counter-rotating
-Taylor-Couette: there the corrector converges cleanly and the remedy
-is a smaller ``dt`` or ``iterative-cn`` (the ``TimeStepping``
-docstring in :mod:`dnsjax.parameters`).
+Measurements and rejected alternatives: ``docs/design/time-stepping.md``.
 """
 
 from collections.abc import Callable

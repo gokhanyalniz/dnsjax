@@ -73,8 +73,7 @@ ends a run whose processes are all alive but wait for one another;
 Some interpreter builds abort a multi-process run inside `MPI_Init`,
 with `free(): invalid pointer` from Open MPI's `opal_setenv`: Ubuntu
 24.04's own `python3.12` with its Open MPI 4.1.6 does (the mechanism:
-the "A distribution's Python" Design note of
-[`src/dnsjax/bootstrap.py`](../src/dnsjax/bootstrap.py)). This shows
+[A distribution's Python](design/parallel.md#a-distributions-python)). This shows
 which kind an interpreter is:
 
 ```bash

@@ -1,7 +1,8 @@
 """Resolve backticked references in docstrings, comments and docs.
 
 Flags references to modules, symbols, class members, parameter fields,
-CLI flags and repo paths that do not exist in the current tree: every
+CLI flags, repo paths and titled Design notes that do not exist in the
+current tree: every
 tracked ``.py`` and ``.md`` file but the agent notes and this directory,
 from the repository root this file sits in.  Importing the module builds
 the index (``pyfiles``, ``mdfiles``, ``fields``, ``all_names``, ``top``,
@@ -562,8 +563,48 @@ def docstrings_and_comments(f):
             yield tok.string, tok.start[0]
 
 
+def plain(title):
+    """A title without markup, spacing or closing punctuation."""
+    return re.sub(r"[`$'\s]|:\w+:", "", title).rstrip(".,").lower()
+
+
+def design_notes():
+    """The titles of every entry: design pages, and lab docstrings."""
+    titles = set()
+    for f in mdfiles:
+        if "/design/" in f:
+            for line in (ROOT / f).read_text().splitlines():
+                if line.startswith("#"):
+                    titles.add(plain(line.lstrip("# ")))
+    for f in pyfiles:
+        doc = ast.get_docstring(ast.parse((ROOT / f).read_text())) or ""
+        notes = doc.partition("\nDesign notes\n")[2]
+        for m in re.finditer(r"(?:-\n+|\n\n)\*\*(.+?)\*\*", notes, re.S):
+            titles.add(plain(m.group(1)))
+    return titles
+
+
+def scan_design_notes(out):
+    """Flag a quoted Design-notes title that no entry carries."""
+    titles = design_notes()
+    quoted = re.compile(r'Design notes?[,:]?\s*\(?"([^"]+)"')
+    for f in pyfiles + mdfiles:
+        if f.startswith(SELF):
+            continue
+        text = re.sub(r"\n\s*(?:#:? )?", " ", (ROOT / f).read_text())
+        for m in quoted.finditer(text):
+            want = plain(m.group(1))
+            # A lab title may close its bold before a formula.
+            if not any(
+                t.startswith(want) or (len(t) > 5 and want.startswith(t))
+                for t in titles
+            ):
+                out.append((f, 0, m.group(1), "no such Design note"))
+
+
 def main() -> int:
     out = []
+    scan_design_notes(out)
     for f in pyfiles:
         if f.startswith(SELF):
             continue

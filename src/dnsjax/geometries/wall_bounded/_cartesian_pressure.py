@@ -92,41 +92,7 @@ a uniform body force, which ``stats.dat`` records.
 
 Design notes
 ------------
-**Cost.**  Resident for the run: one more factored operator, the size of
-``flow.Lk_op``, so it is built only when something uses it.  Per sample,
-:func:`static_pressure` takes 15 single-field transforms
-(:func:`convective_nonlinear`) and one banded solve, a difference
-pressure 30 transforms.  Their peak temporaries (``memory_analysis()`` of
-the compiled program) are 13 and 16 padded physical components (11 and
-17 at ``solver.rhs_transform_chunks = 3``), below the CPU time step's own
-(22, or 20), so a ``[lowres]`` pressure sample does not set a CPU run's
-peak.  A GPU schedules its own.
-
-**The two wall conditions.**  The primitive influence-matrix step
-(``res.consistent_imm = false``) forms a pressure, its head less
-`$|\mathbf{u}'|^2/2$` being the static one of the step.  The largest
-relative distance of the diagnostic from it, with each wall condition,
-for plane Poiseuille flow at Re 1000 from a random start (12 x 12 modes, a
-4 x 2 box, Crank-Nicolson at 1/2, the mean mode excluded):
-
-=======  ============  =======  =============  ===========
-`$N_y$`  `$\Delta t$`  t        continuity     momentum
-=======  ============  =======  =============  ===========
-49       0.002         0.002    0.89           2.1e-3
-49       0.002         0.02     1.1            1.1e-2
-49       0.002         0.4      3.5e-2         3.2e-3
-49       0.05          0.05     1.2            2.5e-3
-49       0.05          3        2.2e-2         1.8e-3
-97       1e-5          1e-5     0.78           4.1e-4
-97       0.002         0.002    0.31           1.7e-4
-97       0.002         0.02     1.5e-2         2.7e-5
-97       0.002         0.4      1.7e-5         1.6e-5
-=======  ============  =======  =============  ===========
-
-Momentum meets the step's pressure from the first step on, and is the
-closer of the two at every time; the other condition (rejected) also
-needs a second derivative of the pressure at the wall and two more
-resident fields.  The default step forms no pressure to compare with.
+Measurements and rejected alternatives: ``docs/design/wall-bounded.md``.
 """
 
 from __future__ import annotations

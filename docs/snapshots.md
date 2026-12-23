@@ -31,8 +31,7 @@ and a damaged archive raises an error naming the file and the cause.
 The layout, the write path (the reshard onto the file's layout,
 GPUDirect Storage, the retries) and the metadata: the
 [`dnsjax.snapshot`](../src/dnsjax/snapshot.py) module docstring; the
-read checks: [`dnsjax.snapshot_meta`](../src/dnsjax/snapshot_meta.py)
-(Design notes, "Truncated archives").
+read checks: [Truncated archives](design/runs-and-snapshots.md#truncated-archives).
 
 The archive is readable with ordinary tools — `tar xf` yields a valid
 zarr3 store, and in the worst case each chunk is raw little-endian

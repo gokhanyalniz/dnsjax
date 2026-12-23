@@ -47,6 +47,10 @@ Incompressibility is *not* enforced here: the triply-periodic
 geometry projects algebraically (:mod:`dnsjax.geometries.triply_periodic`),
 and each wall-bounded geometry enforces it in its influence-matrix
 pass (``_imm_iteration``), which by default carries no pressure at all.
+
+Design notes
+------------
+Measurements and rejected alternatives: ``docs/design/time-stepping.md``.
 """
 
 from collections.abc import Callable

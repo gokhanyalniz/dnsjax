@@ -63,30 +63,7 @@ forward transform and applies no factor on the inverse.
 
 Design notes
 ------------
-**Fusing the zero-pad into the FFT.**  Transforming over the padded
-length while reading only the unpadded input is a dead end.  XLA's FFT
-is an opaque custom call (cuFFT/ducc) whose operands must be
-materialized: ``jnp.fft.irfft(a, n=)`` performs the identical pad
-inside its wrapper (byte-identical compiled HLO), and
-``jnp.fft.ifft(a, n=)`` end-pads, the wrong placement for a
-full-complex axis.  A custom pruned-input (Pallas) FFT kernel is not
-worth it either: the 3/2 zero pattern is decimation-invariant (each
-radix-r input subsequence is again 3/2-padded), so pruning only a
-first stage saves nothing, and a full kernel would have to beat cuFFT
-to reclaim at most about 17 % of the transform stage's live memory
-(under 10 % of the step time), which chunking already caps.
-
-**Chunking and round-off.**  Fields are transformed independently, yet
-the last bits of one may depend on the batch it is transformed in.
-XLA's CPU FFT (ducc) takes the lines of a batch in groups as wide as a
-vector register, and a line left over goes through another code path,
-which rounds differently.  Observed with JAX 0.11.2 on an ARM CPU, where
-the lines go in pairs: chunked and whole batches agree exactly wherever
-every chunk holds an even number of lines, and otherwise differ by at
-most 1.4 eps of the largest sum of spectral magnitudes over a
-wall-parallel plane (2 to 100 seeds on each of five grids up to
-`$64 \times 65 \times 62$`, one on a (2, 2) mesh, 2 to 7 chunks).
-``tests/test_padding.py`` holds the two to 16 eps of that sum.
+Measurements and rejected alternatives: ``docs/design/parallel.md``.
 """
 
 from collections.abc import Callable

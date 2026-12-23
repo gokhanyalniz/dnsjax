@@ -46,8 +46,9 @@ only through lift-up, so its eigenvalues are those of the Squire modes
 and the Stokes rolls, whatever the profile. The leading six at the
 laminar profile are matched to $2 \times 10^{-6}$: the solver's
 convective base-flow coupling keeps that structure on the discrete
-operator (the Design notes of
-`dnsjax.geometries.wall_bounded._base`). Under `--slow` the pipe's mode
+operator
+([The base-flow coupling's form](design/wall-bounded.md#the-base-flow-couplings-form)).
+Under `--slow` the pipe's mode
 $\alpha = 0$, $m = 1$ is held to the same profile independence, its
 leading six at the laminar profile within $5 \times 10^{-8}$ of those
 without a profile.

@@ -174,29 +174,7 @@ because it includes JAX's JIT compilation overhead.
 
 Design notes
 ------------
-**Crossing the basis boundary in the loop.**  Both out-crossings of
-the component-basis boundary run in the hot loop -- the physical view
-on every stats, snapshot or reduced-snapshot step, the ``E'`` read
-every ``outs.it_error_check`` (default 10) -- so the geometry exports
-the map already jitted: eager, it dispatches one field-sized primitive
-per operation, measured at ~5-6x the jitted cost, with as many
-field-sized transients alongside ``state``.  Nothing a flow module
-exports is jitted *again* in :func:`run`: an outer ``jit`` traces the
-flow's own functions with its global arrays as constants (every
-``get_perturbation_energy`` hands ``fourier``/``flow`` to its jitted
-core, and a metric map reads them outright), which one process accepts
-and a multi-process run refuses at trace time.  So the ``E'`` read is
-two dispatches, not one fused program, and its physical intermediate
-lives only between them, outside the step program's peak.  The
-identity map stays bare: the loop relies on ``state_phys is state``
-there for its release to free anything.
-
-**Peak versus resident host memory.**  A high-water mark keeps any
-start-up transient: on ARCHER2 (hardware: ``docs/scaling.md``) one at
-1.46 GiB a rank stood over 0.95-1.3 GiB of stepping on every 4-node
-layout (``sharding.Sharding.distribute``).  Hence the second closing
-line, the resident memory at the end, which is what the run settles
-at.
+Measurements and rejected alternatives: ``docs/design/runs-and-snapshots.md``.
 """
 
 import math

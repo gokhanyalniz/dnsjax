@@ -122,7 +122,7 @@ mean-flow coupling into the implicit term of the two FFT-free
 correctors, the wall-bounded `cnab2` one and the split `iterative-cn`
 one; the default unsplit corrector has no such term. The knobs: the
 `TimeStepping` docstring in `src/dnsjax/parameters.py`; the
-measurements: that module's Design notes.
+measurements: [Defaults and parameters](design/parameters.md).
 
 A second opt-in, `corrector_iterations` (0 by default), runs a **fixed**
 number of corrections instead of iterating to tolerance, which makes a
@@ -199,8 +199,9 @@ corrected by linearity. It enforces the wall conditions exactly — but a
 stepped state's discrete divergence keeps a truncation-level residual,
 amplified at the walls and converging under refinement (a few per cent of
 the divergence sum's terms at 25 wall-normal points, $10^{-5}$ to $10^{-3}$
-at 97), rather than zero. The measurements behind this section: the
-`dnsjax.parameters` Design notes, "Consistent influence matrix".
+at 97), rather than zero. The measurements behind this section:
+"Consistent influence matrix" in
+[Defaults and parameters](design/parameters.md).
 
 The solver therefore ships a reformulation that removes it by construction,
 and it is **the default** (`res.consistent_imm`): advance the wall-normal

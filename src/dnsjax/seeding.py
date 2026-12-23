@@ -40,23 +40,7 @@ parameter layer, the entry points and the offline scripts alike.
 
 Design notes
 ------------
-**Why an unset seed is drawn, not defaulted.**  With a hard-coded
-default, an ensemble of "independent" runs launched without an explicit
-seed is not an ensemble: every member draws the same initial condition
-and the same sequence of every other random draw.  Recording the drawn
-seed buys the reproducibility a fixed default would, without pinning
-every user to one realization.
-
-**Why the sentinel is ``None``, not a pydantic ``default_factory``.**
-Several sites compare a live value against a freshly constructed model
-default -- an extension section's "stray knob" check, and the
-absent-key fallback of
-``parameters.trajectory_defining_changes`` -- and
-``param_surface.render_sample_toml`` reads ``field_info.default``
-directly.  A factory would draw a *new* seed at each of those, producing
-spurious "set without the enabling ..." errors, spurious trajectory
-changes on resume, and a ``PydanticUndefined`` in ``--sample-toml``.  A
-plain ``None`` default compares equal to itself everywhere.
+Measurements and rejected alternatives: ``docs/design/runs-and-snapshots.md``.
 """
 
 import os

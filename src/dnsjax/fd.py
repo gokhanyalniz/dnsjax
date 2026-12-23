@@ -24,16 +24,7 @@ grids (:func:`local_grid_spacing`, :func:`tanh_two_sided_grid`,
 
 Design notes
 ------------
-**No global fit in** `$r$`.  A global barycentric Lagrange fit in `$r$`
-is spectrally optimal only on a true CGL grid and blows up on the
-lopsided half-CGL point set (Lebesgue constant ``1e9``--``1e15``), so
-it is not used.  The safe global formulation on these grids is the
-parity-constrained fit in `$u = 2 r^2 - 1$` (where the radial CGL
-points are Chebyshev-distributed), solved in the Chebyshev basis:
-:func:`_spectral_even_axis_weights`, which is also the *interpolation*
-completion's axis-node reconstruction.  The *quadrature* completion
-keeps the local rule, because the fully exact one gives the wall node
-weight zero at an even `$N_r$` (:func:`_cgl_completion_matrices`).
+Measurements and rejected alternatives: ``docs/design/time-stepping.md``.
 """
 
 from collections.abc import Callable, Sequence

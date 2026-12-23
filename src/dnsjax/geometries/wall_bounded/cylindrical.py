@@ -99,24 +99,7 @@ are re-exported from it, so this module stays the single import site.
 
 Design notes
 ------------
-**No axis-regular fit in** `$x = r^2$`.  An axis-regular field is
-analytic in `$x = r^2$`, and a fit there gives
-`$D_{1,\mathrm{even}} = 2\,\mathrm{diag}(r) D_x$`,
-`$D_{1,\mathrm{odd}} = S + \mathrm{diag}(r) D_{1,\mathrm{even}} S$`
-with a matching direct `$D_2 = 2 D_x + 4x D_{xx}$`.  It buys a
-5-1000x *pointwise near-axis* accuracy gain but loses on every global
-measure: the refit trades away accuracy at `$r \approx 1$`, where the
-pipe's optimal-growth and wall-shear physics live.  On the Schmid &
-Henningson `$G_{\max} = 649$` case the mirrored fold
-(:func:`build_parity_reduced_matrices`) errs by -4.1 / -0.6 / -0.06 /
-+0.01 % at `$N_r = 20/28/40/72$` against the fit's +357 / +37 / +3.5 /
-+0.25 % (unchanged with ``res.consistent_imm`` either way), and on a
-random-IC pipe run the fit cost ~17x the corrector iterations.  Its
-other job -- making the near-axis `$1/r$` commutator exact, which only
-the rejected composed-`$D_2$` ``consistent_imm`` route needed -- is
-moot: the reconstruction scheme
-(:func:`._cylindrical_stepping._imm_iteration_vw`) needs no operator
-identity at all.
+Measurements and rejected alternatives: ``docs/design/wall-bounded.md``.
 """
 
 import copy

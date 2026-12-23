@@ -368,55 +368,7 @@ seed a DNS run.  The eigenvectors of `$\mathcal{A}$` are not stored.
 
 Design notes
 ------------
-**The near-wall artefact, by scheme.**  Measured on a quasi-Keplerian
-Taylor-Couette flow, `$\eta = 0.71$`, `$Re_i = 10^4$` and
-`$Re_o = 7968.5$` (`$R_\Omega = -1.2$`), at `$m = 4$`, `$k_z = 0$` and
-``fd_order = 8``, with ``--tg.dt 0.01`` unless stated: `$G(t)$` on 61
-times to `$t = 60$`, and on 81 to `$t = 4$` for the early peak.  The
-optimum is `$G_{\max} = 13.042$` at `$t_{\mathrm{opt}} = 27.14$` in every
-row, and the profile `$U_\theta = a_0 r + b_0/r$` has the largest strain
-rate `$b_0/r_i^2 = 0.358$`, which bounds the continuum's numerical
-abscissa `$\omega$`:
-
-=======  =======  ==================  ==================  ========
-`$N_y$`  scheme   `$G$`, `$t \ge 4$`  early peak          `$\omega$`
-=======  =======  ==================  ==================  ========
-64       default  5.1e-4              1.38 at t = 0.45    +0.60
-128      default  2.1e-6              1.36 at t = 0.10    +2.37
-256      default  reference           1.08 at t = 0.05    +7.59
-64       legacy   5.3e-5              20.65 at t = 0.34   +16.8
-128      legacy   2.4e-7              none                +0.093
-=======  =======  ==================  ==================  ========
-
-(`$G$`: the largest relative departure from the reference curve over
-`$t \ge 4$`; early peak: the first local maximum of the samples on
-`$[0, 4]$`, every 0.05, "none" where `$G$` rises to `$t = 4$`.)  At
-`$N_y = 256$` the legacy path finds
-no clean rank gap at the default tolerances (a singular-value ratio of
-2.1 at the cutoff).  Against ``--tg.dt`` at `$N_y = 128$`,
-`$\omega$` and the rank gap:
-
-===============  ==================  ==================
-``--tg.dt``      default             legacy
-===============  ==================  ==================
-0.003            +2.37, 1.7e10       +11.5, 8.7e3
-0.01             +2.37, 1.2e10       +0.093, 1.9e4
-0.03             +2.22, 1.6e10       +0.093, 4.2e4
-===============  ==================  ==================
-
-Every `$\omega$` but the legacy path's at `$N_y = 128$` from
-``--tg.dt 0.01`` up exceeds the bound, so it measures the discrete
-operator's near-wall growth, not the flow's.  Under the default scheme
-that growth rises with `$N_y$` while the bump it drives stays below 1.4
-and `$G_{\max}$` converges; on the legacy path the spike exceeds the
-physical peak at `$N_y = 64$` and is gone at 128, where the window keeps
-it out from ``--tg.dt 0.01`` up.  The default scheme's `$G$` and
-`$\omega$` are the same under the rotational base-flow coupling to four
-digits; the legacy path's are not: the rotational coupling (rejected:
-the :mod:`dnsjax.geometries.wall_bounded._base` Design notes, "The
-base-flow coupling's form") gave it `$\omega = +81.7$` and an early
-peak of 10.3 at `$t = 0.05$` at `$N_y = 128$`, and a step that does not
-converge at `$N_y = 64$` at this ``--tg.dt``.
+Measurements and rejected alternatives: ``docs/design/initial-conditions.md``.
 """
 
 from __future__ import annotations

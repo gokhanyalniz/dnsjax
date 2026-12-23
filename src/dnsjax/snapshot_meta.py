@@ -15,53 +15,7 @@ JSON sidecar is created with.
 
 Design notes
 ------------
-**Truncated archives.**  A short archive is where a snapshot goes wrong
-in practice -- an interrupted copy, a full disk, a job killed
-mid-write -- and it is refused when the archive is opened, before a
-byte of state is read: ``tarfile`` walks to the next header by seeking
-past each member's data, so any truncation that cuts into a component
-fails there.  Measured: only a cut landing exactly at the end of the
-last chunk, removing nothing but the end-of-archive marker, still
-parses, and that file's data is complete.  Untranslated, the caller
-sees ``ReadError: unexpected end of data`` from wherever the member
-list happened to be walked, naming neither the file nor the reason, and
-on a resume it reads as a dnsjax bug rather than a damaged checkpoint;
-hence :func:`_snapshot_tar`.  The per-span short-transfer guards of
-:mod:`dnsjax.snapshot` are not the truncation defence: they cover a
-short read or write of an intact file, which POSIX permits on a network
-filesystem.
-
-**Spawning git without ``vfork``.**  CPython spawns through
-``posix_spawn`` only for an executable named with its directory and --
-in a build without ``os.POSIX_SPAWN_CLOSEFROM``, uv's interpreters
-among them -- with no descriptors to close (git inherits the caller's
-inheritable ones for its few milliseconds), hence ``shutil.which`` and
-``close_fds=False`` in :func:`git_hash`.  CPython's other path is
-``vfork``, whose child runs in the caller's memory until it execs: on a
-solver rank that child runs any exec wrapper the launcher interposed,
-and such a wrapper can corrupt the parent (observed with Spindle 0.13:
-rank 0 died between the ``Distribution initialized`` and ``Code
-version`` lines, on ARCHER2 and on one local process).
-``posix_spawn`` runs no interposed code in the child and, unlike
-``fork``, neither copies a large multithreaded process's page tables
-nor runs the fork handlers of the MPI and RPC libraries it has loaded.
-
-**Atomic sidecars.**  A ``.bin`` stream writer (an extension
-section's, say) creates its JSON sidecar on the **main** process while
-**every** rank tests the same path's existence to choose between
-"create" and "validate and append".  A plain ``open(path, "w")`` makes
-the path exist before its content does, so a rank whose test lands
-inside that window loads zero bytes and dies in ``json.load``
-(``JSONDecodeError: Expecting value: line 1 column 1``) -- a race seen
-on a fresh output directory under ``mpirun -np 2``, and measured at 138
-of 300 attempts with a concurrent reader: a routine multi-process
-failure, not a rare one.  Committing by rename
-(:func:`write_sidecar_json`) makes the path appear only once complete,
-so the loser of the race sees either no file (and, not being the main
-process, does nothing) or the whole of it; the rename is atomic on any
-POSIX filesystem because the ``.partial`` sibling shares the directory.
-A run record a later resume reads back is written the same way, where
-a truncated write would be equally fatal.
+Measurements and rejected alternatives: ``docs/design/runs-and-snapshots.md``.
 """
 
 import contextlib

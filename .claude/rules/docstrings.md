@@ -17,9 +17,11 @@ paths:
   stays with the function whose math it is: tighten its wording, never
   drop a step or a result.
 - Measurements (timings, A/B results, tables, the machine), rejected
-  alternatives and history go in the module docstring's closing
-  "Design notes" section, one titled entry per topic, which the
-  docstring relying on it names. An entry drops repetition, never
+  alternatives and history go in the `docs/design/` page that the module
+  docstring's closing "Design notes" section names (a lab module still
+  holds them in that section), one titled entry per topic, which the
+  docstring relying on it names by title (`check_refs.py` resolves
+  them). An entry drops repetition, never
   information: every number a conclusion rests on stays, with how it
   was measured. Keep a date only where a reader needs it to tell
   whether their data predates a change.

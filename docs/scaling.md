@@ -194,8 +194,9 @@ rules below and their reasons: the `Distribution` docstring in
    `n` consecutive ranks still fall within a node — and the aligned
    `(n, 128)` the slowest that fit. `(128, n)` kept its lead to 32
    nodes, there on every run but one outlier, with `(64, 2n)` the
-   runner-up (the measured margins: the `dnsjax.parameters` Design
-   notes). Splitting on `np1` alone across nodes is the one arrangement
+   runner-up (the measured margins:
+   [Choosing the device grid](design/parameters.md#choosing-the-device-grid)).
+   Splitting on `np1` alone across nodes is the one arrangement
    to avoid: it puts the $3/2$-sized exchange on the network (`(1, 256)`
    did not fit in two ARCHER2 nodes' memory). Untested across GPU nodes.
 3. **Snapshots follow the same pattern**, but only for the first
@@ -211,7 +212,9 @@ Measured at four and eight ranks, the per-exchange cost dominates its
 volume: a two-dimensional grid is slower than the best one-dimensional
 one, while the $3/2$ volume difference between the two one-dimensional
 grids matters for the transform itself but little for the step around
-it (the measurements: the `dnsjax.parameters` Design notes). Routing
+it (the measurements:
+[Choosing the device grid](design/parameters.md#choosing-the-device-grid)).
+Routing
 the collectives through MPI rather than `gloo`
 ([CPU collectives](cpu-collectives.md)) speeds up every exchange,
 shifting weight from the per-exchange cost back toward volume.
@@ -359,8 +362,9 @@ ranks). What sets that footprint is the grid: the per-node peaks there
 (shared pages counted once) fit 0.47 GiB per rank plus 3.4 MiB for each
 rank it exchanges with, $n_{p0} + n_{p1} - 2$ of them, on 8 to 64 nodes,
 and about as much (2.9 MiB) on one node, where every partner is local
-(the measurement: the `dnsjax.parameters` Design notes, "Memory per
-exchange partner"). At a given rank count the square grid has the fewest
+(the measurement:
+[Memory per exchange partner](design/parameters.md#memory-per-exchange-partner)).
+At a given rank count the square grid has the fewest
 partners; at 128 ranks per node a grid on $N$ nodes has at least
 $2\sqrt{128 N} - 2$, so were the growth to continue past the 190
 partners measured, the footprint alone would fill a node near 380
@@ -382,8 +386,9 @@ $n_y \times n_y$ matrix products (`solver.wall_normal_matvec = "auto"`):
 at the per-rank size of a `1280 x 385 x 320` run on 128 ranks that
 removes three quarters of the step's floating-point work and about 15 %
 of its time on one core of a laptop processor, at unchanged memory (the
-measured table: the Design notes of
-`src/dnsjax/geometries/wall_bounded/_base.py`). The sweep driver
+measured table:
+[The wall-normal stencil](design/wall-bounded.md#the-wall-normal-stencil)).
+The sweep driver
 measures the same trade on the target node, as one of its variants, in
 one sweep.
 

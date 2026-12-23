@@ -309,6 +309,7 @@ The lab's flows and tools have a page of their own,
 | [`docs/snapshots.md`](docs/snapshots.md) | the snapshot format, resume and re-gridding, `dnsjax-info`, the JAX-free API, the importer |
 | [`docs/validation.md`](docs/validation.md) | what is checked against what, and which test pins each claim |
 | [`docs/differentiability.md`](docs/differentiability.md) | what differentiates through a step, the two opt-in knobs, the banded solve's adjoint |
+| [`docs/design/`](docs/design/README.md) | the measurements and rejected alternatives behind the code's choices |
 | [`docs/extending.md`](docs/extending.md) | adding a flow system, in this package or from your own |
 | [`docs/cpu-collectives.md`](docs/cpu-collectives.md) | routing multi-process CPU collectives through MPI |
 | [`tests/README.md`](tests/README.md) | how the suite is laid out and how to run it |
