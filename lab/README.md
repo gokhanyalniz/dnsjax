@@ -82,6 +82,13 @@ solver's flows and the lab's: [`tests/README.md`](../tests/README.md).
 
 ## Limitations
 
+- **The curved pipe's corrector limits the curvature to about 0.36.** It
+  reads the curvature terms on its iterate, so each correction multiplies
+  the error by $2.2\kappa$ to $2.5\kappa$. From `geo.curvature` 0.36 on, a
+  run starts with a warning and is likely to stop on
+  `step.corrector_tolerance`; from about 0.4 on, more corrections do not
+  help
+  ([The corrector's contraction](docs/design/curved-pipe.md#the-correctors-contraction)).
 - **The viscoelastic laminar states are exact only at
   $\epsilon = \kappa = 0$.** At the defaults the sPTT
   `start_from_laminar` pair is not a steady state (its velocity neglects

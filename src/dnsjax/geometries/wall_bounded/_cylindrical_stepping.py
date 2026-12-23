@@ -910,15 +910,14 @@ def _imm_iteration_vw(
         # partner) and once through the reconstruction's chi.  Zeroed on
         # the wall row, like every other source reaching this solve:
         # ``Lk_op`` carries a Dirichlet identity row there, so whatever
-        # the RHS holds *is* `$u_r|_{\mathrm{wall}}$`.  The defect
-        # vanishes at the wall at the fixed point (on a toroidal pipe,
-        # no-slip makes the constraint read
-        # `$h_w(\partial_r w_r)|_w = 0$`), but the iterate's does not,
+        # the RHS holds *is* `$u_r|_{\mathrm{wall}}$`.  At the fixed
+        # point the defect is truncation-small there (on a toroidal
+        # pipe, no-slip makes the constraint read
+        # `$h_w(\partial_r w_r)|_w = 0$`), but the iterate's is not,
         # and leaving it in imposes a nonzero wall velocity -- measured
         # there: the corrector stops converging above
         # `$\kappa \approx 0.02$`, and diverges outright at 0.13.
-        # Zeroing it costs nothing at the fixed point and is what keeps
-        # `$u_r|_w = 0$` exact throughout.
+        # Zeroing it is what keeps `$u_r|_w = 0$` exact throughout.
         psp = fourier_.m_is_even * 2 - 1
         lv_rhs = lv_rhs + (
             _parity_y_matvec(flow_.D1_pos, flow_.D1_ghost, defect, psp)

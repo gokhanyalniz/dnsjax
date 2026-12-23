@@ -65,13 +65,14 @@ def get_cfl(
         ``(3, ny_phys, nz_padded, nx_padded)``.
     base_flow:
         Advection base velocity `$\mathbf{U}_{\!adv}$` in physical
-        space, ``(3, ny_phys, 1, 1)``, same component order.  The
+        space, same component order, broadcastable against
+        *velocity_phys*: ``(3, ny_phys, 1, 1)`` for a profile.  The
         wall-bounded geometries pass ``base_flow_adv_padded`` (the
         moving-frame `$\mathbf{U} - U_{grid}\hat{\mathbf{e}}_0$`),
         so the CFL reflects the frame-relative advection.
     inv_spacing:
         Inverse local advection length scale per component,
-        ``(3, ny_phys, 1, 1)``: e.g. `$1/\Delta x$` (uniform
+        broadcastable like *base_flow*: e.g. `$1/\Delta x$` (uniform
         directions), `$1/\Delta y_j$` (local wall-normal node
         spacing), `$1/(r_j \Delta\theta)$` (azimuthal arc).
     names:

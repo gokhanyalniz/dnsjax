@@ -3,7 +3,8 @@
 The repository's second package (the root note's "Core and lab"):
 flows, `dnsjax-twin`, the `[probes]` / `[force]` sections and analyses
 in development, built on the core. The human overview: `README.md` here;
-the lab flows' maths and checks: `docs/`. Module paths below start at
+the lab flows' maths and checks: `docs/`
+(`docs/design/`: what their Design notes point at). Module paths below start at
 `src/dnsjax_lab/`; what a module holds is the first line of its
 docstring.
 

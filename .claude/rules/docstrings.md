@@ -18,13 +18,13 @@ paths:
   drop a step or a result.
 - Measurements (timings, A/B results, tables, the machine), rejected
   alternatives and history go in the `docs/design/` page that the module
-  docstring's closing "Design notes" section names (a lab module still
-  holds them in that section), one titled entry per topic, which the
-  docstring relying on it names by title (`check_refs.py` resolves
-  them). An entry drops repetition, never
-  information: every number a conclusion rests on stays, with how it
-  was measured. Keep a date only where a reader needs it to tell
-  whether their data predates a change.
+  docstring's closing "Design notes" section names (`lab/docs/design/`
+  for the lab; a lab module that names no page still holds them in that
+  section), one titled entry per topic, which the docstring relying on
+  it names by title (`check_refs.py` resolves them). An entry drops
+  repetition, never information: every number a conclusion rests on
+  stays, with how it was measured. Keep a date only where a reader needs
+  it to tell whether their data predates a change.
 - A comment says what the next lines do, or why, in a sentence or two;
   longer reasoning is a Design notes entry.
 - Describe dnsjax on its own terms, and credit each method to its

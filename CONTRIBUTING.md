@@ -104,8 +104,9 @@ Docstrings, comments and type hints stay current with the code, at 79
 columns; math is LaTeX. A docstring states its contract first and its
 reasons in a sentence or two; measurements, rejected alternatives and
 history go in a titled entry of a [`docs/design/`](docs/design/README.md)
-page (the lab's: a closing "Design notes" section of the module
-docstring), which the docstring relying on it names.
+page (the lab's: [`lab/docs/design/`](lab/docs/design/README.md), or a
+closing "Design notes" section of the module docstring where no page
+covers the module), which the docstring relying on it names.
 The human-facing documents — `README.md`, this file, the `docs/` pages,
 `tests/README.md`, `scripts/README.md`, the `examples/` READMEs and the
 lab's READMEs and `lab/docs/` pages — are updated in the same change

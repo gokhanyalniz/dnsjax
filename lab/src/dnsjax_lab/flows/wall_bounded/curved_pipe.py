@@ -44,26 +44,7 @@ the localized rolls (:mod:`dnsjax.ic.localized_rolls`).
 
 Design notes
 ------------
-**The dissipation's two forms.**  ``get_stats`` reports `$D$` in the
-enstrophy form, which equals the gradient form in the continuum;
-discretely the two differ by the finite-difference integration-by-parts
-residual.  Measured against ``pipe``'s own gradient-form `$D$` at
-`$\kappa = 0$` after the same five steps from one initial condition
-(``lab/tests/test_curved_pipe.py``'s ``straight``, seed 7), the gap is
-`$4.0\times10^{-4}$` relative at `$n_r = 24$`, `$3.9\times10^{-5}$` at
-40 and `$1.7\times10^{-6}$` at 64 (``fd_order`` 6), while the energy,
-input and bulk velocity agree with ``pipe``'s to `$1.7\times10^{-7}$`,
-`$1.1\times10^{-7}$` and `$4.3\times10^{-9}$`, the two flows' own
-truncation-level difference (that test's docstring): the gap is a
-usable under-resolution diagnostic.
-
-**The driving inference's wall term.**  Read off the physical `$u_s$`
-instead of the carried `$w_s$`, the constant-flux driving inference
-of :func:`_applied_driving` drops the
-`$(\kappa/2)\,\partial_r(u_{s,1} + u_{s,-1})$` the `$\cos\theta$`
-harmonic contributes, and runs about 1 % low at `$\kappa = 0.1$`
-(measured on a steady Dean state against the corrector's applied
-value).
+Measurements and rejected alternatives: ``lab/docs/design/curved-pipe.md``.
 """
 
 from dataclasses import dataclass
@@ -133,12 +114,10 @@ def _carried_velocity(state: Array, flow_: CurvedPipeFlow) -> Array:
     r"""Physical `$(u_s, u_r, u_\theta)$` -> the carried state.
 
     Applies the metric weight `$w_s = h\,u_s$` before the `$u_\pm$`
-    rotation, as the exact `$m \pm 1$` shift :func:`_metric_weight`
-    (`$h$` has three azimuthal harmonics, so no transform is needed:
-    the collocation product on the padded grid is alias-free and,
-    truncated back, gives the same coefficients to round-off).  Its
-    inverse, :func:`_physical_velocity`, divides by `$h$`, which does
-    need the transform.
+    rotation, as the `$m \pm 1$` shift :func:`_metric_weight`:
+    `$h$` has three azimuthal harmonics, so the product is exact on the
+    stored modes and needs no transform.
+    :func:`_physical_velocity` is its inverse.
     """
     weighted = _metric_weight(state[:1], flow_)
     return to_pm_basis(jnp.concatenate([weighted, state[1:]]))
@@ -147,18 +126,15 @@ def _carried_velocity(state: Array, flow_: CurvedPipeFlow) -> Array:
 def _physical_velocity(state: Array, flow_: CurvedPipeFlow) -> Array:
     r"""Carried state -> physical `$(u_s, u_r, u_\theta)$`.
 
-    Undoes the metric weight, `$u_s = w_s/h$`.  Spectrally `$1/h$`
-    couples every azimuthal mode, so the division is done where it is
-    pointwise -- one transform round trip on one field, paid once per
-    stats or snapshot interval rather than per corrector iteration.
-    Reads the three velocity slots only, so a solver state's carried
-    slots are dropped.
+    Undoes the metric weight, `$u_s = w_s/h$`, on the stored modes
+    (:meth:`~dnsjax_lab.geometries.wall_bounded.cylindrical_curved.CurvedCylindricalFlow.metric_solve`),
+    so that :func:`_carried_velocity` returns the state to roundoff: a
+    resumed run continues the interrupted one, and the statistics see
+    the mass flux the stepper holds.  Reads the three velocity slots
+    only, so a solver state's carried slots are dropped.
     """
     physical = from_pm_basis(state)
-    unweighted = phys_to_spec_2d(
-        spec_to_phys_2d(physical[:1]) * flow_.inv_h_phys
-    )
-    return jnp.concatenate([unweighted, physical[1:]])
+    return physical.at[:1].set(flow_.metric_solve(physical[:1]))
 
 
 @jit

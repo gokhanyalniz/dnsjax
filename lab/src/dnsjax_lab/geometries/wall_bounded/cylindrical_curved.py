@@ -112,10 +112,11 @@ toroidal operators:
 
 That iteration is what pays for keeping every operator: continuity
 holds at the corrector's **fixed point**, so its residual tracks
-``step.corrector_tolerance`` rather than machine epsilon, and the
-corrector needs more passes than the straight pipe's, contracting by
-roughly `$\kappa$` per pass (Design notes: "Continuity at the
-corrector's fixed point").
+``step.corrector_tolerance`` rather than machine epsilon (Design
+notes: "Continuity at the corrector's fixed point"), and the corrector
+needs more passes than the straight pipe's.  Each pass shrinks the
+error by a factor of `$2.2\kappa$` to `$2.5\kappa$`, which reaches 1 at
+`$\kappa = 0.4$` (Design notes: "The corrector's contraction").
 
 Driving
 -------
@@ -173,44 +174,13 @@ Humphrey, *Phys. Fluids* **9**, 407 (1997), Eqs. (2)-(5); their
 primitive-variable convective and viscous terms are the rotational
 form's `$\nabla(|u|^2/2) - u\times\omega$` and `$\nabla(\nabla\cdot u)
 - \nabla\times\nabla\times u$` in this metric, so the curvature terms
-are never transcribed here -- they follow from the operators
-(``lab/tests/test_curved_pipe.py`` pins that equivalence).
+are never transcribed here -- they follow from the operators.
+``lab/tests/test_dense_step.py`` compares the outcome with the same
+terms formed on the velocity's Cartesian components.
 
 Design notes
 ------------
-**Continuity at the corrector's fixed point.**  Measured in
-``lab/tests/test_curved_pipe.py``: at `$\kappa = 0.037$`, `$n_r = 24$`, the
-relative toroidal divergence of a stepped random state is
-`$7\times10^{-7}$`, `$2.7\times10^{-9}$` and `$9\times10^{-13}$` at
-tolerances `$10^{-6}$`, `$10^{-9}$` and `$10^{-12}$`, reached in 1, 3
-and 6 extra corrector passes -- a contraction of roughly `$\kappa$` per
-pass, as the `$O(\kappa)$` size of the lagged terms predicts.  At
-`$\kappa = 0.13$` the same decades cost more than the default cap of
-10, which is a statement about a tolerance seven decades tighter than
-the default `$10^{-5}$`, not about a production run.
-
-**Dealiasing the metric.**  A random band-limited quadratic product
-over `$h^2$` at `$M = 31$`, collocated on `$N$` points against its
-exact projection: the error tracks `$|c^{(2)}_{N-3M}|$` times the
-product of the top modes, at `$N - 3M = 3, 5, 8$` 2.7e-5, 1.4e-8 and
-roundoff for `$\kappa = 0.037$`, 6.0e-4, 2.2e-6 and 4.2e-10 for
-`$\kappa = 0.1$`; at `$\kappa = 0.3$` and `$N - 3M = 3, 5, 8, 12, 16$`
-2.7e-2, 9.1e-4, 4.8e-6, 3.8e-9 and 2.7e-12.  The pad is then
-`$J = 10, 14, 22$` in double precision for `$\kappa = 0.037, 0.1, 0.3$`
-(5, 7, 11 in single).  In the solver (``lab/tests/test_curved_pipe.py``,
-the dealiasing grids), one random state's right-hand side at
-`$\kappa = 0.037$` and ``ntheta = 12`` sits 2.3e-8 off a reference grid
-on the 3/2 rule's 18 azimuthal points and 2.2e-15 on the padded 25.
-The cost is `$J - 3$` azimuthal points before rounding, e.g. 192 to
-200 at ``ntheta = 128``.
-
-**The divergence defect's form.**  ``divergence_defect`` takes
-`$r D_1 x + x$` for `$\partial_r(r x)$` rather than `$D_1(r x)$`: the
-two agree analytically and differ by the FD truncation error, and the
-reconstruction annihilates the *discrete* `$-(D_1 w_r + w_r/r)$`.
-Measured, `$D_1(r x)$` leaves an `$O(\kappa)\times$` truncation
-continuity residual that refinement does not remove, where the
-scheme's form is machine epsilon.
+Measurements and rejected alternatives: ``lab/docs/design/curved-pipe.md``.
 """
 
 import math
@@ -383,6 +353,10 @@ class CurvedCylindricalFlow(CylindricalFlow):
         )[:, :, None, None]
         self.curl_base_flow = jnp.zeros_like(self.base_flow)
         pad_base_flow(self)
+        # The CFL number of `$s$` is `$|ds/dt| / \Delta s$` in the moving
+        # frame, `$ds/dt = u_s/h - U_{grid}$`: `$|u_s - h\,U_{grid}|$`
+        # over the arc `$h\,\Delta s$` (:meth:`_build_metric`).
+        self.base_flow_adv_padded = self.base_flow_adv_padded * self.h_phys
 
     def _build_metric(self) -> None:
         """Precompute every metric quantity the stepping reads."""
@@ -409,6 +383,13 @@ class CurvedCylindricalFlow(CylindricalFlow):
         self.kap_sin_h = _phys(KAPPA * np.sin(theta)[None, :] / h)
         self.kap_cos_h = _phys(KAPPA * np.cos(theta)[None, :] / h)
         self.inv_h2_m1 = _phys(1.0 / h**2 - 1.0)
+
+        # The streamwise advection length is the arc `$h\,\Delta s$`.
+        inv_spacing = np.repeat(np.asarray(self.cfl_inv_spacing), nth, axis=2)
+        inv_spacing[0] /= h[:, :, None]
+        self.cfl_inv_spacing = sharding.distribute(
+            inv_spacing, sharding.phys_vector_shard
+        )
 
         # `$\chi = r\cos\theta$` multiply: the (m ± 1) shift.
         self.half_rs = sharding.distribute(
@@ -601,10 +582,12 @@ class CurvedCylindricalFlow(CylindricalFlow):
             return field_
         roundoff = float(np.finfo(sharding.float_type).eps) / 2
         n_pass = math.ceil(math.log(roundoff) / math.log(KAPPA))
-        u = field_
-        for _ in range(n_pass):
-            u = field_ - KAPPA * self.chi_mul(u)
-        return u
+        return lax.fori_loop(
+            0,
+            n_pass,
+            lambda _, u: field_ - KAPPA * self.chi_mul(u),
+            field_,
+        )
 
     def rhs_extra_spec_fn(self, fourier_: Fourier):
         r"""`$\partial_s\Omega_{r,\theta}$`, riding the RHS transform.

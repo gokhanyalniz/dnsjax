@@ -84,12 +84,28 @@ def _derive(params, derived, user_set) -> None:
     derived.volume_fac = 0.5  # int_0^1 r dr
 
 
+#: From this curvature on the corrector is too slow for the default
+#: ``step.max_corrector_iterations``, and from 0.4 on it diverges (the
+#: ``cylindrical_curved`` Design notes, "The corrector's contraction").
+SLOW_CURVATURE: float = 0.36
+
+
 def _validate(params, derived) -> None:
-    if not params.geo.curvature < 1.0:
+    kappa = params.geo.curvature
+    if not kappa < 1.0:
         raise ValueError(
-            f"geo.curvature = {params.geo.curvature} must be below 1 "
+            f"geo.curvature = {kappa} must be below 1 "
             "(R_c > a): the metric h = 1 + kappa r cos(theta) vanishes "
             "on the inner wall at kappa = 1."
+        )
+    if kappa >= SLOW_CURVATURE:
+        print(
+            f"[curved-pipe] geo.curvature = {kappa:g}: the corrector "
+            "reads the curvature terms on its iterate, which converges "
+            f"slowly from about kappa = {SLOW_CURVATURE:g} and not at all "
+            "from about 0.4.  Expect steps that miss "
+            "step.corrector_tolerance at the default "
+            "step.max_corrector_iterations, which stops the run."
         )
     if params.phys.curvature_padding and params.phys.oversampling_factor < 3:
         raise ValueError(
