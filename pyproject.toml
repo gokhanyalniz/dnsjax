@@ -35,8 +35,14 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
     "Topic :: Scientific/Engineering :: Mathematics",
 ]
+# One JAX release fits.  Before 0.12.1, a collective on the CPU could
+# start while those of a loop before it still ran, and swap messages
+# with them.  0.12.2 removes jax.experimental.pallas.triton, the backend
+# the GPU's banded solve is written for (src/dnsjax/solvers.py): there a
+# run on CUDA or ROCm would stop at its first wall-normal solve, on an
+# ImportError.
 dependencies = [
-    "jax>=0.9.2",
+    "jax>=0.12.1,<0.12.2",
     "numpy>=2.5.1",
     "pydantic>=2.13.4",
     "pydantic-settings>=2.13.0",

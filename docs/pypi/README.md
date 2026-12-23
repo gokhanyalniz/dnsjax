@@ -336,11 +336,14 @@ fields of their own ([`lab/README.md`](https://github.com/gokhanyalniz/dnsjax/bl
   checked in interpret mode and is lowered for CUDA, but **reverse
   mode through it has not yet been run on a GPU**.
 - **No banded-LU kernel on Intel GPUs or Google Cloud TPUs.** The
-  kernel is written for Pallas's Triton backend, which JAX (0.11.2)
+  kernel is written for Pallas's Triton backend, which JAX (0.12.1)
   lowers for CUDA and ROCm only; a TPU lowers Pallas through Mosaic
   instead. A wall-bounded run on `oneapi` or `tpu` therefore takes the
   portable pure-JAX sweep, and `solver.pallas_kernel = true` is refused
   there.
+- **JAX 0.12.1 only.** Earlier releases can mix up messages between
+  processes on CPUs, and JAX 0.12.2 removes the Triton backend the banded
+  kernel is written for.
 - **One wall-bounded direction.** The discretization admits at most one
   non-periodic direction.
 

@@ -159,7 +159,7 @@ def _mode_inner_factors(Lo: jnp.ndarray, Uo: jnp.ndarray):
     return Li, Ui.at[:, 0].set(1.0 / Ui[:, 0])
 
 
-# ── cuda lowering without a GPU (JAX >= 0.11) ──────────────────────────
+# ── cuda lowering without a GPU ────────────────────────────────────────
 # ``pl.pallas_call``'s Triton lowering resolves the target GPU's compute
 # capability from the mesh context's abstract device
 # (:class:`jax.sharding.AbstractDevice`); with no physical GPU *and* no

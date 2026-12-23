@@ -1786,7 +1786,7 @@ class Termination(BaseModel):
 
 
 #: The ``dist.platform`` values the Triton banded kernel runs on: those
-#: JAX's ``pallas_call`` lowers through its Triton backend.  JAX 0.11.2
+#: JAX's ``pallas_call`` lowers through its Triton backend.  JAX 0.12.1
 #: has no ``pallas_call`` rule for ``oneapi``, and a TPU lowers Pallas
 #: through Mosaic, which refuses the kernel's ``pltriton.CompilerParams``;
 #: both take the portable sweep (``solvers._kernel_path``).

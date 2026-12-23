@@ -122,7 +122,7 @@ print the same long line.
 processes, ``jax.device_put`` checks a host value first by gathering
 every process's copy onto each
 (``jax.experimental.multihost_utils.assert_equal``, unconditional in
-jax 0.11), then concatenating the local copy as often to compare.
+JAX 0.12.1), then concatenating the local copy as often to compare.
 Measured on two and four processes, each one's peak rises by `$2.125\,W$`
 times the array (float64), `$W$` being the process count, and each call
 compiles and runs that gather.  On ARCHER2, at 128 processes a node,
