@@ -372,25 +372,49 @@ def read_dat(path: str | Path) -> dict[str, ndarray]:
     names, then one row per sample, so parse by **name**, never by
     position.  The first column is always ``t``.  Rows are returned as
     written (including the duplicate a resume leaves at its seam);
-    shape ``(n_rows,)`` per column.  The names come off the header line
-    with its ``#`` stripped; the rows need no ``skiprows`` because
-    :func:`numpy.loadtxt` drops that line as a comment.  Values carry
+    shape ``(n_rows,)`` per column.  Where a resume recorded other
+    columns than the run before it, a further header row starts its
+    rows, and a column is NaN over the rows that do not record it.
+    Values carry
     the ``outs.stats_precision`` significant digits the solver wrote,
     so ``t`` is never a key to align rows across streams on: count
     steps instead.
     """
     path = Path(path)
+    blocks: list[tuple[list[str], list[str]]] = []
     with open(path) as fh:
-        header = fh.readline().lstrip("#").split()
-    data = np.loadtxt(path, ndmin=2)
-    if data.size == 0:
-        return {name: np.empty(0) for name in header}
-    if data.shape[1] != len(header):
-        raise ValueError(
-            f"{path}: {data.shape[1]} columns but {len(header)} header "
-            "names; the file is truncated or not a dnsjax .dat stream."
+        for line in fh:
+            if line.startswith("#"):
+                blocks.append((line.lstrip("#").split(), []))
+            elif not blocks:
+                raise ValueError(
+                    f"{path}: no header row; not a dnsjax .dat stream."
+                )
+            else:
+                blocks[-1][1].append(line)
+    parts: list[dict[str, ndarray]] = []
+    for header, rows in blocks:
+        data = np.loadtxt(rows, ndmin=2) if rows else np.empty((0, 0))
+        if rows and data.shape[1] != len(header):
+            raise ValueError(
+                f"{path}: {data.shape[1]} columns but {len(header)} header "
+                "names; the file is truncated or not a dnsjax .dat stream."
+            )
+        parts.append(
+            {
+                name: data[:, i] if rows else np.empty(0)
+                for i, name in enumerate(header)
+            }
         )
-    return {name: data[:, i] for i, name in enumerate(header)}
+    if len(parts) == 1:
+        return parts[0]
+    names = dict.fromkeys(name for part in parts for name in part)
+    return {
+        name: np.concatenate(
+            [part.get(name, np.full(part["t"].size, np.nan)) for part in parts]
+        )
+        for name in names
+    }
 
 
 # ── Raw chunk reading (no transpose, minimal I/O) ────────────

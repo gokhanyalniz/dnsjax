@@ -94,8 +94,8 @@ Diagnostic streams
 ``twin.dat`` -- the difference-field component energies
 (:func:`dnsjax_lab.twin.diagnostics.twin_energies`) every
 ``twin.it_energy`` steps, in the buffered, ``fsync``-ed,
-non-finite-guarded ``.dat`` format of ``stats.dat`` (shared
-:func:`dnsjax.__main__._flush_stats`; a ``t0`` row at setup, a final
+non-finite-guarded ``.dat`` format of ``stats.dat``
+(:class:`~dnsjax.dat_stream.DatStream`; a ``t0`` row at setup, a final
 row after the last step).
 
 Each of the other outputs has its own cadence, in :class:`TwinParams`
@@ -283,11 +283,9 @@ from time import perf_counter_ns
 from pydantic import BaseModel, ConfigDict, Field
 
 from dnsjax.__main__ import (
-    _flush_stats,
     _interpolate_if_needed,
     _peak_device_bytes,
     _peak_host_memory_line,
-    _write_dat_header,
 )
 from dnsjax.__main__ import (
     _stats_row as _row,
@@ -298,6 +296,7 @@ from dnsjax.bootstrap import (
     resolve_parameters,
     resolve_seed,
 )
+from dnsjax.dat_stream import DatStream
 from dnsjax.extensions import (
     ParamExtension,
     register_extension,
@@ -860,9 +859,9 @@ SOURCE_SIDECAR = "inherited from twin.json"
 
 #: Every file a twin run appends to.  A fresh start refuses to touch
 #: a directory holding any of them (see :func:`run`), because all
-#: three writer families (:class:`_ScalarStream`, ``BinStream``, the
-#: probes' ``ProbeStream``) append rather than truncate: a ``.dat``
-#: stream silently, because ``_ScalarStream`` re-writes no header, and
+#: three writer families (:class:`~dnsjax.dat_stream.DatStream`,
+#: ``BinStream``, the probes' ``ProbeStream``) append rather than
+#: truncate: a ``.dat`` stream silently, under the same header, and
 #: a ``.bin`` stream whenever its sidecar happens to match this run.
 #: A superset of ``lab/scripts/twin_postprocess.py``'s ``_OUTPUTS``: the
 #: streams that script rebuilds, plus the ones it cannot.
@@ -933,68 +932,6 @@ def ref_cadence(values: TwinParams, name: str) -> int | None:
 def _partner_path(reference: Path) -> Path:
     """The partner snapshot's path for a reference ``state*.tar``."""
     return reference.with_name(f"{reference.stem}_twin{reference.suffix}")
-
-
-class _ScalarStream:
-    """Buffered ``.dat`` column stream (twin-driver instances).
-
-    The per-stream state machine of the :mod:`dnsjax.__main__` inline
-    buffers (its "Diagnostic streams" and ``flush_all_buffers``),
-    factored as a class because the twin driver runs several streams.
-    Rows are written by the shared :func:`dnsjax.__main__._flush_stats`
-    and the header by :func:`dnsjax.__main__._write_dat_header`, once
-    and only when the file does not exist, so a resume appends.
-    :meth:`push` fill-flushes when the buffer is full; both methods
-    return the non-finite diagnostic message (main process only) and
-    the caller aborts on it.
-    """
-
-    def __init__(self, path, names, *, jnp, sharding) -> None:
-        self._jnp = jnp
-        self._sharding = sharding
-        self.names = list(names)
-        self.path = Path(path)
-        self._p = params.outs.stats_precision - 1
-        val_width = params.outs.stats_precision + 7
-        self._col_width = max(
-            val_width, max(len(n) for n in ["t"] + self.names)
-        )
-        self._nbuffer = params.outs.nbuffer
-        self._buffer = jnp.zeros(
-            (self._nbuffer, len(self.names)), dtype=sharding.float_type
-        )
-        self._ts: list[float] = []
-        self._idx: int = 0
-        if sharding.main_device and not self.path.exists():
-            _write_dat_header(self.path, ["t"] + self.names, self._col_width)
-
-    def push(self, values, t: float) -> str | None:
-        """Buffer one row; flush (checked) when the buffer fills."""
-        self._buffer = self._buffer.at[self._idx].set(values)
-        self._ts.append(t)
-        self._idx += 1
-        if self._idx == self._nbuffer:
-            return self.flush()
-        return None
-
-    def flush(self, check: bool = True) -> str | None:
-        """Write the buffered rows durably; reset on all ranks."""
-        if self._idx == 0:
-            return None
-        bad = None
-        if self._sharding.main_device:
-            bad = _flush_stats(
-                self._buffer,
-                self._idx,
-                self._ts,
-                self.path,
-                self._p,
-                self._col_width,
-                self.names if check else None,
-            )
-        self._ts.clear()
-        self._idx = 0
-        return bad
 
 
 def run(
@@ -1458,25 +1395,17 @@ def run(
     if params.outs.it_stats is not None:
         # One column set for the pair (module docstring).
         stats_names = list(stats.keys()) + list(last_drive1.keys())
-        stats_stream = _ScalarStream(
-            "stats.dat", stats_names, jnp=jnp, sharding=sharding
-        )
+        stats_stream = DatStream("stats.dat", stats_names)
         stats_stream.push(_row(stats, last_drive1), t)
-        stats2_stream = _ScalarStream(
-            "stats_twin.dat", stats_names, jnp=jnp, sharding=sharding
-        )
+        stats2_stream = DatStream("stats_twin.dat", stats_names)
         stats2_stream.push(_row(stats2, last_drive2), t)
 
-    twin_stream = _ScalarStream(
-        "twin.dat", tvals.keys(), jnp=jnp, sharding=sharding
-    )
+    twin_stream = DatStream("twin.dat", tvals.keys())
     twin_stream.push(jnp.stack(list(tvals.values())), t)
 
     budget_stream = None
     if measure_budget:
-        budget_stream = _ScalarStream(
-            "twin_budget.dat", bvals.keys(), jnp=jnp, sharding=sharding
-        )
+        budget_stream = DatStream("twin_budget.dat", bvals.keys())
         budget_stream.push(jnp.stack(list(bvals.values())), t)
 
     # --- Spectral outputs ------------------------------------------------
@@ -1790,24 +1719,16 @@ def run(
             and (it - sample_it0) % params.outs.it_steps == 0
         ):
             predict_and_fully_correct(jnp.copy(state1))
-        steps_stream = _ScalarStream(
-            "steps.dat", meas.keys(), jnp=jnp, sharding=sharding
-        )
-        steps2_stream = _ScalarStream(
-            "steps_twin.dat", meas.keys(), jnp=jnp, sharding=sharding
-        )
+        steps_stream = DatStream("steps.dat", meas.keys())
+        steps2_stream = DatStream("steps_twin.dat", meas.keys())
 
     # --- Corrector streams (both states) ---------------------------------
     measure_corrector: bool = params.outs.it_corrector is not None
     corr_stream = None
     corr2_stream = None
     if measure_corrector:
-        corr_stream = _ScalarStream(
-            "corrector.dat", ["c", "error"], jnp=jnp, sharding=sharding
-        )
-        corr2_stream = _ScalarStream(
-            "corrector_twin.dat", ["c", "error"], jnp=jnp, sharding=sharding
-        )
+        corr_stream = DatStream("corrector.dat", ["c", "error"])
+        corr2_stream = DatStream("corrector_twin.dat", ["c", "error"])
 
     # --- Probe stream (reference state) ----------------------------------
     measure_probes: bool = probes_params.modes is not None

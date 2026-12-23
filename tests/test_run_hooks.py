@@ -20,7 +20,9 @@ random IC, a snapshot every two):
    leaves ``stats.dat`` byte-identical to a run without it; that
    stream also goes through the core's own reader
    (:func:`dnsjax.analysis.read_dat`): the header's names, one value
-   per row for each, ``t`` increasing.
+   per row for each, ``t`` increasing; and, once a resume has recorded
+   another column, each value under its own name, NaN where the rows
+   do not record one.
 3. **modify**: halving the state at ``it = 2`` leaves the snapshot of
    ``it = 2`` and the ``stats.dat`` rows up to it unchanged -- every
    saved state precedes a modification -- and changes every row after.
@@ -28,6 +30,11 @@ random IC, a snapshot every two):
    ``it = 2`` aborts the run with exit code 3
    (:data:`dnsjax.run_status.EXIT_NON_FINITE`) and a ``FATAL`` line
    naming it, before that iteration's snapshot is written.
+
+A fifth check drives a :class:`dnsjax.dat_stream.DatStream` alone, in a
+subprocess: the rows reach the file when the buffer fills and not
+before; a non-finite value among them is reported by column and time,
+its row written all the same; an unchecked flush reports nothing.
 
 Run::
 
@@ -225,6 +232,7 @@ def run_checks(timeout: float) -> list[tuple[str, str | None]]:
         else:
             reason = None
         results.append(("abort", reason))
+        results.append(("stream", check_stream(tmp / "stream")))
     except Exception as exc:  # noqa: BLE001
         results.append(("run-hooks", f"{type(exc).__name__}: {exc}"))
     finally:
@@ -245,7 +253,83 @@ def _check_read_dat(path: Path) -> str | None:
         return f"read_dat shapes {[c.shape for c in cols.values()]}"
     if rows.shape[0] < 2 or not np.all(np.diff(cols["t"]) > 0):
         return f"read_dat t is {cols['t']}"
+    return _check_changed_columns(path)
+
+
+def _check_changed_columns(path: Path) -> str | None:
+    """A stream that a resume continues, with the same columns and not."""
+    from dnsjax.analysis import read_dat
+    from dnsjax.dat_stream import write_dat_header
+
+    path = shutil.copy(path, path.with_name("changed.dat"))
+    before = path.read_text()
+    old = read_dat(path)
+    names = list(old)
+    write_dat_header(path, names, 16)
+    if path.read_text() != before:
+        return "a resume recording the same columns touched the header"
+    # One column renamed, the count unchanged: only a header row tells.
+    write_dat_header(path, [*names[:-1], "new"], 16)
+    with open(path, "a") as f:
+        f.write(" ".join(str(float(i)) for i in range(len(names))) + "\n")
+    cols = read_dat(path)
+    n = old["t"].size
+    if list(cols) != [*names, "new"]:
+        return f"read_dat names {list(cols)} once a column changed"
+    if not (
+        all(np.array_equal(cols[k][:n], old[k]) for k in names)
+        and all(cols[k][n] == i for i, k in enumerate(names[:-1]))
+        and np.isnan(cols[names[-1]][n])
+        and np.all(np.isnan(cols["new"][:n]))
+        and cols["new"][n] == len(names) - 1
+    ):
+        return "read_dat puts a value under a column it does not belong to"
     return None
+
+
+#: Pushes rows through one stream; asserts, so exits 0 only if all hold.
+STREAM_CHILD = """
+import numpy as np
+from pathlib import Path
+from dnsjax.bootstrap import configure_jax_platform, resolve_parameters
+resolve_parameters(
+    ["--phys.system", "plane-couette", "--phys.re", "400"]
+    + ["--outs.nbuffer", "3", "--outs.stats_precision", "5"],
+    toml_path=False,
+)
+configure_jax_platform("cpu")
+from dnsjax.dat_stream import DatStream
+stream = DatStream("unit.dat", ["a", "a_long_column_name"])
+rows = lambda: np.loadtxt("unit.dat", ndmin=2)
+lines = lambda: Path("unit.dat").read_text().splitlines()
+assert lines()[0].lstrip("#").split() == ["t", "a", "a_long_column_name"]
+assert stream.push(np.array([1.0, 2.0]), 0.0) is None
+assert stream.push(np.array([3.0, 4.0]), 0.5) is None
+assert len(lines()) == 1, "a row was written before the buffer filled"
+bad = stream.push(np.array([5.0, np.nan]), 1.0)
+want = "unit.dat: a_long_column_name = nan at t = 1.0000e+00"
+assert bad is not None and bad.endswith(want), bad
+assert len({len(line) for line in lines()}) == 1, "columns not aligned"
+np.testing.assert_array_equal(
+    rows(), [[0, 1, 2], [0.5, 3, 4], [1, 5, np.nan]]
+)
+assert stream.flush() is None and len(lines()) == 4, "a row came twice"
+assert stream.push(np.array([np.inf, 6.0]), 1.5) is None
+assert stream.flush(check=False) is None
+np.testing.assert_array_equal(rows()[3:], [[1.5, np.inf, 6]])
+"""
+
+
+def check_stream(rundir: Path) -> str | None:
+    """One ``DatStream``: when it writes, what it reports."""
+    rundir.mkdir()
+    res = run_live(
+        [sys.executable, "-c", STREAM_CHILD],
+        cwd=rundir,
+        env={**os.environ, "NO_COLOR": "1"},
+        timeout=120.0,
+    )
+    return res.stdout[-600:] if res.returncode else None
 
 
 def _meta_it(path: Path) -> int:

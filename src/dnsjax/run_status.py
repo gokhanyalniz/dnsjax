@@ -66,7 +66,10 @@ then gives back.  A flush or a cleanup that never returns is the stall
 watch's to end ("A stalled run"), or ``SIGKILL``'s.  Before ``RUNNING``
 is written, ``SIGTERM`` keeps its default action (on several
 processes, :mod:`dnsjax.bootstrap` keeps off JAX's preemption service,
-whose handler would catch it).
+whose handler would catch it).  All of this is for a signal that
+reaches a rank: ``mpirun`` sent either one can kill its ranks instead
+of forwarding it (observed with Open MPI 5.0.11 on macOS), and then no
+Python code runs.
 A scheduler sends ``SIGKILL`` soon after ``SIGTERM`` (SLURM's
 ``KillWait``, often 30 s), which may not leave time for a final snapshot.
 For a job time limit, set ``stop.max_wall_time`` below it, or ask the

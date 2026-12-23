@@ -152,7 +152,7 @@ def _write_dat(
     names = list(columns)
     width = max(24, max(len(n) for n in names))
     # ``#``-commented header, the ``#`` eating one space of the first
-    # column's padding (``dnsjax.__main__._write_dat_header``).
+    # column's padding (``dnsjax.dat_stream.write_dat_header``).
     lines = [
         "#"
         + " ".join(

@@ -649,7 +649,6 @@ def main(argv: list[str] | None = None) -> int:
 
     import numpy as np
     from dnsjax_lab.twin import diagnostics
-    from dnsjax_lab.twin.driver import _ScalarStream
     from dnsjax_lab.twin.pressure import DifferencePressure
     from dnsjax_lab.twin.yspectra import (
         TwinYBudgetStream,
@@ -659,6 +658,7 @@ def main(argv: list[str] | None = None) -> int:
     from jax import numpy as jnp
 
     from dnsjax.__main__ import _stats_row
+    from dnsjax.dat_stream import DatStream
     from dnsjax.flows.registry import spec_for
     from dnsjax.sharding import sharding
     from dnsjax.snapshot import load_snapshot, validate_snapshot_params
@@ -699,15 +699,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     del state1, state2
 
-    twin_stream = _ScalarStream(
-        out / "twin.dat", tvals.keys(), jnp=jnp, sharding=sharding
-    )
-    stats_stream = _ScalarStream(
-        out / "stats.dat", stats_names, jnp=jnp, sharding=sharding
-    )
-    stats2_stream = _ScalarStream(
-        out / "stats_twin.dat", stats_names, jnp=jnp, sharding=sharding
-    )
+    twin_stream = DatStream(out / "twin.dat", tvals.keys())
+    stats_stream = DatStream(out / "stats.dat", stats_names)
+    stats2_stream = DatStream(out / "stats_twin.dat", stats_names)
     yspectra_stream = TwinYSpectraStream(
         stream_values, np.asarray(y_weights).tolist(), directory=out
     )

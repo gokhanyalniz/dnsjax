@@ -61,21 +61,13 @@ Execution phases
 
 Diagnostic streams
 ------------------
-``get_stats`` output is accumulated on-device in a fixed
-``(nbuffer, n_cols)`` buffer (one row every ``it_stats`` steps) and
-flushed to ``stats.dat`` when the buffer fills, at shutdown, after
-the first (JIT-heavy) step, *before* every snapshot write (so a
-buffered non-finite diagnostic aborts before a snapshot of the same
-broken state is written, and the ``.dat`` files stay consistent with
-each snapshot), and on a termination signal (``flush_all_buffers``,
-which calls the shared ``_flush_stats``).  Buffering avoids a
-host-device sync per sample; each flush is ``fsync``-ed, so flushed
-rows are on disk at once.  ``stats.dat`` (written by the main device,
-appended) has a header row of column names (``t`` plus the
-``get_stats`` keys) followed by whitespace-aligned rows at
-``stats_precision`` significant digits.  The header is ``#``-commented
-(:func:`_write_dat_header`), so ``numpy.loadtxt`` reads a stream with
-no extra flags.
+Each stream is a buffered text file (:mod:`dnsjax.dat_stream`).
+``stats.dat`` takes one row of ``get_stats`` every ``it_stats`` steps.
+The streams are flushed when a buffer fills, at shutdown, after the
+first (JIT-heavy) step, *before* every snapshot write (so a buffered
+non-finite diagnostic aborts before a snapshot of the same broken state
+is written, and the ``.dat`` files stay consistent with each snapshot),
+and on a termination signal (``flush_all_buffers``).
 
 Under ``phys.driving = "constant_bulk_velocity"`` or
 ``phys.block_mean_spanwise_velocity``, the last ``stats.dat`` columns
@@ -217,6 +209,7 @@ from .bootstrap import (
     resolve_parameters,
     resolve_run_seeds,
 )
+from .dat_stream import DatStream
 from .extensions import (
     build_run_hooks,
     relevant_extensions,
@@ -245,47 +238,6 @@ from .run_status import (
 from .snapshot_meta import git_hash, read_snapshot_meta
 
 
-def _flush_stats(buffer, n_valid, ts_buf, file_path, p, col_width, names=None):
-    """Write *n_valid* buffered rows to *file_path*, durably.
-
-    The on-device ``buffer`` is the only batching layer: once it fills
-    (``nbuffer`` rows) this transfers it to the host and appends the
-    rows.  An explicit ``flush`` + ``fsync`` then forces the bytes out of
-    the process and OS buffers so each device-buffer flush is immediately
-    on disk (and visible to other clients on networked filesystems).
-    Shared by every measurement stream (stats, steps, corrector).
-
-    When *names* (the stream's column names) is given, the flushed
-    rows are also scanned for non-finite values -- after the write, so
-    the offending rows are on disk for post-mortem -- and a diagnostic
-    message naming the first offender is returned (``None`` when all
-    values are finite).  The caller aborts the run on it (see
-    ``_abort_non_finite`` in :func:`run`).
-    """
-    import numpy as np
-
-    data = np.asarray(buffer[:n_valid])
-    with open(file_path, "a") as f:
-        for i in range(n_valid):
-            t_str = f"{ts_buf[i]:.{p}e}".rjust(col_width)
-            stat_strs = " ".join(
-                f"{v:.{p}e}".rjust(col_width) for v in data[i]
-            )
-            f.write(f"{t_str} {stat_strs}\n")
-        f.flush()
-        os.fsync(f.fileno())
-
-    if names is not None:
-        finite = np.isfinite(data)
-        if not finite.all():
-            i, j = (int(v) for v in np.argwhere(~finite)[0])
-            return (
-                f"non-finite diagnostic in {Path(file_path).name}: "
-                f"{names[j]} = {data[i, j]} at t = {ts_buf[i]:.{p}e}"
-            )
-    return None
-
-
 def _stats_row(stats, driving):
     """One ``stats.dat`` row: the sorted stats, then the driving.
 
@@ -299,26 +251,6 @@ def _stats_row(stats, driving):
         [jnp.asarray(v) for v in stats.values()]
         + [jnp.asarray(v) for v in driving.values()]
     )
-
-
-def _write_dat_header(file_path, columns, col_width) -> None:
-    """Create *file_path* with the ``#``-commented column header.
-
-    The ``#`` replaces one leading space of the first column's
-    padding, so the header stays aligned with the rows
-    :func:`_flush_stats` writes while ``numpy.loadtxt`` skips it as a
-    comment (its default ``comments="#"``) -- a ``.dat`` stream loads
-    with no extra flags.  A reader that wants the column names must
-    ``lstrip("#")`` the header line before splitting it.  Shared by
-    every measurement stream, here and in any entry point that writes
-    one.
-    """
-    padded = [
-        n.rjust(col_width - 1 if i == 0 else col_width)
-        for i, n in enumerate(columns)
-    ]
-    with open(file_path, "w") as f:
-        f.write("#" + " ".join(padded) + "\n")
 
 
 def _interpolate_if_needed(state, snap_path, read_metadata, sharding, jnp):
@@ -859,31 +791,14 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
                 "on another grid or trajectory)."
             )
 
-    # --- Stats buffer setup ------------------------------------------------
-    p = params.outs.stats_precision - 1
-    val_width = params.outs.stats_precision + 7
-
+    # --- Diagnostic streams --------------------------------------------------
+    # A non-finite message from a record of the initial state (possible
+    # here only at ``nbuffer == 1``) waits for ``_abort_non_finite``.
+    stats_stream = steps_stream = corr_stream = None
+    bad_t0: str | None = None
     if params.outs.it_stats is not None:
-        stat_names = list(stats.keys()) + driving_names
-        n_stat_cols = len(stat_names)
-        buffer = jnp.zeros(
-            (params.outs.nbuffer, n_stat_cols),
-            dtype=sharding.float_type,
-        )
-        ts_buf: list[float] = []
-        py_idx: int = 0
-        col_width = max(
-            val_width,
-            max(len(n) for n in ["t"] + stat_names),
-        )
-        stats_file = Path("stats.dat")
-
-        if sharding.main_device and not stats_file.exists():
-            _write_dat_header(stats_file, ["t"] + stat_names, col_width)
-
-        buffer = buffer.at[py_idx].set(_stats_row(stats, driving))
-        ts_buf.append(t)
-        py_idx += 1
+        stats_stream = DatStream("stats.dat", list(stats) + driving_names)
+        bad_t0 = stats_stream.push(_stats_row(stats, driving), t)
 
     # --- CN/AB2 scheme: seed the Adams-Bashforth history ---------------
     # ``step.scheme == "cnab2"`` carries a nonlinear-RHS history across
@@ -905,7 +820,7 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             jnp.copy(state), jnp.zeros_like(state[:n_physical])
         )
 
-    # --- Steps (CFL) buffer setup --------------------------------------
+    # --- Measured stepper and the steps.dat stream ----------------------
     # The measured stepper serves two consumers: the ``steps.dat``
     # record (``outs.it_steps``) and the adaptive-dt controller's CFL
     # read (``step.cfl_cadence``); either enables it.  ``steps.dat``
@@ -939,58 +854,24 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             else:
                 predict_and_fully_correct(jnp.copy(state))
     if measure_steps:
-        steps_names = list(meas.keys())
-        steps_buffer = jnp.zeros(
-            (params.outs.nbuffer, len(steps_names)),
-            dtype=sharding.float_type,
-        )
-        steps_ts: list[float] = []
-        steps_idx: int = 0
-        steps_col_width = max(
-            val_width,
-            max(len(n) for n in ["t"] + steps_names),
-        )
-        steps_file = Path("steps.dat")
+        steps_stream = DatStream("steps.dat", list(meas))
 
-        if sharding.main_device and not steps_file.exists():
-            _write_dat_header(steps_file, ["t"] + steps_names, steps_col_width)
-
-    # --- Corrector buffer setup ----------------------------------------
     # ``corrector.dat`` (the module docstring): every step returns ``c``
     # and the error, so it needs no measured stepper variant.
-    measure_corrector: bool = params.outs.it_corrector is not None
-    if measure_corrector:
-        corr_names = ["c", "error"]
-        corr_buffer = jnp.zeros(
-            (params.outs.nbuffer, len(corr_names)),
-            dtype=sharding.float_type,
-        )
-        corr_ts: list[float] = []
-        corr_idx: int = 0
-        corr_col_width = max(
-            val_width,
-            max(len(n) for n in ["t"] + corr_names),
-        )
-        corr_file = Path("corrector.dat")
-
-        if sharding.main_device and not corr_file.exists():
-            _write_dat_header(corr_file, ["t"] + corr_names, corr_col_width)
+    if params.outs.it_corrector is not None:
+        corr_stream = DatStream("corrector.dat", ["c", "error"])
 
     # --- Extension run hooks --------------------------------------------
     # A configured extension section with a run-loop part
     # (``ParamExtension.runtime``) gets one ``RunHooks``, called at the
     # fixed points the ``dnsjax.extensions.RunHooks`` docstring lists,
-    # in registration order.  Each records on the initial state here; a
-    # non-finite message from that (possible only at ``nbuffer == 1``)
-    # is deferred to ``_abort_non_finite`` below, which is not yet
-    # defined here.
+    # in registration order.  Each records on the initial state here.
     run_hooks = []
-    hooks_bad_t0: str | None = None
     for ext in runtime_extensions(params.phys.system):
         hooks = build_run_hooks(ext, state, t)
         bad = hooks.start(state, t)
-        if hooks_bad_t0 is None:
-            hooks_bad_t0 = bad
+        if bad_t0 is None:
+            bad_t0 = bad
         run_hooks.append(hooks)
 
     def flush_all_buffers(check: bool = True) -> None:
@@ -1007,53 +888,10 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         streams (each stream is reset before its abort, so the
         re-entry cannot double-write).
         """
-        nonlocal py_idx, steps_idx, corr_idx
-        if params.outs.it_stats is not None and py_idx > 0:
-            bad = None
-            if sharding.main_device:
-                bad = _flush_stats(
-                    buffer,
-                    py_idx,
-                    ts_buf,
-                    stats_file,
-                    p,
-                    col_width,
-                    stat_names if check else None,
-                )
-            ts_buf.clear()
-            py_idx = 0
-            if bad is not None:
-                _abort_non_finite(bad)
-        if measure_steps and steps_idx > 0:
-            bad = None
-            if sharding.main_device:
-                bad = _flush_stats(
-                    steps_buffer,
-                    steps_idx,
-                    steps_ts,
-                    steps_file,
-                    p,
-                    steps_col_width,
-                    steps_names if check else None,
-                )
-            steps_ts.clear()
-            steps_idx = 0
-            if bad is not None:
-                _abort_non_finite(bad)
-        if measure_corrector and corr_idx > 0:
-            bad = None
-            if sharding.main_device:
-                bad = _flush_stats(
-                    corr_buffer,
-                    corr_idx,
-                    corr_ts,
-                    corr_file,
-                    p,
-                    corr_col_width,
-                    corr_names if check else None,
-                )
-            corr_ts.clear()
-            corr_idx = 0
+        for stream in (stats_stream, steps_stream, corr_stream):
+            if stream is None:
+                continue
+            bad = stream.flush(check)
             if bad is not None:
                 _abort_non_finite(bad)
         for hooks in run_hooks:
@@ -1094,9 +932,9 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
 
     status.on_termination_signal(_flush_on_signal)
 
-    if hooks_bad_t0 is not None:
-        # Deferred check of the initial-state records (the hook setup).
-        _abort_non_finite(hooks_bad_t0)
+    if bad_t0 is not None:
+        # Deferred check of the initial state's records.
+        _abort_non_finite(bad_t0)
 
     # The stop poll -- the wall-clock budget and a stop request
     # (``RUNNING`` deleted, SIGUSR1) -- judged by all processes
@@ -1181,26 +1019,9 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             # produced this state (the previous iteration's), which is
             # what this row's time stamp refers to.
             stats = get_stats(state_phys)
-            buffer = buffer.at[py_idx].set(_stats_row(stats, last_driving))
-            ts_buf.append(t)
-            py_idx += 1
-
-            if py_idx == params.outs.nbuffer:
-                bad = None
-                if sharding.main_device:
-                    bad = _flush_stats(
-                        buffer,
-                        py_idx,
-                        ts_buf,
-                        stats_file,
-                        p,
-                        col_width,
-                        stat_names,
-                    )
-                ts_buf.clear()
-                py_idx = 0
-                if bad is not None:
-                    _abort_non_finite(bad)
+            bad = stats_stream.push(_stats_row(stats, last_driving), t)
+            if bad is not None:
+                _abort_non_finite(bad)
 
         # Extension samples of the pre-step state (the same state the
         # stats row above and a periodic snapshot below record).
@@ -1278,59 +1099,17 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             )
 
         if do_record:
-            steps_buffer = steps_buffer.at[steps_idx].set(
-                jnp.stack(list(meas.values()))
-            )
-            steps_ts.append(t)
-            steps_idx += 1
-
-            if steps_idx == params.outs.nbuffer:
-                bad = None
-                if sharding.main_device:
-                    bad = _flush_stats(
-                        steps_buffer,
-                        steps_idx,
-                        steps_ts,
-                        steps_file,
-                        p,
-                        steps_col_width,
-                        steps_names,
-                    )
-                steps_ts.clear()
-                steps_idx = 0
-                if bad is not None:
-                    _abort_non_finite(bad)
+            bad = steps_stream.push(jnp.stack(list(meas.values())), t)
+            if bad is not None:
+                _abort_non_finite(bad)
 
         # Corrector diagnostic -> device buffer: this step's iteration
         # count and final error, timestamped at the pre-step time.
-        if measure_corrector and it % params.outs.it_corrector == 0:
-            corr_buffer = corr_buffer.at[corr_idx].set(
-                jnp.stack(
-                    [
-                        c_dev.astype(corr_buffer.dtype),
-                        error_dev.astype(corr_buffer.dtype),
-                    ]
-                )
-            )
-            corr_ts.append(t)
-            corr_idx += 1
-
-            if corr_idx == params.outs.nbuffer:
-                bad = None
-                if sharding.main_device:
-                    bad = _flush_stats(
-                        corr_buffer,
-                        corr_idx,
-                        corr_ts,
-                        corr_file,
-                        p,
-                        corr_col_width,
-                        corr_names,
-                    )
-                corr_ts.clear()
-                corr_idx = 0
-                if bad is not None:
-                    _abort_non_finite(bad)
+        if corr_stream is not None and it % params.outs.it_corrector == 0:
+            row = [v.astype(sharding.float_type) for v in (c_dev, error_dev)]
+            bad = corr_stream.push(jnp.stack(row), t)
+            if bad is not None:
+                _abort_non_finite(bad)
 
         t += params.step.dt
         it += 1
@@ -1478,12 +1257,11 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         # The final state's row, whatever the cadence (the loop samples
         # each state before its step, so never this one), buffered
         # before the final snapshot's flush so the stream holds it when
-        # that snapshot is written.  The loop leaves the buffer short of
-        # full, so it has room.
-        if params.outs.it_stats is not None:
-            buffer = buffer.at[py_idx].set(_stats_row(stats, last_driving))
-            ts_buf.append(t)
-            py_idx += 1
+        # that snapshot is written.
+        if stats_stream is not None:
+            bad = stats_stream.push(_stats_row(stats, last_driving), t)
+            if bad is not None:
+                _abort_non_finite(bad)
 
     # Extension records of the final state: the loop samples *before*
     # each step, so the post-step final state is never sampled there.

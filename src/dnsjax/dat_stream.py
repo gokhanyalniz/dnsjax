@@ -1,0 +1,136 @@
+r"""Buffered text streams of diagnostics (``stats.dat``, ``steps.dat``, ...).
+
+A :class:`DatStream` accumulates rows on the device and appends them to
+its file every ``outs.nbuffer`` rows, which avoids a host-device sync per
+sample.  A flush is ``fsync``-ed, so flushed rows are on disk at once
+(and visible to other clients of a networked filesystem).  Whoever owns
+the stream flushes it at the points where the file must be complete (the
+:mod:`dnsjax.__main__` docstring, "Diagnostic streams").
+
+A file starts with a ``#``-commented header row (``t`` and the column
+names, :func:`write_dat_header`), then holds whitespace-aligned rows of
+``outs.stats_precision`` significant digits, so ``numpy.loadtxt`` reads
+it with no extra flags; :func:`dnsjax.analysis.read_dat` also reads one
+whose columns changed at a resume.
+
+Importable before JAX is configured: a stream reaches for JAX when it is
+made.
+"""
+
+import os
+from collections.abc import Iterable
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from .parameters import params
+
+if TYPE_CHECKING:
+    from jax import Array
+
+
+def write_dat_header(path: Path, columns: list[str], width: int) -> None:
+    """Head *path* with a ``#``-commented row naming *columns*.
+
+    Creates the file.  In one that exists (a resume appends to it) it
+    writes nothing when the last header row names the same columns, and
+    otherwise adds one, so that the rows that follow are never read
+    under names that are not theirs: a resume that starts holding a
+    bulk velocity records a column its predecessor did not.
+
+    The ``#`` replaces one leading space of the first column's
+    padding, so the header stays aligned with rows of *width*
+    characters per column.  A reader that wants the column names must
+    ``lstrip("#")`` the header line before splitting it.
+    """
+    if path.exists():
+        last = None
+        with open(path) as f:
+            for line in f:
+                if line.startswith("#"):
+                    last = line
+        if last is not None:
+            if last.lstrip("#").split() == columns:
+                return
+            print(
+                f"{path}: this run records other columns than the "
+                "rows already there; a new header row names them."
+            )
+    padded = [
+        n.rjust(width - 1 if i == 0 else width) for i, n in enumerate(columns)
+    ]
+    with open(path, "a") as f:
+        f.write("#" + " ".join(padded) + "\n")
+
+
+class DatStream:
+    """One buffered ``.dat`` file with the columns ``t`` and *names*.
+
+    Every process makes the stream and calls its methods at the same
+    points; the main process alone writes.  :meth:`push` and
+    :meth:`flush` return the message of the non-finite check, ``None``
+    when all is well and on every other process: the caller aborts the
+    run on it.
+    """
+
+    def __init__(self, path: str | Path, names: Iterable[str]) -> None:
+        from jax import numpy as jnp
+
+        from .sharding import sharding
+
+        self.path = Path(path)
+        self.names = list(names)
+        columns = ["t", *self.names]
+        self._digits = params.outs.stats_precision - 1
+        self._width = max(
+            params.outs.stats_precision + 7, max(len(n) for n in columns)
+        )
+        self._buffer = jnp.zeros(
+            (params.outs.nbuffer, len(self.names)), dtype=sharding.float_type
+        )
+        self._times: list[float] = []
+        self._main: bool = sharding.main_device
+        if self._main:
+            write_dat_header(self.path, columns, self._width)
+
+    def push(self, values: "Array", t: float) -> str | None:
+        """Buffer one row at time *t*; flush, checked, a full buffer."""
+        self._buffer = self._buffer.at[len(self._times)].set(values)
+        self._times.append(t)
+        if len(self._times) == self._buffer.shape[0]:
+            return self.flush()
+        return None
+
+    def flush(self, check: bool = True) -> str | None:
+        """Write the buffered rows durably and empty the buffer.
+
+        With *check* the rows are scanned for non-finite values, after
+        the write, so that the offending rows are on disk for a
+        post-mortem; the message names the first of them.
+        """
+        if not self._times:
+            return None
+        bad = self._write(check) if self._main else None
+        self._times.clear()
+        return bad
+
+    def _write(self, check: bool) -> str | None:
+        import numpy as np
+
+        times, p, width = self._times, self._digits, self._width
+        data = np.asarray(self._buffer[: len(times)])
+        with open(self.path, "a") as f:
+            for t, row in zip(times, data, strict=True):
+                f.write(
+                    " ".join(f"{v:.{p}e}".rjust(width) for v in (t, *row))
+                    + "\n"
+                )
+            f.flush()
+            os.fsync(f.fileno())
+        finite = np.isfinite(data)
+        if not check or finite.all():
+            return None
+        i, j = (int(v) for v in np.argwhere(~finite)[0])
+        return (
+            f"non-finite diagnostic in {self.path.name}: "
+            f"{self.names[j]} = {data[i, j]} at t = {times[i]:.{p}e}"
+        )

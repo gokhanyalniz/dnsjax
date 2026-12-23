@@ -21,9 +21,9 @@ paths:
   `forcing.json` (`[force]`, `dnsjax_lab.extensions.forcing`, read by
   `dnsjax_lab.analysis.response.ssi`). Buffering, flushing and the
   non-finite guard: the `__main__.py` module docstring.
-- Header rows are `#`-commented (`__main__._write_dat_header`, shared
-  with `dnsjax_lab.twin.driver`): `np.loadtxt` reads a stream bare,
-  and a reader must `lstrip("#")` the header line before splitting it.
+- A text stream is a `dat_stream.DatStream`, in the solver and in
+  `dnsjax_lab.twin.driver`. Its header rows are `#`-commented:
+  `np.loadtxt` reads a stream bare, and a reader must `lstrip("#")` the header line before splitting it.
 - Never align rows across files on a `.dat` `t`: it is written at
   `outs.stats_precision` significant digits. Count steps with `dt`
   (`dnsjax_lab.analysis.twin.series.relative_time`), or use a `.bin`

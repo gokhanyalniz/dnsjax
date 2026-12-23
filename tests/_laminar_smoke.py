@@ -183,7 +183,7 @@ def check_steps_file(workdir: Path, system: dict) -> None:
 
     # Dicts returned through ``jit`` are canonicalized to sorted
     # key order, so compare as sets and index columns by name
-    # ("t" is always written first by ``_flush_stats``).
+    # ("t" is always written first by ``DatStream``).
     if geometry in ("cylindrical", "annular"):
         per_dir = ("CFL_z", "CFL_r", "CFL_th")
     else:

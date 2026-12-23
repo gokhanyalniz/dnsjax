@@ -250,11 +250,12 @@ class ProbeStream:
     buffering paragraph).  Construct once with the initial state (shape
     source), then :meth:`record` each sample and let :meth:`flush` run
     at the ``flush_all_buffers`` sites.  Both return a non-finite
-    diagnostic message (main process only) exactly like
-    ``_flush_stats``; the caller aborts on it.  *probed* names the state
-    recorded and *parent_it* the step the caller's cadence counts from,
-    both written to the sidecar (``state`` and ``parent_it``: the module
-    docstring's "File format"); the caller applies the cadence.
+    diagnostic message (main process only) as
+    :class:`~dnsjax.dat_stream.DatStream` does; the caller aborts on it.
+    *probed* names the state recorded and *parent_it* the step the
+    caller's cadence counts from, both written to the sidecar (``state``
+    and ``parent_it``: the module docstring's "File format"); the caller
+    applies the cadence.
     """
 
     def __init__(

@@ -107,11 +107,12 @@ multi-process runs (a lone process needs none, even across GPUs).
 What a module holds: the first line of its docstring. JAX-free leaves,
 importable before JAX is configured: `parameters.py`,
 `param_surface.py`, `flow_spec.py`, `harmonics.py`, `fd.py`,
-`adaptive.py`, `snapshot_meta.py`, `seeding.py`, `run_status.py`,
-`extensions/`, `flows/registry.py`, the flow `specs/`, `tools/`, and
-`analysis/` (bar the members its notes name). Reuse them (extract a
-helper into one rather than copying it), and put a module used only
-outside the solver in a subpackage, not at this level.
+`adaptive.py`, `dat_stream.py`, `snapshot_meta.py`, `seeding.py`,
+`run_status.py`, `extensions/`, `flows/registry.py`, the flow
+`specs/`, `tools/`, and `analysis/` (bar the members its notes name).
+Reuse them (extract a helper into one rather than copying it), and put
+a module used only outside the solver in a subpackage, not at this
+level.
 
 ## Invariants everywhere
 

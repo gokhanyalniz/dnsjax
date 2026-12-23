@@ -192,7 +192,10 @@ Within `outs.it_error_check` steps (10 by default) every process
 leaves the stepping loop together, and the run writes its final
 snapshot and flushes every stream, exactly as at the end of a
 `max_sim_time` horizon. `kill -USR1` sent to any of its processes, or
-to `mpirun` (which forwards it to every rank), does the same. A SLURM
+to `mpirun` (which forwards it to every rank), does the same. SIGTERM
+and SIGINT are not forwarded alike: `mpirun` itself, sent either one
+(Ctrl-C included), can kill its ranks outright, as Open MPI 5.0.11 does
+on macOS, which loses the buffered rows and leaves `RUNNING` behind. A SLURM
 job launched with `srun` can have the scheduler send that signal to
 every task ahead of its time limit (`#SBATCH --signal=USR1@300` sends
 it five minutes before); a `stop.max_wall_time` below the limit does
@@ -243,7 +246,10 @@ some intervals to minutes, or more.
 Each `.dat` stream opens with a `#`-commented header row naming its
 columns (`t` first) — so `np.loadtxt` reads one directly, and
 `dnsjax.analysis.read_dat` returns it by column name — and is
-appended to across resumes. `stats.dat` carries the
+appended to across resumes. A resume writes its starting state again, so
+the row at that time appears twice; one that records other columns than
+the rows before it starts with a header row of its own, which `read_dat`
+follows. `stats.dat` carries the
 flow's physical diagnostics: the perturbation and total kinetic
 energies `E'` and `E`, and the energy input rate `I` against the
 dissipation `D`, which satisfy $dE/dt = I - D$ to truncation order —
