@@ -124,3 +124,17 @@ force the corrector applied:
 
 The runs were still relaxing at a rate of $10^{-8}$ to $4 \cdot 10^{-7}$, which
 is what the third column shows.
+
+### The default driving
+
+Under a constant pressure gradient the curved pipe's friction lowers the flux,
+so that `phys.re` is no longer the Reynolds number of the flow. The
+two-dimensional flow at the default $\kappa = 0.055$ and $Re = 5480$, from the
+straight pipe's profile (`nr = ntheta = 48`, `dt = 0.05`): the bulk velocity
+falls from 0.5 to 0.33 at $t = 120$ and 0.24 at $t = 300$, still falling, a
+realized Reynolds number below 2600. Held at 0.5 by
+`phys.driving = "constant_bulk_velocity"`, it needs a force between 2.7e-3 and
+3.2e-3 from $t = 60$ on, some four times the straight pipe's $4/Re$. The
+published thresholds and waves are stated at the realized Reynolds number, also
+where the computation fixes the pressure gradient (Webster & Humphrey 1997), so
+the flux is what the default holds.

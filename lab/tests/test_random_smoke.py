@@ -60,10 +60,10 @@ SYSTEMS: list[dict] = [
         # continuity rows -- through the CLI on a nonlinear field.  A
         # *total*-field flow, so its ``E'`` is the k_s != 0 energy and
         # the run starts from the straight-pipe profile plus the random
-        # perturbation.  Curvature 0.3 rather than the shipped 0.037:
-        # the terms under test scale with it, and the corrector's
-        # contraction (~kappa) is worth exercising away from zero.
-        # Correctness lives in test_curved_pipe.py; this is the
+        # perturbation.  Curvature 0.3 rather than the shipped 0.055:
+        # the terms under test scale with it, and so does the factor by
+        # which each corrector pass shrinks the error (about 2.2 kappa).
+        # Correctness lives in test_dense_step.py; this is the
         # integration gate.
         "name": "curved-pipe",
         "args": [
@@ -73,6 +73,8 @@ SYSTEMS: list[dict] = [
             "1800",
             "--geo.curvature",
             "0.3",
+            "--phys.driving",
+            "constant_pressure_gradient",
             "--geo.lz",
             "5",
         ],

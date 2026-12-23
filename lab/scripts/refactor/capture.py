@@ -64,6 +64,8 @@ SYSTEMS: dict[str, list[str]] = {
     "curved-pipe": [
         "--phys.re",
         "1800",
+        "--phys.driving",
+        "constant_pressure_gradient",
         "--geo.curvature",
         "0.3",
         "--geo.lz",

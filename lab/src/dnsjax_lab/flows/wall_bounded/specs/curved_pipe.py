@@ -2,23 +2,24 @@ r"""Parameter spec for the curved (toroidal) pipe.
 
 Lengths are in pipe radii and the velocity unit is the straight pipe's
 laminar centreline velocity, so ``phys.re`` is the same number
-``pipe`` carries and `$\kappa \to 0$` reproduces it exactly.  Under
-``phys.driving = "constant_bulk_velocity"`` the mass flux is held at
-that laminar value, which makes ``phys.re`` the literature Reynolds
+``pipe`` carries and `$\kappa \to 0$` reproduces it exactly.  The
+default ``phys.driving = "constant_bulk_velocity"`` holds the mass flux
+at that laminar value, which makes ``phys.re`` the literature Reynolds
 number `$\mathrm{Re} = U_b d/\nu$` of the toroidal-pipe work, with
-Dean number `$\mathrm{De} = \mathrm{Re}\sqrt{\kappa}$`; under the
-default constant pressure gradient it is instead the *nominal*
-Reynolds number of the same driving, and the realized bulk is lower by
-the Dean friction increase.
+Dean number `$\mathrm{De} = \mathrm{Re}\sqrt{\kappa}$`.  Under a
+constant pressure gradient it is instead the *nominal* Reynolds number
+of the same driving, and the realized bulk is lower by the Dean friction
+increase: less than half at the defaults (Design notes: "The default
+driving").
 
-Defaults: `$\kappa = 0.037$` (`$R_c/a = 27.03$`, `$R_c/D = 13.51$`),
-`$\mathrm{Re} = 5480$` (`$\mathrm{De} = 1054$` here) and a streamwise
-box of one measured travelling-wave wavelength -- 19 degrees of
-toroidal angle at `$R_c/a = 18.2$`, i.e. 6.04 radii.  They are a
-starting point, not a validated configuration: that Reynolds number
-was reported at `$\kappa = 0.055$`, and with a midplane reflection
-symmetry imposed, which this solver does not impose.  The complete
-torus is `$L_s = 2\pi/\kappa \approx 169.8$`.
+Defaults: the curvature `$\kappa = 0.055$` (`$R_c/a = 18.2$`) of
+Webster & Humphrey's coil, a Reynolds number of 5480 at which they
+report travelling waves (`$\mathrm{De} = 1285$`), and a streamwise box
+of one measured wavelength.  Their computation fixes the pressure
+gradient instead of the flux, and reflects half of the cross-section at
+the midplane, about which their runs of the whole section were
+symmetric; this solver imposes no such symmetry.  The complete torus is
+`$L_s = 2\pi/\kappa \approx 114.2$`.
 """
 
 from math import pi
@@ -205,10 +206,10 @@ SPEC = FlowSpec(
                 "Dimensionless centreline curvature kappa = a/R_c "
                 "(0 is the straight pipe)."
             ),
-            default=0.037,
+            default=0.055,
         ),
         FieldSpec("phys", "re", default=5480.0),
-        FieldSpec("phys", "driving"),
+        FieldSpec("phys", "driving", default="constant_bulk_velocity"),
         FieldSpec("phys", "curvature_padding", default=True),
     ),
     deferred=(
