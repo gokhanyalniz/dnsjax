@@ -117,6 +117,18 @@ class Fourier:
 fourier: Fourier = Fourier()
 
 
+def _is_mean_mode(fourier_: Fourier) -> Array:
+    r"""True at `$(k_y, k_z, k_x) = (0, 0, 0)$`, shape ``spec_shape``.
+
+    Also true at the divisibility-padding slots of that row and column,
+    whose wavenumbers are zero here and whose fields are zero already.
+    A mask, not an indexed write: ``.at[:1].set`` on a sharded axis
+    raises under JAX 0.12.1, whose update keeps the axis' partition at
+    length one.
+    """
+    return (fourier_.kx == 0) & (fourier_.ky == 0) & (fourier_.kz == 0)
+
+
 # ── Norms and differential operators ─────────────────────────────────────
 
 
@@ -250,12 +262,9 @@ class TriplyPeriodicFlow:
         )
 
         # Zero the mean modes in timestepper matrices
-        self.ldt_1 = ldt_1.at[sharding.scalar_mean_mode].set(
-            0, out_sharding=sharding.spec_scalar_shard
-        )
-        self.ildt_2 = ildt_2.at[sharding.scalar_mean_mode].set(
-            0, out_sharding=sharding.spec_scalar_shard
-        )
+        mean = _is_mean_mode(fourier)
+        self.ldt_1 = jnp.where(mean, 0, ldt_1)
+        self.ildt_2 = jnp.where(mean, 0, ildt_2)
         # (``_build_dt_leaves`` mirrors the two coefficients with a
         # traced dt for the adaptive-dt rebuild; this eager build
         # keeps the bit-exact Python-float arithmetic above.)
@@ -301,14 +310,11 @@ def _build_dt_leaves(
     c = params.step.implicitness
     ldt_1 = 1 / dt + (1 - c) * fourier_.lapl / params.phys.re
     ildt_2 = 1 / (1 / dt - c * fourier_.lapl / params.phys.re)
+    mean = _is_mean_mode(fourier_)
     return {
         "dt": dt,
-        "ldt_1": ldt_1.at[sharding.scalar_mean_mode].set(
-            0, out_sharding=sharding.spec_scalar_shard
-        ),
-        "ildt_2": ildt_2.at[sharding.scalar_mean_mode].set(
-            0, out_sharding=sharding.spec_scalar_shard
-        ),
+        "ldt_1": jnp.where(mean, 0, ldt_1),
+        "ildt_2": jnp.where(mean, 0, ildt_2),
     }
 
 
@@ -535,9 +541,7 @@ def _finalize_state(
     """
     velocity_corrected = correct_divergence(state, fourier_)
 
-    return velocity_corrected.at[sharding.vector_mean_mode].set(
-        0, out_sharding=sharding.spec_vector_shard
-    )
+    return jnp.where(_is_mean_mode(fourier_), 0, velocity_corrected)
 
 
 # ── Stepper factory ─────────────────────────────────────────────────────

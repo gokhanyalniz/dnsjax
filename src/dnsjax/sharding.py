@@ -534,10 +534,6 @@ class Sharding:
             padded_res.nz_padded,
             padded_res.nx_padded,
         )
-        vector_mean_mode: tuple[slice, ...] = tuple(
-            [slice(None)] + [slice(0, 1)] * 3
-        )
-        scalar_mean_mode: tuple[slice, ...] = tuple([slice(0, 1)] * 3)
     else:
         # Spectral [y, kz, kx] — y is unpadded (not sharded).
         spec_shape = (
@@ -550,12 +546,6 @@ class Sharding:
             params.res.ny,
             padded_res.nz_padded,
             padded_res.nx_padded,
-        )
-        vector_mean_mode: tuple[slice, ...] = tuple(
-            [slice(None)] * 2 + [slice(0, 1)] * 2
-        )
-        scalar_mean_mode: tuple[slice, ...] = tuple(
-            [slice(None)] + [slice(0, 1)] * 2
         )
 
     def exit(self, code: int = 1) -> None:
