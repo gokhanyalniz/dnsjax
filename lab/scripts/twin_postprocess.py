@@ -250,8 +250,6 @@ class ReconParams(BaseModel):
 
 def _validate_recon(values: ReconParams, params) -> None:
     """Structural checks the pydantic field constraints cannot express."""
-    if values.stride < 1:
-        raise ValueError("recon.stride must be >= 1.")
     if (
         values.first is not None
         and values.last is not None

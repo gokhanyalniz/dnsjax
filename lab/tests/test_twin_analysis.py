@@ -69,6 +69,8 @@ The package is ``dnsjax_lab.analysis.twin``, the orchestration
   and exponent, the logistic's `$-R/(1 - R)$` and equal early and late
   rates, exponential decorrelation's linear `$-\ln(1 - R)$`) and the
   window finder;
+- ``lab/scripts/random_ic_calibrate.py``'s fit: a planted decay rate,
+  and members sampled at different times refused;
 - ``lab/scripts/ensemble_setup.py build-twin``: dry run leaves no
   tree; an out-of-range shape knob or ``--re-tau`` is refused at build
   time; every member pins its seed and its whole perturbation shape,
@@ -1716,6 +1718,40 @@ def test_shape_alignment() -> None:
     print("shape_alignment (scale-free overlap + refusals): OK")
 
 
+def test_calibration_fit() -> None:
+    """``random_ic_calibrate.fit_mu`` recovers a planted decay rate.
+
+    Members sampled at other times are refused: averaged sample by
+    sample they would give a rate that belongs to neither.
+    """
+    sys.path.insert(0, str(_repo.LAB / "scripts"))
+    from random_ic_calibrate import fit_mu
+
+    # Shapes without overlap: A(t) = 1 / sqrt(1 + c e^(-0.4 t)), so that
+    # 1 - A decays at 0.4 once it is small.
+    target = np.zeros((4, 4))
+    target[0], w = 1.0, np.ones(4)
+    other = np.zeros((4, 4))
+    other[1] = 1.0
+    t = np.linspace(0.0, 10.0, 201)
+
+    def member(times: np.ndarray, c: float = 0.8):
+        decay = c * np.exp(-0.4 * times)
+        return times, target + decay[:, None, None] * other
+
+    mu, a_0, grid, _ = fit_mu([member(t), member(t)], target, w)
+    assert_allclose(a_0, 1.0 / np.sqrt(1.8), rtol=1e-12)
+    assert 0.33 < mu < 0.4 and np.array_equal(grid, t), mu
+    for times in (2.0 * t, t[:-3]):
+        try:
+            fit_mu([member(t), member(times)], target, w)
+        except SystemExit as e:
+            assert "different times" in str(e), e
+        else:
+            raise AssertionError("members on different times were pooled")
+    print("random_ic_calibrate.fit_mu (planted rate, one grid): OK")
+
+
 def test_ybudget_reader() -> None:
     """``twin_ybudget`` round trip against the sidecar's term list."""
     from dnsjax_lab.analysis.twin import integrate_y, read_twin_ybudget
@@ -2067,6 +2103,7 @@ if __name__ == "__main__":
     test_bin_energies_without_the_plane()
     test_fluctuation_energy()
     test_shape_alignment()
+    test_calibration_fit()
     test_ybudget_reader()
     test_balance_terms()
     test_reference_streams()

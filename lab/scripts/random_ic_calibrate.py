@@ -441,6 +441,14 @@ def fit_mu(
     from dnsjax_lab.analysis.twin.yspectra import shape_alignment
 
     grid = series[0][0]
+    for times, _ in series[1:]:
+        if times.shape != grid.shape or not np.allclose(times, grid):
+            raise SystemExit(
+                f"{_PROG}: error: the members' samples lie at different "
+                "times after the "
+                "perturbation; run them with one horizon and one "
+                "spectra cadence"
+            )
     stack = np.array(
         [
             [shape_alignment(s, target, weights) for s in shapes]

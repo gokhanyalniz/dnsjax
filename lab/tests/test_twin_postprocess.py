@@ -44,7 +44,10 @@ compares:
    axis) and the ``DifferencePressure`` pytree argument, neither of
    which a single-process run can exercise.  Skipped under
    ``--unit-only`` or without ``mpirun``.
-9. A member without ``twin.json`` rebuilds with its provenance (seed,
+9. ``twin_member_check.py``'s consistency section passes on the live
+   members in both precisions, each to its own tolerance, and fails on
+   one altered spectrum value.
+10. A member without ``twin.json`` rebuilds with its provenance (seed,
    ``e0``, the perturbation shape) recorded ``null``.
 
 Usage::
@@ -106,6 +109,7 @@ from dnsjax_lab.analysis.twin import (  # noqa: E402
     read_twin_yspectra,
     read_twin_yspectra_ref,
 )
+from dnsjax_lab.analysis.twin.yspectra import record_dtype  # noqa: E402
 
 _SCRIPT = str(_repo.LAB / "scripts" / "twin_postprocess.py")
 _SESSION = Path(tempfile.mkdtemp(prefix="twin_postprocess_"))
@@ -555,6 +559,46 @@ def test_single_precision_member() -> None:
     )
     for key in rebuilt:
         assert np.array_equal(live[key], rebuilt[key]), key
+
+
+def _consistency_failures(member: Path) -> list[str]:
+    """The failed lines of ``twin_member_check``'s consistency section."""
+    sys.path.insert(0, str(_repo.LAB / "scripts"))
+    import twin_member_check as tmc
+
+    report, record = tmc.Report(), tmc.Member(member)
+    last = int(record.steps(read_dat(member / "twin.dat")["t"], "")[-1])
+    dat = tmc.check_dat(report, record, last)
+    assert not report.failures, report.failures
+    tmc.check_consistency(report, record, dat)
+    tmc.check_solver(report, record, dat)
+    return report.failures
+
+
+def test_member_check() -> None:
+    """Sound members of both precisions pass, an altered one does not."""
+    for name in ("plain", "f32"):
+        # The budget's closure is a statement about resolution, which
+        # these members' 17 nodes do not have.
+        bad = [
+            f
+            for f in _consistency_failures(_MEMBERS[name])
+            if "balance" not in f
+        ]
+        assert not bad, (name, bad)
+
+    altered = _SESSION / "altered"
+    shutil.copytree(
+        _MEMBERS["f32"], altered, ignore=shutil.ignore_patterns("recon*")
+    )
+    sidecar = read_twin_yspectra(altered).meta
+    records = np.fromfile(
+        altered / "twin_yspectra.bin",
+        dtype=record_dtype(sidecar, "twin_yspectra"),
+    )
+    records["e_x"][1] *= 1.001
+    records.tofile(altered / "twin_yspectra.bin")
+    assert len(_consistency_failures(altered)) >= 2
 
 
 def test_mpi_np2_matches_single_process() -> None:

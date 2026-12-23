@@ -16,7 +16,8 @@ five sections:
 - **Consistency.**  The ``(y, k)`` energy spectra summed over `$y$`
   and `$k$` against ``twin.dat``'s ``E_d`` and ``E_ref``, to that
   file's printed precision (``outs.stats_precision`` significant
-  digits), and the two marginals against each other; the
+  digits) or to round-off (:data:`ROUNDOFF_TOL`), whichever is
+  coarser, and the two marginals against each other to round-off; the
   ``twin_ybudget`` balance summed over `$y$` and `$k$` against
   `$\mathrm{d}E_\Delta/\mathrm{d}t$`, a five-point derivative of
   ``twin.dat``'s ``E_d``, to :data:`CLOSURE_TOL` of the summed term
@@ -158,9 +159,11 @@ N_SINGLE: int = 4
 #: magnitudes (Design notes, "Closure tolerance").
 CLOSURE_TOL: float = 1e-2
 
-#: Agreement of the two complete marginals' totals, which differ by
-#: summation order alone.
-MARGINAL_TOL: float = 1e-10
+#: Agreement of two sums that differ by their order alone: the totals
+#: of the two complete marginals, or a spectrum's and ``twin.dat``'s.
+#: The second is for a single-precision member, whose sums are float32.
+ROUNDOFF_TOL: float = 1e-10
+ROUNDOFF_TOL_SINGLE: float = 1e-5
 
 #: The cube and reduced-snapshot directories, if present.
 TAR_DIRS: tuple[str, ...] = (
@@ -244,6 +247,9 @@ def _grid(
     *steps* are every row's, in file order: what counts as present are
     the rows that no resume repeats.
     """
+    if steps.size == 0:
+        report.check(False, f"{name}: no samples")
+        return
     kept = steps[kept_rows(steps)]
     on = kept[kept % cadence == 0]
     missing = np.setdiff1d(np.arange(0, last, cadence), on)
@@ -522,7 +528,9 @@ def check_consistency(report: Report, member: Member, dat: dict) -> None:
     """The spectra against ``twin.dat``, and the budget's closure."""
     steps_e, twin = dat["twin.dat"]
     digits = int(member.params["outs"]["stats_precision"])
-    tol = 10.0 ** (1 - digits)
+    double = member.params["res"]["double_precision"]
+    roundoff = ROUNDOFF_TOL if double else ROUNDOFF_TOL_SINGLE
+    tol = max(10.0 ** (1 - digits), roundoff)
     index = {int(s): i for i, s in enumerate(steps_e)}
     for stem, prefix, column in (
         ("twin_yspectra", "e", "E_d"),
@@ -550,7 +558,7 @@ def check_consistency(report: Report, member: Member, dat: dict) -> None:
             f"{worst:.1e} over {n} samples (tolerance {tol:.0e})",
         )
         report.check(
-            worst_marginals <= MARGINAL_TOL,
+            worst_marginals <= roundoff,
             f"{stem}.bin: the two marginals' totals agree to "
             f"{worst_marginals:.1e}",
         )
@@ -617,7 +625,7 @@ def check_solver(report: Report, member: Member, dat: dict) -> None:
             if converging:
                 tol = float(step["corrector_tolerance"])
                 report.check(
-                    columns["error"].max() < tol,
+                    columns["error"].max() <= tol,
                     text + f" (tolerance {tol:g})",
                 )
             else:
