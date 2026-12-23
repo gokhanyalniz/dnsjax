@@ -65,9 +65,9 @@ then means a different mode; matching the wavenumbers refuses exactly
 that, and still appends across a resolution change that leaves every
 probed mode where it was.  A clean continuation duplicates one sample
 per seam (the parent's cadence-aligned final record and the child's t0
-record hold the same state at the same ``t``); the reader drops these
-and flags genuinely non-monotonic timestamps (a re-run trajectory
-segment).
+record hold the same state at the same ``t``), and a resume from an
+earlier snapshot than the stream reaches records a stretch again; the
+readers keep the later run's records of either.
 
 Sharded gather
 --------------
@@ -368,12 +368,15 @@ class ProbeHooks(RunHooks):
     Records the initial state (``start``), every ``it_probes`` steps
     the pre-step state (``sample``, which skips ``it == it0``, the start
     record's), and the post-step final state when the run ends on the
-    cadence (``finish``): only a cadence-aligned final record (a
-    ``stop.max_sim_time`` horizon of a whole number of probe intervals
-    ends exactly on the grid) keeps the sample times uniform for the
-    readers.  A non-finite record aborts the run, through the hook that
-    records it when it fills the buffer (``outs.nbuffer``), else at the
-    next checked :meth:`flush`.
+    cadence (``finish``): only a cadence-aligned final record keeps
+    the sample times uniform for the readers.  A ``stop.max_sim_time``
+    horizon of a whole number of probe intervals has its last sample on
+    the grid, also when round-off in ``t`` makes the run take one step
+    more (:class:`dnsjax.parameters.Termination`); a resume from that
+    run's final snapshot then records its initial state off the grid.
+    A non-finite record aborts the run, through the hook that records it
+    when it fills the buffer (``outs.nbuffer``), else at the next
+    checked :meth:`flush`.
     """
 
     def __init__(self, state: Array, t: float) -> None:

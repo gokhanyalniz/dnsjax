@@ -234,9 +234,10 @@ class RunHooks:
     2. :meth:`sample` -- at the top of each iteration, after the stats
        row and before the periodic snapshot, so on the state that
        snapshot records;
-    3. :meth:`modify` -- after the periodic snapshot and the lowres
-       write, immediately before the step: the one hook that may
-       change the state, so every saved state precedes it;
+    3. :meth:`modify` -- on an iteration :meth:`modifies` names, after
+       the periodic snapshot and the lowres write, immediately before
+       the step: the one hook that may change the state, so every
+       saved state precedes it;
     4. :meth:`finish` -- once after the loop, before the final
        snapshot;
     5. :meth:`flush` -- with every flush of the diagnostic streams
@@ -253,9 +254,12 @@ class RunHooks:
     :meth:`start` recorded (``it0``), so a cadence hook gates on
     ``it > it0`` itself; :meth:`modify` returns the state to step from
     and cannot report (an exception from any hook is an ordinary
-    traceback); under ``cnab2`` the carried nonlinear history is not
-    offered to :meth:`modify`, so a modified state steps with the
-    history of the unmodified one; :meth:`finish` receives the
+    traceback); under ``cnab2`` the loop adds the jump of the explicit
+    terms, `$N(u_\mathrm{new}) - N(u_\mathrm{old})$`, to the carried
+    history of an iteration :meth:`modifies` names, so that the
+    extrapolation sees the change at both of its time levels and stays
+    second-order, at the price of two more evaluations of those terms;
+    :meth:`finish` receives the
     post-loop ``it`` (one past the last :meth:`modify`'s) and is
     skipped on a non-finite abort and on a termination signal, which
     flush unchecked and exit; and the step donates its input, so a
@@ -269,6 +273,16 @@ class RunHooks:
     def sample(self, it: int, state, t: float) -> str | None:
         """Record on the pre-step state; a non-finite message or None."""
         return None
+
+    def modifies(self, it: int) -> bool:
+        """Whether :meth:`modify` is to be called at *it*.
+
+        The default is every iteration for a class that defines
+        :meth:`modify`, and none for one that does not.  A hook that
+        acts on a cadence says so here: under ``cnab2`` each iteration
+        named costs two evaluations of the explicit terms.
+        """
+        return type(self).modify is not RunHooks.modify
 
     def modify(self, it: int, state, t: float):
         """The state to step from (the default: *state* unchanged)."""

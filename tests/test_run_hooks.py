@@ -7,8 +7,8 @@ the solver's run: :mod:`dnsjax.__main__` builds its
 and calls them at the fixed points that class's docstring lists.  The
 core's own sections have no runtime, so this script registers one,
 ``[hookcheck]`` (``tests/_run_hooks.py``), whose hooks log every call,
-and drives four short plane-Couette runs (four steps from a fixed
-random IC, a snapshot every two):
+and drives short plane-Couette runs, the first four of four steps from
+a fixed random IC with a snapshot every two:
 
 1. **order**: ``start`` once, right after the factory, on the initial
    state; then, per step, ``sample`` and ``modify`` of that step's
@@ -32,7 +32,12 @@ random IC, a snapshot every two):
    (:data:`dnsjax.run_status.EXIT_NON_FINITE`) and a ``FATAL`` line
    naming it, before that iteration's snapshot is written.
 
-A fifth check drives a :class:`dnsjax.dat_stream.DatStream` alone, in a
+5. **cnab2**: the same change of the state, at one time under ``dt``,
+   ``dt/2`` and ``dt/4`` from one relaxed snapshot, keeps the scheme's
+   second order (the ratio of the two successive differences).  With a
+   carried history that lacks the change it would be first-order.
+
+A sixth check drives a :class:`dnsjax.dat_stream.DatStream` alone, in a
 subprocess: the rows reach the file when the buffer fills and not
 before; a non-finite value among them is reported by column and time,
 its row written all the same; an unchecked flush reports nothing; and a
@@ -240,12 +245,60 @@ def run_checks(timeout: float) -> list[tuple[str, str | None]]:
         else:
             reason = None
         results.append(("abort", reason))
+        results.append(("cnab2", check_order_in_dt(tmp, timeout)))
         results.append(("stream", check_stream(tmp / "stream")))
     except Exception as exc:  # noqa: BLE001
         results.append(("run-hooks", f"{type(exc).__name__}: {exc}"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     return results
+
+
+def check_order_in_dt(tmp: Path, timeout: float) -> str | None:
+    """The order in ``dt`` of a ``cnab2`` run whose state a hook halves."""
+    n_relax, dt = 100, 0.01
+
+    def launch(name: str, n_steps: int, dt: float, extra: list[str]) -> Path:
+        # A later option wins over the same one in RUN_ARGS.
+        horizon = ["--stop.max_sim_time", str((n_steps - 0.5) * dt)]
+        common = ["--step.implicitness", "0.5", "--outs.it_snapshot", "0"]
+        args = ["--step.dt", str(dt), *horizon, *common, *extra]
+        res = _run(tmp / name, args, timeout)
+        if res.returncode != 0:
+            raise RuntimeError(f"{name} exited {res.returncode}")
+        return tmp / name
+
+    # A raw random state would limit the order by itself.
+    relaxed = launch("relax", n_relax, dt, ["--step.scheme", "iterative-cn"])
+    states = []
+    for k in (1, 2, 4):
+        run = launch(
+            f"cnab2-{k}",
+            8 * k,
+            dt / k,
+            [
+                "--init.snapshot",
+                str(sorted(relaxed.glob("state*.tar"))[-1]),
+                "--init.force_resume",
+                "True",
+                "--step.scheme",
+                "cnab2",
+                "--step.corrector_tolerance",
+                "1e-12",
+                "--hookcheck.on",
+                "True",
+                "--hookcheck.scale_at",
+                str(n_relax + 4 * k),
+            ],
+        )
+        states.append(_snapshot_at(run, n_relax + 8 * k))
+    coarse, fine = (
+        np.abs(a - b).max() for a, b in zip(states, states[1:], strict=False)
+    )
+    order = float(np.log2(coarse / fine))
+    if not 1.9 < order < 2.1:
+        return f"order {order:.2f} in dt, not 2 ({coarse:.2e}, {fine:.2e})"
+    return None
 
 
 def _check_read_dat(path: Path) -> str | None:

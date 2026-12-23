@@ -144,6 +144,7 @@ Measurements and rejected alternatives: ``docs/design/runs-and-snapshots.md``.
 import math
 import sys
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from time import perf_counter_ns
 
@@ -717,6 +718,22 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     # (``ParamExtension.runtime``) gets one ``RunHooks``, called at the
     # fixed points the ``dnsjax.extensions.RunHooks`` docstring lists,
     # in registration order.  Each records on the initial state here.
+    def _explicit_terms(state, rhs_prev):
+        """The explicit terms of ``cnab2`` at *state* (a discarded step).
+
+        The step returns what the next one carries, which depends on its
+        *state* alone; *rhs_prev* is there for its corrector to converge
+        as the run's own does.
+        """
+        return step_cnab2(jnp.copy(state), jnp.copy(rhs_prev))[1]
+
+    @partial(jax.jit, donate_argnums=0)
+    def _add_jump(rhs_prev, after, before):
+        return rhs_prev + (after - before)
+
+    # Iterations at which a hook modified the state, and those of them
+    # before the clock starts.
+    n_modified = modified_first = 0
     run_hooks = []
     for ext in runtime_extensions(params.phys.system):
         hooks = build_run_hooks(ext, state, t)
@@ -731,6 +748,7 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     while control.running(t):
         if it == params.init.it0 + 1:
             control.first_step_done(t, it, state)
+            modified_first = n_modified
 
         # Physical view of u^n, built at most once per iteration and
         # shared by every full-field consumer below (the component-basis
@@ -799,9 +817,22 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
 
         # Extension modifications (``RunHooks.modify``), immediately
         # before the step: every saved state precedes them, so a resumed
-        # continuation never applies one twice.
-        for hooks in run_hooks:
-            state = hooks.modify(it, state, t)
+        # continuation never applies one twice.  Under ``cnab2`` the
+        # carried history takes the jump of the explicit terms as well
+        # (``RunHooks``), the first step's included: the priming call
+        # above evaluated it at the unmodified ``u^0``.
+        modifying = [hooks for hooks in run_hooks if hooks.modifies(it)]
+        if modifying:
+            n_modified += 1
+            if is_cnab2:
+                explicit = _explicit_terms(state, rhs_prev)
+            for hooks in modifying:
+                state = hooks.modify(it, state, t)
+            if is_cnab2:
+                rhs_prev = _add_jump(
+                    rhs_prev, _explicit_terms(state, rhs_prev), explicit
+                )
+                del explicit
 
         # Time step (single JIT scope): iterative Crank-Nicolson
         # corrector, or one CN/AB2 step carrying the nonlinear-RHS
@@ -956,12 +987,17 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         wall_time_per_sim_time = wall_time / (t - dt_first - params.init.t0)
         # Nonlinear/FFT evaluations within the benchmark window,
         # excluding the first (JIT-heavy) step.  iterative-cn: 2 per
-        # step plus 1 per extra corrector iteration.  cnab2: exactly
-        # one FFT per step -- its base-flow-coupling corrector
-        # iterations (counted in c) are FFT-free.
+        # step plus 1 per extra corrector iteration.  cnab2: one per
+        # step -- its base-flow-coupling corrector iterations (counted
+        # in c) are FFT-free -- and two per iteration at which a hook
+        # modified the state.
         timed_steps = control.n_steps - 1
         extra = control.corrections - control.first_corrections
-        rhs_tot = timed_steps if is_cnab2 else extra + 2 * timed_steps
+        rhs_tot = (
+            timed_steps + 2 * (n_modified - modified_first)
+            if is_cnab2
+            else extra + 2 * timed_steps
+        )
         wall_time_per_rhs = wall_time / rhs_tot
 
         # Final diagnostic output (``stats`` was computed above for the

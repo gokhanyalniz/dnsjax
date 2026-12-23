@@ -1496,12 +1496,19 @@ class Termination(BaseModel):
     # ensemble of members harvested at different times.  A run split
     # across several launches (a wall-clock budget, a resume) gets the
     # whole horizon again at each launch; a fixed *absolute* end time is
-    # expressed by shortening ``max_sim_time`` on the resume.
+    # expressed by shortening ``max_sim_time`` on the resume.  The run
+    # takes its last step from below the stop time, and ``t`` is a sum of
+    # ``dt`` with its round-off, so a horizon of ``n`` whole steps takes
+    # ``n`` or ``n + 1`` of them (from ``t = 0`` at ``dt = 0.01``, 0.1
+    # takes 11): a stream sampled at every step can be a row longer in
+    # one ensemble member than in another, and the final snapshot can lie
+    # one step past a coarser cadence.
     max_sim_time: float | None = Field(
         default=None,
         description=(
             "Stop once this much simulation time has elapsed since "
-            "the initial condition (t - init.t0)."
+            "the initial condition (t - init.t0); a horizon of whole "
+            "steps can take one step more, by round-off in t."
         ),
     )
     max_wall_time: timedelta | None = Field(

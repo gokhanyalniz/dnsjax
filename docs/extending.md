@@ -79,11 +79,12 @@ A script or analysis tool registers one of its own, as described under
 sections under the `dnsjax.extensions` entry-point group, naming a
 module whose import registers them (`register_extension`). A section
 can take part in the solver's run: its `runtime` names a factory of
-`RunHooks` (`start`, `sample`, `modify`, `flush`, `finish`), which the
-solver builds once the section is configured and calls at fixed points
-of every step, and its `seed_fields` are drawn, agreed across processes
-and recorded like the solver's own seed (unless the section resolves
-them itself, `seeds_at_start`). How a configured section is recorded
+`RunHooks` (`start`, `sample`, `modify` on the iterations `modifies`
+names, `flush`, `finish`), which the solver builds once the section is
+configured and calls at fixed points of every step, and its
+`seed_fields` are drawn, agreed across processes and recorded like the
+solver's own seed (unless the section resolves them itself,
+`seeds_at_start`). How a configured section is recorded
 in snapshots and resumed: [Parameter layering](configuration.md).
 
 An entry point with a stepping loop of its own takes the rest of a run
