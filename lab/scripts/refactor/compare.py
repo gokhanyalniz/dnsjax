@@ -4,7 +4,7 @@
 Usage::
 
     compare.py REF NEW [--allow REGEX ...] [--reorder REGEX ...]
-                       [--only REGEX]
+                       [--only REGEX] [--rtol R] [--atol A]
 
 What counts as equal:
 
@@ -25,6 +25,21 @@ the reported line): they are listed, but do not fail the comparison.
 another order, for the texts it names (a flow list that changed order,
 say).  ``--only REGEX`` restricts the report to the runs and texts it
 names.  Exit status 1 on any unallowed difference.
+
+``--rtol R`` (with ``--atol A``, default 0) is for a change that may
+move round-off and nothing else, such as another JAX version: floating
+point numbers then agree within ``A + R * scale``, everything else as
+above.  The scale is the largest magnitude of what the numbers are
+stored with: a snapshot's array with all its components, one array of an
+``.npz``, a ``.dat`` column, a ``.bin`` stream; a number in a JSON
+sidecar or a ``.txt`` summary is its own scale.  Text also gets one unit
+in its last printed digit, which a round-off change can flip.  ``A`` is
+for quantities that are round-off themselves (a stepping error, a mean
+that vanishes by symmetry).  The largest deviations are printed whether
+or not they pass, so the tolerance can be judged against them.  The
+analysis views are hashes, which no tolerance applies to: they are left
+to the snapshots they are computed from.  The HLO fingerprints are still
+compared; pass ``--allow ': hlo '`` where the compiler changed.
 """
 
 from __future__ import annotations
@@ -58,6 +73,99 @@ VOLATILE = {
 ROOTS: list[str] = []
 
 
+#: ``(rtol, atol)`` under ``--rtol``; ``None`` compares exactly.
+TOL: tuple[float, float] | None = None
+#: ``(deviation / scale, deviation, where)`` of every inexact agreement.
+WORST: list[tuple[float, float, str]] = []
+
+
+def _numbers_diff(a, b, where: str, scale=None, unit=0.0) -> str | None:
+    """What separates two arrays, or ``None`` where they agree.
+
+    *scale* defaults to the largest magnitude of *a*; *unit* is an extra
+    allowance per element (the last printed digit of a text).
+    """
+    a, b = np.asarray(a), np.asarray(b)
+    if a.shape != b.shape or a.dtype != b.dtype:
+        return f"{a.dtype}{a.shape} -> {b.dtype}{b.shape}"
+    inexact = a.dtype.kind in "fc"
+    if np.array_equal(a, b, equal_nan=inexact):
+        return None
+    if TOL is None or not inexact:
+        return "differs"
+    finite = np.isfinite(a)
+    if not np.array_equal(finite, np.isfinite(b)) or not np.array_equal(
+        a[~finite], b[~finite], equal_nan=True
+    ):
+        return "differs in its non-finite entries"
+    unit = np.broadcast_to(unit, a.shape)[finite]
+    a, b = a[finite], b[finite]
+    if scale is None:
+        scale = float(np.abs(a).max())
+    dev = np.abs(a - b)
+    worst = float(dev.max())
+    ratio = worst / scale if scale else np.inf
+    WORST.append((ratio, worst, where))
+    if (dev <= TOL[1] + TOL[0] * scale + unit).all():
+        return None
+    return f"differs by {worst:.1e}, {ratio:.1e} of its scale"
+
+
+#: A number as the text outputs print it.
+_NUMBER = re.compile(r"[-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?")
+
+
+def _last_digit(token: str) -> float:
+    """One unit in the last printed digit of *token* (0 for an integer)."""
+    mantissa, _, exponent = token.lower().partition("e")
+    if "." not in mantissa and not exponent:
+        return 0.0
+    decimals = len(mantissa.partition(".")[2])
+    # A little over one unit: the difference of two printed numbers
+    # carries its own rounding.
+    return 1.001 * 10.0 ** (int(exponent or 0) - decimals)
+
+
+def _text_diff(a: str, b: str, where: str) -> list[str]:
+    """Two texts whose words agree and whose numbers agree within TOL.
+
+    A ``.dat`` stream is compared by column, any other text number by
+    number.
+    """
+    # Whitespace aside: a sign that flips at round-off moves the padding.
+    if _NUMBER.sub("#", a).split() != _NUMBER.sub("#", b).split():
+        return ["text differs"]
+    if where.endswith(".dat"):
+        rows = [
+            [ln.split() for ln in t.splitlines() if ln[:1] != "#" and ln]
+            for t in (a, b)
+        ]
+        if len({len(r) for r in rows[0] + rows[1]}) > 1:
+            return ["columns differ"]
+        if len(rows[0]) != len(rows[1]):
+            return [f"{len(rows[0])} -> {len(rows[1])} rows"]
+        columns = [list(zip(*r, strict=True)) for r in rows]
+        groups = list(zip(*columns, strict=True))
+    else:
+        found = _NUMBER.findall(a), _NUMBER.findall(b)
+        groups = [((x,), (y,)) for x, y in zip(*found, strict=True)]
+    out = []
+    for n, (x, y) in enumerate(groups):
+        if x == y:
+            continue
+        unit = np.maximum(
+            [_last_digit(t) for t in x], [_last_digit(t) for t in y]
+        )
+        d = _numbers_diff(
+            np.array(x, float), np.array(y, float), f"{where} [{n}]", unit=unit
+        )
+        if d:
+            out.append(
+                f"column {n} {d}" if len(x) > 1 else f"{x[0]} -> {y[0]}"
+            )
+    return out
+
+
 def _strip(obj):
     if isinstance(obj, str):
         for root in ROOTS:
@@ -81,9 +189,38 @@ def _json_diff(a, b, path="") -> list[str]:
             else:
                 out += _json_diff(a[k], b[k], f"{path}.{k}")
         return out
+    if TOL and isinstance(a, list) and isinstance(b, list):
+        if len(a) != len(b):
+            return [f"{path}: length {len(a)} -> {len(b)}"]
+        return [
+            d
+            for n, (x, y) in enumerate(zip(a, b, strict=True))
+            for d in _json_diff(x, y, f"{path}[{n}]")
+        ]
+    if TOL and isinstance(a, float) and isinstance(b, float):
+        d = _numbers_diff(a, b, f"json {path}")
+        return [f"{path}: {a} -> {b} ({d})"] if d else []
     if a != b:
         return [f"{path}: {str(a)[:80]} -> {str(b)[:80]}"]
     return []
+
+
+def _tar_arrays(tf: tarfile.TarFile, names) -> dict[str, np.ndarray]:
+    """The Zarr arrays of an open snapshot, their chunks in name order."""
+    arrays = {}
+    for name in names:
+        prefix, _, leaf = name.rpartition("/")
+        if leaf != "zarr.json" or not prefix:
+            continue
+        head = json.loads(tf.extractfile(names[name]).read())
+        if head.get("node_type") != "array":
+            continue
+        chunks = sorted(n for n in names if n.startswith(f"{prefix}/c/"))
+        arrays[prefix] = np.frombuffer(
+            b"".join(tf.extractfile(names[n]).read() for n in chunks),
+            dtype=np.dtype(head["data_type"]).newbyteorder("<"),
+        )
+    return arrays
 
 
 def cmp_tar(a: Path, b: Path) -> list[str]:
@@ -91,11 +228,21 @@ def cmp_tar(a: Path, b: Path) -> list[str]:
     with tarfile.open(a) as ta, tarfile.open(b) as tb:
         ma = {m.name: m for m in ta.getmembers() if m.isfile()}
         mb = {m.name: m for m in tb.getmembers() if m.isfile()}
+        close: set[str] = set()
+        if TOL:
+            xa, xb = _tar_arrays(ta, ma), _tar_arrays(tb, mb)
+            for key in sorted(set(xa) & set(xb)):
+                d = _numbers_diff(xa[key], xb[key], f"{a.name} {key}")
+                if d:
+                    out.append(f"array {key} {d}")
+                close |= {n for n in ma if n.startswith(f"{key}/c/")}
         for name in sorted(set(ma) | set(mb)):
             if name not in ma or name not in mb:
                 out.append(
                     f"member {name} only in {'new' if name in mb else 'ref'}"
                 )
+                continue
+            if name in close:
                 continue
             da = ta.extractfile(ma[name]).read()
             db = tb.extractfile(mb[name]).read()
@@ -105,6 +252,11 @@ def cmp_tar(a: Path, b: Path) -> list[str]:
                     for d in _json_diff(
                         _strip(json.loads(da)), _strip(json.loads(db))
                     )
+                ]
+            elif TOL and name.endswith("_stats.json"):
+                out += [
+                    f"stats{d}"
+                    for d in _json_diff(json.loads(da), json.loads(db))
                 ]
             elif da != db:
                 out.append(f"member {name} differs")
@@ -117,8 +269,8 @@ def cmp_npz(a: Path, b: Path) -> list[str]:
     for k in sorted(set(za.files) | set(zb.files)):
         if k not in za.files or k not in zb.files:
             out.append(f"array {k} only in one")
-        elif not np.array_equal(za[k], zb[k]):
-            out.append(f"array {k} differs")
+        elif d := _numbers_diff(za[k], zb[k], f"{a.name} {k}"):
+            out.append(f"array {k} {d}")
     return out
 
 
@@ -145,9 +297,26 @@ def cmp_file(a: Path, b: Path) -> list[str]:
             _strip(json.loads(a.read_text())),
             _strip(json.loads(b.read_text())),
         )
-    if a.read_bytes() != b.read_bytes():
-        return ["bytes differ"]
-    return []
+    if a.read_bytes() == b.read_bytes():
+        return []
+    if TOL and a.suffix in (".dat", ".txt"):
+        return _text_diff(a.read_text(), b.read_text(), a.name)
+    # A stream's records are its declared value type throughout, the time
+    # included, in double precision only.
+    head = a.with_suffix(".json")
+    if (
+        TOL
+        and a.suffix == ".bin"
+        and head.is_file()
+        and json.loads(head.read_text()).get("value_dtype", "<f8") == "<f8"
+    ):
+        d = _numbers_diff(np.fromfile(a, "<f8"), np.fromfile(b, "<f8"), a.name)
+        return [d] if d else []
+    return ["bytes differ"]
+
+
+#: A hashed array in an analysis view.
+_HASH = re.compile(r"[0-9a-f]{16}")
 
 
 REORDER: list[re.Pattern] = []
@@ -192,6 +361,10 @@ def compare(ref: Path, new: Path) -> list[str]:
             aa, ab = info.get("analysis"), ni.get("analysis")
             if isinstance(aa, dict) and isinstance(ab, dict):
                 for k in sorted(set(aa) | set(ab)):
+                    if TOL and all(
+                        _HASH.fullmatch(str(v.get(k))) for v in (aa, ab)
+                    ):
+                        continue
                     if aa.get(k) != ab.get(k):
                         diffs.append(
                             f"run {name}: analysis {k} differs: "
@@ -209,7 +382,9 @@ def compare(ref: Path, new: Path) -> list[str]:
             if not g.exists():
                 diffs.append(f"run {name}: {rel} missing")
                 continue
+            seen = len(WORST)
             diffs += [f"run {name}: {rel}: {d}" for d in cmp_file(f, g)]
+            WORST[seen:] = [(r, d, f"{name}: {w}") for r, d, w in WORST[seen:]]
         for g in sorted(ndir.rglob("*")):
             rel = g.relative_to(ndir)
             if g.is_dir() or rel.parts[0] in SKIP_DIRS or g.name in SKIP_FILES:
@@ -223,13 +398,23 @@ def compare(ref: Path, new: Path) -> list[str]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser()
+    global TOL
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     ap.add_argument("ref", type=Path)
     ap.add_argument("new", type=Path)
     ap.add_argument("--allow", action="append", default=[])
     ap.add_argument("--reorder", action="append", default=[])
     ap.add_argument("--only", default=None)
+    ap.add_argument("--rtol", type=float, default=None, metavar="R")
+    ap.add_argument("--atol", type=float, default=0.0, metavar="A")
     a = ap.parse_args()
+    if a.rtol is not None:
+        TOL = (a.rtol, a.atol)
+    elif a.atol:
+        ap.error("--atol needs --rtol")
     REORDER.extend(re.compile(p) for p in a.reorder)
     allow_reordered = re.compile(r"lines reordered \(allowed\)")
     allow = [re.compile(p) for p in a.allow]
@@ -250,6 +435,21 @@ def main() -> int:
         print(f"ALLOWED  {d}")
     for d in bad:
         print(f"DIFF     {d}")
+    if TOL:
+        # By size, the last digit of a printed number apart, then by
+        # ratio: a ratio near 1 marks a quantity that is round-off.
+        exact = [w for w in WORST if not re.search(r"\.(dat|txt) \[", w[2])]
+        for title, key, rows in (
+            ("largest deviations in stored arrays", 0, exact),
+            (
+                "largest deviations in texts",
+                1,
+                [w for w in WORST if w not in exact],
+            ),
+        ):
+            print(f"{title} ({len(rows)} differ):")
+            for ratio, dev, where in sorted(rows, key=lambda w: -w[key])[:8]:
+                print(f"  {dev:.1e}  {ratio:.1e} of its scale  {where}")
     print(f"{len(bad)} unallowed difference(s), {len(ok)} allowed.")
     return 1 if bad else 0
 
