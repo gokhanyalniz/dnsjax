@@ -292,17 +292,14 @@ def _member_response(
                 "(stop.max_sim_time), so sample less often"
             )
         if not np.allclose(pd.t - pd.t[0], t_rel, rtol=0, atol=atol):
-            # ``dnsjax`` gates the probe stream on the absolute
-            # ``it % it_probes``, so harvest parents at ``it`` multiples
-            # of ``it_probes`` (the twin driver counts its cadences from
-            # the member's own start; ``dnsjax_lab.analysis.twin.ensemble``
-            # names the trap).
             raise SystemExit(
                 f"{d}: relative sample times differ from {ref_dir}'s "
                 "-- either the cadence (it_probes * dt) differs across "
                 "members, or their parent snapshots sit at different "
                 "iteration numbers modulo it_probes, which displaces "
-                "the whole grid by (-it0 mod it_probes) * dt"
+                "the whole grid by (-it0 mod it_probes) * dt: dnsjax "
+                "samples on the absolute step count, so harvest parents "
+                "at multiples of it_probes"
             )
         if pd.modes.tolist() != ref.modes.tolist():
             raise SystemExit(f"{d}: probed modes differ from {ref_dir}'s")

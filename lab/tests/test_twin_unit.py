@@ -609,7 +609,7 @@ def test_incomplete_record() -> None:
         else:
             raise AssertionError("appended after an incomplete record")
         assert "incomplete record (13 of its 64 B)" in message, message
-        assert "the 3 whole record(s)" in message, message
+        assert "its first 3 whole record(s)" in message, message
         subprocess.run(command, shell=True, check=True)
         assert (directory / "s.bin").read_bytes() == whole
         again = stream(directory)

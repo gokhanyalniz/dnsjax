@@ -207,8 +207,9 @@ def check_stream(op: OperatorData, probe_meta: dict, source: str) -> None:
     (``probes.json``): its nodes must be the operator's (as a set, to
     round-off), its integer harmonics at ``(op.i2, op.i3)`` the
     operator's wavenumbers over the export's box, and its own box, when
-    it records one, the export's.  *source* names the stream in the
-    message.
+    it records one, the export's (also the length a mode with a zero
+    wavenumber along it does not depend on).  *source* names the stream
+    in the message.
     """
     import json
 

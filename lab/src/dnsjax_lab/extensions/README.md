@@ -67,8 +67,9 @@ wavenumbers they denote*, grid, components, precision, system, cadence
 and `dt` (the module docstring's resume semantics) — and anything else
 is a hard error asking you to move the old pair aside, rather than a
 stream whose two halves mean different things. A clean continuation
-duplicates one sample at the seam; the reader drops it, and flags
-genuinely non-monotonic timestamps.
+duplicates one sample at the seam, and a run resumed from an earlier
+snapshot than its stream reaches records a stretch again: the readers
+keep the later run's records of either.
 
 ## `[force]` — white-in-time stochastic mode kicks
 
@@ -93,13 +94,15 @@ is added to the carried $w_s = h u_s$ (the column `[probes]` records
 there), not to $u_s$. It is **trajectory-defining** — kicks
 alter the dynamics exactly as a `phys` change does, so resuming with
 changed forcing starts a new trajectory unless `init.force_resume`.
+That option also begins forcing on a snapshot of an unforced run, whose
+clock goes on; the sidecar records the step (`it_start`).
 `--force.it_force 0` switches an inherited section off, the whole
 quartet with it, which is such a change.
 
 | Knob | Meaning |
 |---|---|
 | `force.modes` | Modes to kick, in the `probes.modes` convention; the mean mode `0,0` is rejected |
-| `force.profiles` | `.npz` holding `profiles_{i2}_{i3}`, a `(m, C, Ny)` complex, unit-energy-norm channel set on **this run's** wall-normal grid — the bundle `operator_tools` writes |
+| `force.profiles` | `.npz` holding `profiles_{i2}_{i3}`, a `(m, C, Ny)` complex, unit-energy-norm channel set on **this run's** wall-normal grid and in its box — the bundle `operator_tools` writes, refused when it was exported for another `lx`, `lz` or `m0` |
 | `force.n_channels` | Leading stored channels used per mode (default: all) |
 | `force.amplitude` | Coefficient scale $\varepsilon$; expected injected $E'$ is $\varepsilon^2/V$ per channel per kick, $V$ the operator bundle's `volume_fac` (2 in a channel, 1/2 in the pipe) |
 | `force.it_force` | Steps between kicks; must be a multiple of the probe cadence when probing |
@@ -111,10 +114,9 @@ Adams–Bashforth-extrapolated under `cnab2`, which colours white noise,
 and iterated on by the `iterative-cn` corrector. A loop-level state
 increment leaves both schemes untouched and makes the per-kick response
 the solver's own propagator, the object the transient-growth export
-encodes. Prefer `iterative-cn` for a forced run: `cnab2` steps on from a
-kick with a history that lacks it, which leaves the response first-order
-accurate in $\Delta t$ (the `dnsjax_lab.extensions.forcing` module
-docstring).
+encodes, to second order in $\Delta t$ under both schemes; under `cnab2`
+each kick costs two more evaluations of the nonlinear term (the
+`dnsjax_lab.extensions.forcing` module docstring).
 
 **Timing.** A kick fires at the top of the loop on every iteration with
 `it % it_force == 0`, after the probe sample and any snapshot write at

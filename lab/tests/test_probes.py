@@ -157,9 +157,8 @@ def test_extractor_solver_basis() -> None:
     The state layout is geometry-independent and ``params.phys.system``
     (read at build time) is the only geometry input the extractor
     takes, so scoping that field exercises the conversion on this
-    module's mesh.  Checks the map, its direction (an identity or an
-    inverted map would fail), and that it is applied *after* the owner
-    mask and the ``psum``, on every mesh position.
+    module's mesh.  Checks the map and its direction, on every mesh
+    position (an identity or an inverted map would fail).
     """
     from dnsjax_lab.extensions.probes import _component_labels
 

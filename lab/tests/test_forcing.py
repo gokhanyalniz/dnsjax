@@ -63,6 +63,9 @@ runs' own tiny laminar plane-Poiseuille configuration,
   records one, and the resumed half inherits it through the snapshot
   instead of drawing again -- which it must, or the ``forcing.json``
   seed match key would reject the append.
+- **other resumes** of the same run: from a snapshot its streams had
+  gone past, in a directory without the streams, and with forcing that
+  begins on an unforced run's snapshot (``init.force_resume``).
 
 Usage::
 
@@ -423,6 +426,30 @@ def test_resume_skip_and_mismatch() -> None:
         finally:
             params.init.it0 = 0
 
+        # A directory without the stream, at a snapshot four kicks on
+        # (forcing that begins there, or goes on elsewhere): the stream
+        # starts there, with the draw of its step.
+        elsewhere = Path(tmp) / "elsewhere"
+        elsewhere.mkdir()
+        params.init.it0 = start = 2 * force_params.it_force
+        try:
+            for it0, k in ((start, 2), (start + force_params.it_force, 3)):
+                params.init.it0 = it0
+                there = StochasticForcer(_zero_state(), elsewhere)
+                there.kick(_zero_state(), 0.02 * k)
+                there.flush()
+            assert_array_equal(read_forcing(elsewhere).w, data.w[2:])
+            assert read_forcing(elsewhere).meta["it_start"] == start
+            params.init.it0 = force_params.it_force
+            try:
+                StochasticForcer(_zero_state(), elsewhere)
+            except ValueError as e:
+                assert f"starts at it = {start}" in str(e), e
+            else:
+                raise AssertionError("a stream ahead of the state accepted")
+        finally:
+            params.init.it0 = 0
+
         # Tampered sidecar: hard error.
         sidecar = Path(tmp) / "forcing.json"
         sidecar.write_text(
@@ -473,7 +500,24 @@ def test_profile_bundle_validation() -> None:
                 profiles_5_0=arr,
             ),
         }
+        # Exported in another box, or at a resolution that gives index
+        # 5 of axis 2 another harmonic.
+        dump = {
+            "geo": {"lx": params.geo.lx, "lz": params.geo.lz},
+            "res": {"nz": params.res.nz},
+        }
+        cases["geo.lz = 7"] = {"geo": {**dump["geo"], "lz": 7.0}}
+        cases["geo.lx = 7"] = {"geo": {**dump["geo"], "lx": 7.0}}
+        cases["is harmonic 5"] = {"res": {"nz": 2 * params.res.nz}}
         for fragment, payload in cases.items():
+            if "system" not in payload:
+                payload = dict(
+                    system="plane-poiseuille",
+                    code_grid=good_grid,
+                    params_json=json.dumps({**dump, **payload}),
+                    profiles_5_0=arr,
+                    profiles_3_1=arr,
+                )
             np.savez(tmp / "bad.npz", **payload)
             force_params.profiles = str(tmp / "bad.npz")
             try:
@@ -645,15 +689,27 @@ def _run_cmd(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return result
 
 
+#: The runs' ``[force]`` section, less its profiles and seed.
+FORCE_ARGS = [
+    "--force.modes",
+    MPI_MODES_ARG,
+    "--force.amplitude",
+    "1e-3",
+    "--force.it_force",
+    "2",
+]
+
+
 def _run_solver(
-    workdir: Path, args: list[str], seed: str | None = "3"
+    workdir: Path, args: list[str], seed: str | None = "3", force: bool = True
 ) -> None:
     """Launch ``mpirun -np 1 python -m dnsjax`` in *workdir*.
 
     *seed* pins ``force.seed``; ``None`` leaves it unset, so the run
     draws one from the OS entropy pool (:mod:`dnsjax.seeding`).  Pinned
     by default: the stream comparisons below need two runs to share a
-    coefficient stream, and two independent draws would not.
+    coefficient stream, and two independent draws would not.  Without
+    *force* the run has no ``[force]`` section.
     """
     cmd = [
         "mpirun",
@@ -680,13 +736,8 @@ def _run_solver(
         MPI_MODES_ARG,
         "--probes.it_probes",
         "1",
-        "--force.modes",
-        MPI_MODES_ARG,
-        "--force.amplitude",
-        "1e-3",
-        "--force.it_force",
-        "2",
-        *(() if seed is None else ("--force.seed", seed)),
+        *(FORCE_ARGS if force else ()),
+        *(() if seed is None or not force else ("--force.seed", seed)),
         *args,
     ]
     # The forced-host-device XLA_FLAGS of the offline part must not
@@ -848,6 +899,25 @@ def test_mpi_forced_laminar_prediction() -> None:
         assert np.isfinite(result["L"]).all()
         assert np.isfinite(result["causality"])
 
+        # The default frame and the laboratory's, recorded as such, for
+        # the mode with a streamwise wavenumber; not pooled together.
+        u_grid = 2.0 / 3.0
+        with np.load(op_npz) as z:
+            k0 = 2.0 * np.pi / json.loads(str(z["params_json"]))["geo"]["lx"]
+        result = identify_ssi(
+            [run], 1, 1, op_npz, lags=[0.1, 0.2], demean=False
+        )
+        assert_allclose(result["u_grid"], u_grid, rtol=1e-14)
+        assert_allclose(
+            result["eigvals_lab"], result["eigvals"] - 1j * k0 * u_grid
+        )
+        try:
+            identify_ssi([tmp / "lab", run], 1, 1, op_npz, lags=[0.1])
+        except ValueError as e:
+            assert "one frame" in str(e), e
+        else:
+            raise AssertionError("runs of two frames were pooled")
+
 
 def test_mpi_resume_continuation() -> None:
     """A snapshot-split forced run reproduces the single-shot streams."""
@@ -887,6 +957,56 @@ def test_mpi_resume_continuation() -> None:
         # the duplicate, so the streams compare directly.
         assert_array_equal(p_split.t, p_full.t)
         assert_array_equal(p_split.u, p_full.u)
+
+        # A run that went on past the snapshot it is resumed from: its
+        # forcing.bin cut as the refusal advises, the resume records
+        # the same samples and kicks again, and the readers keep them
+        # once.
+        resume = [*prof_args, "--stop.max_sim_time", "0.2"]
+        middle = str(split / "state00001.tar")
+        n_kicks = int((f_full.t < 0.2 - 0.5 * MPI_DT).sum())
+        over = tmp / "over"
+        shutil.copytree(full, over)
+        record = (over / "forcing.bin").stat().st_size // f_full.t.size
+        os.truncate(over / "forcing.bin", n_kicks * record)
+        _run_solver(over, [*resume, "--init.snapshot", middle])
+        assert_array_equal(read_forcing(over).w, f_full.w)
+        p_over = read_probes(over)
+        assert_array_equal(p_over.t, p_full.t)
+        assert_array_equal(p_over.u, p_full.u)
+
+        # The second half in a directory without the stream: the kicks
+        # go on where the first left off.
+        moved = tmp / "moved"
+        moved.mkdir()
+        _run_solver(moved, [*resume, "--init.snapshot", middle])
+        f_moved, p_moved = read_forcing(moved), read_probes(moved)
+        assert_array_equal(f_moved.w, f_full.w[n_kicks:])
+        assert_array_equal(f_moved.t, f_full.t[n_kicks:])
+        assert_array_equal(p_moved.u, p_full.u[-p_moved.t.size :])
+
+        # Forcing that begins on an unforced run's snapshot: the clock
+        # goes on, and nothing but the kicks moves the laminar state.
+        later = tmp / "later"
+        later.mkdir()
+        _run_solver(later, ["--stop.max_sim_time", "0.2"], force=False)
+        _run_solver(
+            later,
+            [
+                *resume,
+                "--init.snapshot",
+                "state00001.tar",
+                "--init.force_resume",
+                "True",
+            ],
+        )
+        f_later, p_later = read_forcing(later), read_probes(later)
+        assert f_later.meta["it_start"] == round(0.2 / MPI_DT)
+        assert_array_equal(f_later.t, f_moved.t)
+        assert_array_equal(p_later.t, p_full.t)
+        quiet = p_later.t < 0.2 + 0.5 * MPI_DT
+        assert np.abs(p_later.u[quiet]).max() < 1e-14
+        assert np.abs(p_later.u[~quiet][0]).max() > 1e-6
 
         # Same split, with force.seed left unset (the module docstring's
         # drawn-seed path); the seam then joins as above.

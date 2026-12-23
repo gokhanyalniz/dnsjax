@@ -26,14 +26,14 @@ quantity the transient-growth export encodes, there in the laboratory
 frame (:mod:`dnsjax_lab.analysis.response`'s ``README.md``) -- at
 the price of one fused scatter-add per ``it_force`` steps.
 
-``cnab2`` is first-order accurate in this response.  The nonlinear
-history it carries into the step after a kick lacks the kick, so that
-step integrates the kick's explicit terms with the weight 3/2 in place
-of 1: a relative error `$O(\Delta t)$` of the response, which the later
-steps carry on and a smaller step halves with it.  Where the solver
-evolves a perturbation, only its advection by itself is explicit, so the
-error vanishes with the perturbation the kick meets.  ``iterative-cn``
-evaluates both ends of the step and stays second-order.
+Both schemes are second-order accurate in this response.
+``iterative-cn`` evaluates both ends of the step.  ``cnab2`` carries the
+nonlinear term of the step before, which lacks the kick; the run loop
+adds the kick's part to it (:class:`~dnsjax.extensions.RunHooks`,
+:meth:`ForceHooks.modifies`), at the price of two evaluations of the
+explicit terms per kick.  Without that part the step would integrate the
+kick's explicit terms with the weight 3/2 in place of 1, a relative
+error `$O(\Delta t)$` of the response.
 
 A kick's increment is generally **not** discretely solenoidal, and what happens
 to that part depends on the scheme.  Under the default ``res.consistent_imm``
@@ -55,6 +55,11 @@ Timing conventions (shared with the readers and resume)
   probe sample at a kick time correlates with **earlier** kicks
   only, giving the identification a clean zero-lag causality check)
   and immediately before the step.
+- The coefficients of the kick at step ``it`` are draw number
+  ``it / it_force`` of the seed's sequence, whatever step the stream
+  starts at (``it_start`` in the sidecar): 0 for a run forced from its
+  beginning, and ``init.it0`` when forcing begins on a snapshot
+  (``init.force_resume``) or goes on in a directory without the stream.
 - Snapshots are never post-kick, so a resumed continuation applies
   the kick belonging to its first iteration itself: no kick is lost
   or doubled across a resume.
@@ -94,12 +99,12 @@ is tiny).  The ``forcing.json`` sidecar carries the schema: modes (and
 the wavenumbers they denote -- a resume may change ``res.nx`` /
 ``res.nz``, which moves what a negative-block `$k_z$` index means),
 channel count, amplitude, cadence, seed, the profile bundle's path and
-SHA-256, and the full resolved parameter dump.  An append-resume must
-match all of these but the path and the dump, plus ``dt`` and the
-system (:data:`_MATCH_KEYS`): changing the basis mid-experiment
-invalidates the stream.  No non-finite scan is needed: the coefficients
-are finite by construction and the state itself is guarded by the
-regular diagnostics.
+SHA-256, the step the stream starts at, and the full resolved parameter
+dump.  An append-resume must match all of these but the path, the start
+and the dump, plus ``dt`` and the system (:data:`_MATCH_KEYS`): changing
+the basis mid-experiment invalidates the stream.  No non-finite scan is
+needed: the coefficients are finite by construction and the state itself
+is guarded by the regular diagnostics.
 
 As for the probe stream (:mod:`dnsjax_lab.extensions.probes`), the
 fixed record layout leaves :data:`FORMAT_VERSION` the only guard
@@ -123,6 +128,7 @@ modification (feedback control, another forcing scheme) can reuse it
 as is.
 """
 
+import json
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -137,13 +143,17 @@ from jax.sharding import PartitionSpec as P
 from dnsjax.extensions import RunHooks
 from dnsjax.flows.registry import cartesian_systems, spec_for
 from dnsjax.harmonics import (
+    complex_harmonics,
     parse_mode_pairs,
 )
 from dnsjax.param_surface import recorded_params_dump
 from dnsjax.parameters import derived_params, params
 from dnsjax.sharding import sharding
 from dnsjax.snapshot_meta import git_hash
-from dnsjax_lab.analysis.response.operator_tools import profiles_sha256
+from dnsjax_lab.analysis.response.operator_tools import (
+    box_lengths,
+    profiles_sha256,
+)
 from dnsjax_lab.extensions import force_params
 from dnsjax_lab.extensions._stream import (
     cut_advice,
@@ -343,18 +353,27 @@ class StochasticForcer:
         }
         self.bin_path = Path(directory) / "forcing.bin"
         self.json_path = Path(directory) / "forcing.json"
+        # Forcing may begin on a snapshot of an unforced run, or go on in
+        # a new directory: the stream says at which step it starts (0
+        # where a sidecar does not).
+        start = params.init.it0
+        if self.json_path.exists():
+            start = json.loads(self.json_path.read_text()).get("it_start", 0)
+        self._sidecar["it_start"] = start
         # The record count must equal the kicks the state has been
-        # through: one at every multiple of it_force below it0 (a kick
-        # fires before the step of its iteration, it = 0 included), so
-        # ``ceil(it0 / it_force)``, a snapshot off the kick cadence (a
-        # final one) included.  Resuming off an earlier snapshot than
+        # through since: one at every multiple of it_force from it_start
+        # on and below it0 (a kick fires before the step of its
+        # iteration, it = 0 included), so the difference of the two
+        # ``ceil(it / it_force)``, for a snapshot off the kick cadence (a
+        # final one) as well.  Resuming off an earlier snapshot than
         # the stream was written up to (a parent run to it = 1000 with
         # snapshots at 500 and 1000, resumed from 500), deleting
         # ``forcing.bin`` but not its sidecar, or a fresh start
         # (``it0 == 0``) that finds records would each append records
         # duplicating times already present -- silently, since
         # ``_MATCH_KEYS`` compares only the (identical) configuration.
-        n_taken = -(-params.init.it0 // f.it_force)
+        n_before = -(-start // f.it_force)
+        n_taken = -(-params.init.it0 // f.it_force) - n_before
         n_existing = open_stream(
             self.bin_path,
             self.json_path,
@@ -362,7 +381,7 @@ class StochasticForcer:
             _MATCH_KEYS,
             self.record_dtype.itemsize,
             "force",
-            n_taken or None,
+            n_taken if n_taken > 0 else None,
         )
         if n_existing > n_taken > 0:
             # The seed and the number of draws taken fix the later
@@ -376,6 +395,12 @@ class StochasticForcer:
                     self.bin_path, n_taken, self.record_dtype.itemsize
                 )
                 + "\nThe run then draws the same later kicks again."
+            )
+        if n_taken < 0:
+            raise ValueError(
+                f"forcing.bin starts at it = {start}, after this resume's "
+                f"init.it0 = {params.init.it0}.  Move the existing "
+                "forcing.bin / forcing.json aside to start a new stream."
             )
         if n_existing != n_taken:
             where = (
@@ -392,11 +417,11 @@ class StochasticForcer:
                 "forcing.bin / forcing.json aside to start a new "
                 "stream."
             )
-        # Rank-identical; skip the draws already taken, one fixed-shape
-        # draw per kick as in ``kick`` (module docstring, "Timing
-        # conventions").
+        # Rank-identical; skip the draws of the earlier multiples of
+        # it_force, one fixed-shape draw per kick as in ``kick`` (module
+        # docstring, "Timing conventions").
         self._rng = np.random.default_rng(f.seed)
-        for _ in range(n_existing):
+        for _ in range(n_before + n_existing):
             self._rng.standard_normal((len(self.modes), self.m, 2))
 
     def _load_profiles(
@@ -449,6 +474,9 @@ class StochasticForcer:
                     "on this grid (or regrid offline via "
                     "scripts/snapshot_perturb.py's source machinery)."
                 )
+            nz = params.res.nz
+            if "params_json" in npz.files:
+                nz = self._check_box(path, str(np.asarray(npz["params_json"])))
             for i2, i3 in self.modes:
                 key = f"profiles_{i2}_{i3}"
                 if key not in npz:
@@ -456,6 +484,14 @@ class StochasticForcer:
                     raise SystemExit(
                         f"[force] {path} has no {key!r} for forced "
                         f"mode ({i2},{i3}) (available: {have})"
+                    )
+                there = complex_harmonics(nz)[i2]
+                here = complex_harmonics(params.res.nz)[i2]
+                if there != here:
+                    raise SystemExit(
+                        f"[force] mode ({i2},{i3}) is harmonic {there} of "
+                        f"axis 2 in {path} (res.nz = {nz}) and {here} in "
+                        f"this run (res.nz = {params.res.nz})"
                     )
                 arr = np.asarray(npz[key], dtype=complex)
                 if arr.shape[1:] != (n_components, ny):
@@ -478,6 +514,34 @@ class StochasticForcer:
                 "set force.n_channels to their minimum"
             )
         return profiles
+
+    def _check_box(self, path: Path, params_json: str) -> int:
+        """Refuse profiles of another box; the ``res.nz`` they index.
+
+        *params_json* is the exporting run's parameter dump: in another
+        box the same index is in general another wavenumber.  The test is
+        stricter than the profiles need, which depend on the mode's
+        physical wavenumbers alone: those of a mode with `$k_x = 0$`
+        serve any ``lx``, and those of one with `$k_z = 0$` any ``lz``.
+        """
+        export = json.loads(params_json)
+        differ = [
+            f"geo.{public} = {theirs:g} there, {ours:g} here"
+            for public, internal in box_lengths(
+                params.phys.system in cartesian_systems
+            )
+            for theirs, ours in [
+                (export["geo"][internal], getattr(params.geo, internal))
+            ]
+            if not np.isclose(theirs, ours, rtol=1e-12, atol=0)
+        ]
+        if differ:
+            raise SystemExit(
+                f"[force] {path} holds profiles of another box "
+                f"({'; '.join(differ)}); export the operator in this "
+                "run's box."
+            )
+        return int(export["res"]["nz"])
 
     def _carried_kick(
         self, placements: list[tuple[int, int]], carries: bool
@@ -601,10 +665,11 @@ class ForceHooks(RunHooks):
     def __init__(self, state: Array, t: float) -> None:
         self.forcer = StochasticForcer(state)
 
+    def modifies(self, it: int) -> bool:
+        return it % force_params.it_force == 0
+
     def modify(self, it: int, state: Array, t: float) -> Array:
-        if it % force_params.it_force == 0:
-            return self.forcer.kick(state, t)
-        return state
+        return self.forcer.kick(state, t)
 
     def flush(self, check: bool) -> str | None:
         self.forcer.flush()
