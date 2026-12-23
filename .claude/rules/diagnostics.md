@@ -1,6 +1,6 @@
 ---
 paths:
-  - "src/dnsjax/{__main__,measurements}.py"
+  - "src/dnsjax/{__main__,run_control,measurements}.py"
   - "src/dnsjax/extensions/*.py"
   - "src/dnsjax/flows/**/*.py"
   - "src/dnsjax/geometries/**/*.py"
@@ -19,8 +19,8 @@ paths:
   `dnsjax_lab.extensions.probes`, read by
   `dnsjax_lab.analysis.response.probes`) and `forcing.bin` +
   `forcing.json` (`[force]`, `dnsjax_lab.extensions.forcing`, read by
-  `dnsjax_lab.analysis.response.ssi`). Buffering, flushing and the
-  non-finite guard: the `__main__.py` module docstring.
+  `dnsjax_lab.analysis.response.ssi`). The flush points and the
+  non-finite guard: the `run_control.py` module docstring.
 - A text stream is a `dat_stream.DatStream`, in the solver and in
   `dnsjax_lab.twin.driver`. Its header rows are `#`-commented:
   `np.loadtxt` reads a stream bare, and a reader must `lstrip("#")` the

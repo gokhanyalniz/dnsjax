@@ -148,13 +148,11 @@ iteration: there is no measured/unmeasured split between them.
 
 The corrector convergence guard and the non-finite exit-3 guard watch
 **both** states' errors at the ``outs.it_error_check`` cadence;
-``stop.check_laminarization`` judges the reference alone.  Flush
-sites, snapshot consistency (one checked flush before each snapshot
-*pair*), SIGTERM/SIGINT flushing, the FATAL / exit-3 semantics, the
-run status files (a stop request ends the member with a final pair;
-its ``snapshot`` line names the reference tar) and the stall watch
-(``dist.max_stall_time``, with its closing line) all mirror
-:mod:`dnsjax.__main__`.
+``stop.check_laminarization`` judges the reference alone.  When the run
+ends, the flush points, the abort and the closing lines are the
+solver's (:mod:`dnsjax.run_control`): one checked flush precedes each
+snapshot *pair*, a stop request ends the member with a final pair, and
+the status file's ``snapshot`` line names the reference tar.
 
 Ensembles
 ---------
@@ -176,7 +174,6 @@ Measurements and rejected alternatives: ``lab/docs/design/twin.md``.
 
 import json
 import math
-import os
 import sys
 from datetime import datetime
 from functools import partial
@@ -185,45 +182,31 @@ from time import perf_counter_ns
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from dnsjax.__main__ import (
-    _interpolate_if_needed,
-    _peak_device_bytes,
-    _peak_host_memory_line,
-)
-from dnsjax.__main__ import (
-    _stats_row as _row,
-)
 from dnsjax.bootstrap import (
-    ResolvedSetup,
     configure_jax_runtime,
+    print_banner,
     resolve_parameters,
     resolve_seed,
 )
-from dnsjax.dat_stream import DatStream
+from dnsjax.dat_stream import DatStream, stats_row
 from dnsjax.extensions import (
     ParamExtension,
     register_extension,
-    relevant_extensions,
     runtime_extensions,
 )
 from dnsjax.flows.registry import cartesian_systems
 from dnsjax.param_surface import (
-    print_resolved_parameters,
     recorded_params_dump,
 )
 from dnsjax.parameters import (
     derived_params,
-    ns_to_s,
-    padded_res,
     params,
     trajectory_defining_changes,
 )
 from dnsjax.run_status import (
-    EXIT_NON_FINITE,
     Outcome,
     RunStatus,
     install_stop_signal,
-    loop_outcome,
 )
 from dnsjax.seeding import (
     SOURCE_CLI,
@@ -233,7 +216,6 @@ from dnsjax.seeding import (
 from dnsjax.snapshot_meta import (
     git_hash,
     is_snapshot_file,
-    read_snapshot_meta,
     write_sidecar_json,
 )
 from dnsjax_lab.extensions import probes_params
@@ -853,11 +835,13 @@ def run(
             "start modes are not supported."
         )
 
+    from dnsjax.run_control import RunControl
     from dnsjax.snapshot import (
         SnapshotMismatchError,
         _barrier,
         load_snapshot,
         read_metadata,
+        regrid_if_needed,
         save_snapshot,
         validate_snapshot_params,
     )
@@ -987,12 +971,8 @@ def run(
         params.init.it0 = it_snap
         isnap_start = meta1["isnap"] + 1
         resumed_pair = True
-        state1 = _interpolate_if_needed(
-            state1, ref_path, read_metadata, sharding, jnp
-        )
-        state2 = _interpolate_if_needed(
-            state2, partner, read_metadata, sharding, jnp
-        )
+        state1 = regrid_if_needed(state1, ref_path)
+        state2 = regrid_if_needed(state2, partner)
         sharding.print(
             f"Resumed twin pair: t={t_snap:.6e}, it={it_snap} "
             f"({ref_path.name} + {partner.name})"
@@ -1046,9 +1026,7 @@ def run(
             params.init.t0 = t_snap
             params.init.it0 = it_snap
         isnap_start = params.init.isnap0
-        state1 = _interpolate_if_needed(
-            state1, ref_path, read_metadata, sharding, jnp
-        )
+        state1 = regrid_if_needed(state1, ref_path)
 
         # --- The perturbation (once, here, never on resume) ---
         # The seed's twin.json keys; an exact copy draws no seed.
@@ -1133,24 +1111,16 @@ def run(
         old["parent_it"] if resumed_pair else params.init.it0
     )
 
-    # --- Stopping criteria -----------------------------------------------
-    wall_time_stop = (
-        jnp.inf
-        if params.stop.max_wall_time is None
-        else int(params.stop.max_wall_time.total_seconds() / ns_to_s)
+    # --- Run control -----------------------------------------------------
+    # The solver's own (:mod:`dnsjax.run_control`).  A laminarized
+    # reference ends the pair; either state's corrector does.
+    control = RunControl(
+        wall_time_start,
+        status,
+        get_perturbation_energy,
+        states=("reference", "perturbed"),
+        loop="twin timestepping",
     )
-    # Relative to the initial condition, as in ``dnsjax.__main__``:
-    # the horizon is counted from ``init.t0``, as each start mode set
-    # it above.
-    t_stop = (
-        jnp.inf
-        if params.stop.max_sim_time is None
-        else params.init.t0 + params.stop.max_sim_time
-    )
-    if params.stop.max_sim_time is not None and params.init.t0 != 0.0:
-        sharding.print(
-            f"Stopping at t = {t_stop:.6e} (init.t0 + stop.max_sim_time)."
-        )
 
     it: int = params.init.it0
     it0: int = params.init.it0
@@ -1158,27 +1128,6 @@ def run(
     isnap: int = isnap_start
     last_saved_it: int | None = None
     dt_first: float = params.step.dt
-    last_error: float = 0.0
-    # As in ``dnsjax.__main__.run``: the run never ends on a fixed
-    # corrector count's error (the ``TimeStepping`` docstring).
-    fixed_corrector: bool = params.step.corrector_iterations > 0
-
-    check_laminarization: bool = params.stop.check_laminarization
-    laminarization_threshold: float = params.stop.laminarization_threshold
-    laminarized: bool = False
-    e_prime_host: float = float("inf")
-
-    it_error_check: int = params.outs.it_error_check
-    c_sum = jnp.zeros((), dtype=jnp.int32)
-    # Running maxima of both states' corrector errors since the last
-    # host sync (:mod:`dnsjax.__main__`: a check judges every step in
-    # between, not only the one it lands on).
-    e1_max = jnp.zeros((), dtype=sharding.float_type)
-    e2_max = jnp.zeros((), dtype=sharding.float_type)
-    e1_dev = None
-    e2_dev = None
-    c1_dev = None
-    c2_dev = None
 
     def _save_pair(s1, s2, t, it, snap_stats, snap_stats2, isnap):
         """Write the state{isnap}.tar / state{isnap}_twin.tar pair.
@@ -1224,6 +1173,7 @@ def run(
     stats = get_stats(state1)
     stats2 = get_stats(state2)
     tvals = twin_energies(state1, state2, bins=twin_params.bins)
+    bvals: dict = {}
     measure_budget: bool = twin_params.it_budget is not None
     if measure_budget:
         twin_budget = diagnostics.twin_budget
@@ -1238,29 +1188,11 @@ def run(
         *[f"{x}={y:.3e}" for x, y in stats.items()],
     )
 
-    bad_init = (
-        [k for k, v in stats.items() if not math.isfinite(float(v))]
-        + [
-            f"{k} (twin)"
-            for k, v in stats2.items()
-            if not math.isfinite(float(v))
-        ]
-        + [k for k, v in tvals.items() if not math.isfinite(float(v))]
+    control.require_finite(
+        "initial", _all_statistics(stats, stats2, tvals, bvals), t
     )
-    if measure_budget:
-        bad_init += [
-            k for k, v in bvals.items() if not math.isfinite(float(v))
-        ]
-    if bad_init:
-        reason = (
-            f"non-finite initial statistic(s) {', '.join(bad_init)} "
-            f"at t = {t:.6e}"
-        )
-        status.note(reason)
-        sharding.print(f"FATAL: {reason}; aborting.")
-        sys.exit(EXIT_NON_FINITE)
 
-    if check_laminarization:
+    if params.stop.check_laminarization:
         jax.block_until_ready(get_perturbation_energy(state1))
 
     # --- IC snapshot pair (fresh start only) -----------------------------
@@ -1279,25 +1211,29 @@ def run(
     last_drive2 = get_driving(state2) if get_driving is not None else {}
 
     # The verdicts on the start rows (a push flushes only at
-    # ``nbuffer == 1``) wait for ``_abort_non_finite``.
-    bad_t0: list[str | None] = []
+    # ``nbuffer == 1``) wait for ``control.start``.
+    t0_verdicts: list[str | None] = []
     stats_stream = None
     stats2_stream = None
     if params.outs.it_stats is not None:
         # One column set for the pair (module docstring).
         stats_names = list(stats.keys()) + list(last_drive1.keys())
         stats_stream = DatStream("stats.dat", stats_names)
-        bad_t0.append(stats_stream.push(_row(stats, last_drive1), t))
+        t0_verdicts.append(stats_stream.push(stats_row(stats, last_drive1), t))
         stats2_stream = DatStream("stats_twin.dat", stats_names)
-        bad_t0.append(stats2_stream.push(_row(stats2, last_drive2), t))
+        t0_verdicts.append(
+            stats2_stream.push(stats_row(stats2, last_drive2), t)
+        )
 
     twin_stream = DatStream("twin.dat", tvals.keys())
-    bad_t0.append(twin_stream.push(jnp.stack(list(tvals.values())), t))
+    t0_verdicts.append(twin_stream.push(jnp.stack(list(tvals.values())), t))
 
     budget_stream = None
     if measure_budget:
         budget_stream = DatStream("twin_budget.dat", bvals.keys())
-        bad_t0.append(budget_stream.push(jnp.stack(list(bvals.values())), t))
+        t0_verdicts.append(
+            budget_stream.push(jnp.stack(list(bvals.values())), t)
+        )
 
     # --- Spectral outputs ------------------------------------------------
     # The (k_z, k_x) and (y, k) streams, the 3-D cubes and the budget;
@@ -1490,7 +1426,7 @@ def run(
                 keep(budget3d_store.write(vals["cube"], t, it))
         return bad
 
-    bad_t0 += _record_spectral(state1, state2, t, it, "start")
+    t0_verdicts += _record_spectral(state1, state2, t, it, "start")
 
     # --- Reduced-resolution snapshots ------------------------------------
     # The reference state at the solver-wide ``lowres.it_lowres`` into
@@ -1594,6 +1530,7 @@ def run(
         corr2_stream = DatStream("corrector_twin.dat", ["c", "error"])
 
     # --- Probe stream (reference state) ----------------------------------
+    probe_stream = None
     measure_probes: bool = probes_params.modes is not None
     if measure_probes:
         from dnsjax_lab.extensions.probes import ProbeStream
@@ -1601,11 +1538,11 @@ def run(
         probe_stream = ProbeStream(
             state1, probed="reference", parent_it=sample_it0
         )
-        bad_t0.append(probe_stream.record(state1, t))
+        t0_verdicts.append(probe_stream.record(state1, t))
 
-    def flush_all_buffers(check: bool = True) -> None:
-        """Flush every stream (the ``__main__`` flush contract)."""
-        for stream in (
+    # The order decides which non-finite value an abort names.
+    control.start(
+        (
             stats_stream,
             stats2_stream,
             twin_stream,
@@ -1614,73 +1551,16 @@ def run(
             steps2_stream,
             corr_stream,
             corr2_stream,
-        ):
-            if stream is not None:
-                bad = stream.flush(check=check)
-                if bad is not None:
-                    _abort_non_finite(bad)
-        if measure_probes:
-            bad = probe_stream.flush(check=check)
-            if bad is not None:
-                _abort_non_finite(bad)
-        for stream in bin_streams:
-            bad = stream.flush(check=check)
-            if bad is not None:
-                _abort_non_finite(bad)
-
-    def _abort_non_finite(reason: str) -> None:
-        """FATAL / flush-unchecked / exit-3 (the ``__main__`` path)."""
-        status.note(reason)
-        sharding.print(f"FATAL: {reason}; aborting.")
-        flush_all_buffers(check=False)
-        sys.exit(EXIT_NON_FINITE)
-
-    # The flush on a termination signal (``dnsjax.__main__.run``'s, and
-    # its comment).
-    def _flush_on_signal(signum: int) -> None:
-        with jax.ensure_compile_time_eval():
-            flush_all_buffers(check=False)
-        sharding.print(f"Received signal {signum}; buffers flushed, exiting.")
-
-    status.on_termination_signal(_flush_on_signal)
-
-    for bad in bad_t0:
-        if bad is not None:
-            _abort_non_finite(bad)
-
-    # The stop poll, here and at the it_error_check cadence, as in
-    # ``dnsjax.__main__.run`` (its comment and module docstring).
-    timed: bool = params.stop.max_wall_time is not None
-
-    def _poll_stop() -> tuple[bool, str | None]:
-        late = timed and perf_counter_ns() - wall_time_start >= wall_time_stop
-        return status.stop_flags(late, sharding.any_process_each)
-
-    out_of_time, request = _poll_stop()
-
-    # The stall watch, as in ``dnsjax.__main__.run`` (its comment).
-    stall_time = params.dist.max_stall_time
-    watch = status.watch_stalls(
-        None if stall_time is None else stall_time.total_seconds()
+            probe_stream,
+            *bin_streams,
+        ),
+        t0_verdicts,
     )
 
-    sharding.print("Started twin timestepping at", datetime.now())
-
     # --- Main twin loop --------------------------------------------------
-    while (
-        t < t_stop
-        and not out_of_time
-        and (fixed_corrector or last_error <= params.step.corrector_tolerance)
-        and not laminarized
-        and request is None
-    ):
+    while control.running(t):
         if it == it0 + 1:
-            jax.block_until_ready(state1)
-            jax.block_until_ready(state2)
-            watch.synced(t, it)
-            flush_all_buffers()
-            bench_start = perf_counter_ns()
-            sharding.print("First iteration over at", datetime.now())
+            control.first_step_done(t, it, state1, state2)
 
         do_stats = (
             params.outs.it_stats is not None
@@ -1710,32 +1590,28 @@ def run(
                 (stats_stream, stats, last_drive1),
                 (stats2_stream, stats2, last_drive2),
             ):
-                bad = stream.push(_row(s, drive), t)
-                if bad is not None:
-                    _abort_non_finite(bad)
+                control.abort_on(stream.push(stats_row(s, drive), t))
         if do_twin:
             tvals = twin_energies(state1, state2, bins=twin_params.bins)
-            bad = twin_stream.push(jnp.stack(list(tvals.values())), t)
-            if bad is not None:
-                _abort_non_finite(bad)
+            control.abort_on(
+                twin_stream.push(jnp.stack(list(tvals.values())), t)
+            )
         if do_budget:
             bvals = twin_budget(state1, state2)
-            bad = budget_stream.push(jnp.stack(list(bvals.values())), t)
-            if bad is not None:
-                _abort_non_finite(bad)
+            control.abort_on(
+                budget_stream.push(jnp.stack(list(bvals.values())), t)
+            )
         for bad in _record_spectral(state1, state2, t, it, "loop"):
-            _abort_non_finite(bad)
+            control.abort_on(bad)
         _record_lowres(state1, state2, t, it, "loop")
         if (
             measure_probes
             and (it - sample_it0) % probes_params.it_probes == 0
             and it > it0
         ):
-            bad = probe_stream.record(state1, t)
-            if bad is not None:
-                _abort_non_finite(bad)
+            control.abort_on(probe_stream.record(state1, t))
         if do_snapshot:
-            flush_all_buffers()
+            control.flush()
             isnap = _save_pair(state1, state2, t, it, stats, stats2, isnap)
             last_saved_it = it
 
@@ -1800,9 +1676,7 @@ def run(
 
         if do_record:
             for stream, m in ((steps_stream, meas), (steps2_stream, meas2)):
-                bad = stream.push(jnp.stack(list(m.values())), t)
-                if bad is not None:
-                    _abort_non_finite(bad)
+                control.abort_on(stream.push(jnp.stack(list(m.values())), t))
 
         if (
             measure_corrector
@@ -1812,94 +1686,17 @@ def run(
                 (corr_stream, c1_dev, e1_dev),
                 (corr2_stream, c2_dev, e2_dev),
             ):
-                bad = stream.push(
-                    jnp.stack(
-                        [
-                            c_dev.astype(sharding.float_type),
-                            e_dev.astype(sharding.float_type),
-                        ]
-                    ),
-                    t,
-                )
-                if bad is not None:
-                    _abort_non_finite(bad)
+                row = [v.astype(sharding.float_type) for v in (c_dev, e_dev)]
+                control.abort_on(stream.push(jnp.stack(row), t))
 
         t += params.step.dt
         it += 1
 
-        c_sum = c_sum + c1_dev + c2_dev
-        e1_max = jnp.maximum(e1_max, e1_dev)
-        e2_max = jnp.maximum(e2_max, e2_dev)
-
-        if (it - it0) % it_error_check == 0:
-            # Periodic host sync: both states' largest corrector errors
-            # since the previous sync feed the convergence stop and the
-            # non-finite guard.
-            err1 = float(e1_max)
-            err2 = float(e2_max)
-            e1_max = jnp.zeros_like(e1_max)
-            e2_max = jnp.zeros_like(e2_max)
-            for label, err in (("reference", err1), ("perturbed", err2)):
-                if not math.isfinite(err):
-                    _abort_non_finite(
-                        f"non-finite corrector error ({err}) in the "
-                        f"{label} state in the steps up to "
-                        f"t = {t:.6e}, it = {it}"
-                    )
-            last_error = max(err1, err2)
-
-            if check_laminarization:
-                e_prime_host = float(get_perturbation_energy(state1))
-                if not math.isfinite(e_prime_host):
-                    _abort_non_finite(
-                        f"non-finite perturbation energy E' "
-                        f"({e_prime_host}) at t = {t:.6e}, it = {it}"
-                    )
-                laminarized = e_prime_host < laminarization_threshold
-
-            out_of_time, request = _poll_stop()
-            watch.synced(t, it)
+        control.book((e1_dev, e2_dev), (c1_dev, c2_dev))
+        control.check(t, it, state1)
 
     # --- Post-processing -------------------------------------------------
-    n_steps: int = it - it0
-    if n_steps > 0:
-        # The unsynced tail, folded in like any other interval.
-        last_error = float(
-            jnp.maximum(jnp.maximum(e1_max, e2_max), last_error)
-        )
-        c_tot = int(c_sum)
-    else:
-        c_tot = 0
-
-    # A failed corrector ends the run as TERMINATED (exit 4), as in
-    # ``dnsjax.__main__``.
-    corrector_failed: bool = (
-        not fixed_corrector and last_error > params.step.corrector_tolerance
-    )
-    if last_error > params.step.corrector_tolerance:
-        if fixed_corrector:
-            sharding.print(
-                f"Corrector ran its fixed "
-                f"{params.step.corrector_iterations} iterations; the "
-                f"largest final correction norm in the steps up to "
-                f"t={t}, it={it} is {last_error:.3e}, above "
-                f"step.corrector_tolerance "
-                f"({params.step.corrector_tolerance:.3e})."
-            )
-        else:
-            sharding.print(
-                f"Corrector failed to converge in the steps up to "
-                f"t={t}, it={it}: max error {last_error:.3e}."
-            )
-    if laminarized:
-        sharding.print(
-            f"Laminarized: E' = {e_prime_host:.3e} < "
-            f"{laminarization_threshold:.3e} at t={t}, it={it}."
-        )
-    if request is not None:
-        sharding.print(f"Stop requested ({request}) at t={t}, it={it}.")
-
-    sharding.print("Stopped twin timestepping at", datetime.now())
+    control.stop(t, it)
 
     # Final rows: stats (guarded) and the final twin energies of the
     # post-step pair; both appended regardless of cadence alignment
@@ -1910,29 +1707,14 @@ def run(
         tvals = twin_energies(state1, state2, bins=twin_params.bins)
         if measure_budget:
             bvals = twin_budget(state1, state2)
-        bad_final = (
-            [k for k, v in stats.items() if not math.isfinite(float(v))]
-            + [
-                f"{k} (twin)"
-                for k, v in stats2.items()
-                if not math.isfinite(float(v))
-            ]
-            + [k for k, v in tvals.items() if not math.isfinite(float(v))]
+        control.require_finite(
+            "final", _all_statistics(stats, stats2, tvals, bvals), t, it
         )
-        if measure_budget:
-            bad_final += [
-                k for k, v in bvals.items() if not math.isfinite(float(v))
-            ]
-        if bad_final:
-            _abort_non_finite(
-                f"non-finite final statistic(s) {', '.join(bad_final)} "
-                f"at t = {t:.6e}, it = {it}"
-            )
         final_rows = []
         if stats_stream is not None:
             final_rows += [
-                (stats_stream, _row(stats, last_drive1)),
-                (stats2_stream, _row(stats2, last_drive2)),
+                (stats_stream, stats_row(stats, last_drive1)),
+                (stats2_stream, stats_row(stats2, last_drive2)),
             ]
         final_rows.append((twin_stream, jnp.stack(list(tvals.values()))))
         if measure_budget:
@@ -1941,74 +1723,50 @@ def run(
             # A push that fills its buffer flushes it, checked; the
             # verdict covers every row buffered since the last flush,
             # not only this one, so it is acted on here as in the loop.
-            bad = stream.push(row, t)
-            if bad is not None:
-                _abort_non_finite(bad)
+            control.abort_on(stream.push(row, t))
 
     if (
         measure_probes
         and it > it0
         and (it - sample_it0) % probes_params.it_probes == 0
     ):
-        bad = probe_stream.record(state1, t)
-        if bad is not None:
-            _abort_non_finite(bad)
+        control.abort_on(probe_stream.record(state1, t))
 
     for bad in _record_spectral(state1, state2, t, it, "final"):
-        _abort_non_finite(bad)
+        control.abort_on(bad)
     _record_lowres(state1, state2, t, it, "final")
 
     if params.outs.snapshot_save_final and it > it0 and it != last_saved_it:
-        flush_all_buffers()
+        control.flush()
         isnap = _save_pair(state1, state2, t, it, stats, stats2, isnap)
         last_saved_it = it
-    watch.synced(t, it)
 
-    wall_time_now = perf_counter_ns()
-    alive_time = ns_to_s * (wall_time_now - wall_time_start)
-    sharding.print(f"Job has been alive for {alive_time:.2f}s.")
-    if it > it0 + 1:
-        wall_time = ns_to_s * (wall_time_now - bench_start)
+    wall_time = control.close(t, it)
+    if wall_time is not None:
         wall_time_per_sim_time = wall_time / (t - dt_first - params.init.t0)
-        c_per_it = c_tot / (2 * n_steps)
+        c_per_it = control.corrections / (2 * control.n_steps)
         sharding.print(
             f"t = {t:.2f}",
             f"E_d={float(tvals['E_d']):.3e}",
             f"E_ref={float(tvals['E_ref']):.3e}",
             f"c/it/state = {c_per_it:.2f}",
-            f"err = {last_error:.3e}",
+            f"err = {control.last_error:.3e}",
         )
         sharding.print(
             f"Ran for {wall_time:.2f}s with {sharding.n_devices} "
             f"device(s): {wall_time_per_sim_time:.3e} s/t "
             f"(twin pair, 2x steps per t).",
         )
-        longest = watch.summary()
-        if longest is not None:
-            sharding.print(longest)
-        # The number the [twin] cost notes say to size a job against:
-        # an enabled budget stream, not the step, sets it
-        # (:mod:`dnsjax_lab.twin.diagnostics`, Design notes, "Memory").
-        peak = _peak_device_bytes(jax)
-        if peak is not None:
-            sharding.print(
-                f"Peak device memory: {peak / 2**30:.2f} GiB "
-                "(largest over this process's devices)."
-            )
-        # Every rank: the CPU line gathers across processes.
-        host = _peak_host_memory_line(jax)
-        if host is not None:
-            sharding.print(host)
 
-    flush_all_buffers()
-    return loop_outcome(
-        t,
-        it,
-        corrector_error=last_error if corrector_failed else None,
-        request=request,
-        out_of_time=out_of_time,
-        laminarized=laminarized,
-    )
+    return control.finish(t, it)
+
+
+def _all_statistics(
+    stats: dict, stats2: dict, energies: dict, budget: dict
+) -> dict:
+    """Both states' statistics and the pair's, for the finite check."""
+    partner = {f"{name} (twin)": value for name, value in stats2.items()}
+    return {**stats, **partner, **energies, **budget}
 
 
 def _twin_sidecar_stub() -> dict:
@@ -2141,55 +1899,10 @@ def main(argv: list[str] | None = None) -> int:
     # rule of ``dnsjax.__main__.main``); ``run`` adds the flush.
     with RunStatus(jax.process_index(), jax.process_count()) as status:
         if main_device:
-            _print_banner(setup)
+            print_banner(setup)
         status.outcome = run(
             wall_time_start, status, setup.seed_layers.get("twin.seed")
         )
 
     print("Shutdown at", datetime.now(), flush=True, file=sys.stderr)
     return status.outcome.exit_code
-
-
-def _print_banner(setup: ResolvedSetup) -> None:
-    """The main process's startup banner (:func:`dnsjax.__main__.main`'s)."""
-    print("Distribution initialized at", datetime.now(), flush=True)
-    print("Code version:", git_hash(), flush=True)
-    if setup.snapshot_params_used:
-        # The parent snapshot's own provenance (``snapshot._metadata``
-        # always records it; the format-6 floor rejects anything
-        # older), as in :func:`dnsjax.__main__.main`.
-        print(
-            "Snapshot was recorded by code version:",
-            read_snapshot_meta(setup.snapshot_path)["git_hash"],
-            flush=True,
-        )
-        print(
-            f"Inherited parameters embedded in snapshot "
-            f"'{setup.snapshot_path}' (except the [dist] and [solver] "
-            "sections, double_precision and init.snapshot/"
-            "force_resume); parameters.toml and command-line "
-            "arguments override them.",
-            flush=True,
-        )
-    if setup.ignored_sections:
-        print(
-            "Ignoring the recorded parameter section(s) "
-            f"[{', '.join(setup.ignored_sections)}]: nothing installed "
-            "here registers them (init.force_resume is set).",
-            flush=True,
-        )
-    if os.environ.get("DNSJAX_QUIET_STARTUP") != "1":
-        print_resolved_parameters(
-            params,
-            setup.spec,
-            tuple(relevant_extensions(setup.system).values()),
-        )
-    print(
-        "Running with the physical-space (x, y, z) resolution:",
-        padded_res.nx_padded,
-        padded_res.ny_padded
-        if padded_res.ny_padded is not None
-        else params.res.ny,
-        padded_res.nz_padded,
-        flush=True,
-    )

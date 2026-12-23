@@ -196,9 +196,9 @@ where that axis is local, at no extra collective: the real-FFT
 high-`$|k|$` end so every surviving mode keeps its wavenumber and the
 `$k_x = 0$` plane stays Hermitian-symmetric.  The wall-bounded leading
 axis is the FD wall-normal one and is left at the stored length for
-``__main__._interpolate_if_needed``.  Wavenumbers are **not**
-re-interpreted: a `$L_x$` / `$L_z$` change alongside a mode change
-rescales `$k = 2\pi q / L$` for the survivors too.
+:func:`regrid_if_needed`.  Wavenumbers are **not** re-interpreted: a
+`$L_x$` / `$L_z$` change alongside a mode change rescales
+`$k = 2\pi q / L$` for the survivors too.
 
 Design notes
 ------------
@@ -784,6 +784,83 @@ def apply_wall_normal_regrid(
         state = apply_y_matrix(T, state)
     for row in zero_velocity_walls:
         state = state.at[:3, row].set(0.0)
+    return state
+
+
+def regrid_if_needed(state: Array, path: str | Path) -> Array:
+    r"""Interpolate a loaded state if the wall-normal grid changed.
+
+    *state* is :func:`load_snapshot`'s, from the snapshot at *path*,
+    whose wall-normal grid is compared with the current one
+    (:func:`same_wall_grid`: both in float64 from
+    :func:`resume_wall_grids`, so a single-precision run's
+    float32-rounded grids still count as CGL).  When they differ -- in
+    point count or in point locations -- applies the geometry's regrid
+    (:func:`wall_regrid_matrix`: spectral between CGL grids, the local
+    ``fd_order`` stencil otherwise, the route named in the printed
+    line) and resets the wall velocity to zero.
+
+    After interpolation, the first corrector iteration projects
+    out any `$O(\varepsilon)$` divergence introduced by the
+    changed `$\partial/\partial y$` operator.
+    """
+    from .fd import interpolation_route
+
+    meta = read_metadata(Path(path))
+    if same_wall_grid(meta):
+        return state
+    y_old, y_new = resume_wall_grids(meta)
+    route = interpolation_route(y_old, y_new, wall_regrid_geometry())
+    T = wall_regrid_matrix(y_old, y_new)
+    parity = stored_component_parity()
+    m_even = None
+    if isinstance(T, tuple):
+        # Spectral parity-aware cylindrical interpolation: the even / odd
+        # radial matrix per azimuthal mode m by component parity.  A
+        # component's axis parity is `$(-1)^{m+s}$` with `$s$` its spin
+        # weight, i.e. it is set by how many of its indices are
+        # radial/azimuthal (each flips sign under the axis reflection);
+        # the flow declares it per **stored physical** component
+        # (:func:`stored_component_parity`).
+        #
+        # The mask is the geometry's own ``Fourier.m_is_even``, which
+        # is the parity of the **physical** `$m = m_0 j$` (the wedge
+        # factor matters: with an even ``geo.m0`` every physical mode
+        # is even) and which spans the **padded** m axis -- the axis
+        # the loaded state is laid out on.  (Re-deriving it
+        # from ``complex_harmonics`` would disagree with both.)
+        from .geometries.wall_bounded.cylindrical import fourier
+
+        n_comp = state.shape[0]
+        if n_comp > len(parity):
+            raise ValueError(
+                "parity-aware radial interpolation needs the axis parity "
+                f"of every stored component: {n_comp} components, "
+                f"{len(parity)} declared; the flow's spec declares them "
+                "(FlowSpec.component_parity)."
+            )
+        m_even = fourier.m_is_even.astype(bool)
+    # Enforce the wall boundary condition on the *velocity* only (the
+    # first 3 components): further components carry boundary conditions
+    # of their own, not a Dirichlet zero.
+    state = apply_wall_normal_regrid(
+        state,
+        T,
+        m_even=m_even,
+        parity_even=parity[: state.shape[0]],
+        zero_velocity_walls=wall_velocity_rows(),
+    )
+
+    by = {
+        "chebyshev": "Chebyshev coefficient map",
+        "parity": "radial parity maps",
+        "stencil": f"local order-{params.res.fd_order} stencil",
+    }[route]
+    sharding.print(
+        f"Interpolated the wall-normal grid, {len(y_old)} -> {len(y_new)} "
+        f"points, by the {by}; the first corrector step projects out any "
+        "residual divergence."
+    )
     return state
 
 
@@ -1926,8 +2003,8 @@ def load_snapshot(
         perturbation velocity or the total field by flow.  The Fourier
         axes are regridded to the current resolution; a wall-bounded
         leading axis keeps the stored length, for
-        ``__main__._interpolate_if_needed`` (module docstring,
-        "Resolution changes at load").
+        :func:`regrid_if_needed` (module docstring, "Resolution changes
+        at load").
     t:
         Simulation time at snapshot.
     it:
@@ -2010,9 +2087,8 @@ def load_snapshot_carry(
         return None
     offsets = {i: offsets[held.index(name)] for i, name in enumerate(names)}
     comp_shape = tuple(meta["native_shape"][1:])
-    # The judgement ``__main__._interpolate_if_needed`` makes for the
-    # state (``same_wall_grid``), so the two never disagree about a
-    # regrid.
+    # The judgement ``regrid_if_needed`` makes for the state
+    # (``same_wall_grid``), so the two never disagree about a regrid.
     same_grid = comp_shape == _true_spec_shape() and (
         _is_periodic()
         or (meta.get("wall_normal_grid") is not None and same_wall_grid(meta))
@@ -2056,7 +2132,7 @@ def validate_snapshot_params(
     divide the mesh (``round_up_padded``), which makes resume
     np-agnostic, and every axis is re-gridded at load -- the Fourier
     ones by :func:`_from_io_layout_core` (zero-padding or truncating
-    modes), the wall-normal one by ``__main__._interpolate_if_needed``.
+    modes), the wall-normal one by :func:`regrid_if_needed`.
     A changed resolution is still *trajectory-defining*, so it starts a
     new trajectory unless ``init.force_resume`` -- a decision that
     belongs to :func:`dnsjax.parameters.trajectory_defining_changes`,

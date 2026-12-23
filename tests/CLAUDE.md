@@ -96,6 +96,8 @@ Stepping:
   placement and barriers).
 - `test_wall_time_stop.py` (both suites, `mpirun`): both drivers stop
   on `stop.max_wall_time` together when the ranks' clocks disagree.
+- `test_run_control.py`: when a run ends, the abort, the flushes and
+  the clocks (`run_control`), on scripted steps.
 - `test_run_status.py` (both suites; `--no-mpi`, `--mpi-only`, the
   core half's `--unit-only`): the status files, the stop request,
   the stall watch and the termination signals, in both drivers.

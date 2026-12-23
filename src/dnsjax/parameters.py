@@ -943,8 +943,7 @@ class Outputs(BaseModel):
     # restores a per-step check (and a per-step host-device sync).
     # Also the cadence of the non-finite (NaN/inf) guard on the synced
     # corrector error and perturbation energy (a hit aborts the run
-    # with exit code 3; the ``__main__`` module docstring documents the
-    # full guard).
+    # with exit code 3; the full guard: ``dnsjax.run_control``).
     it_error_check: int = Field(
         ge=1,
         default=10,

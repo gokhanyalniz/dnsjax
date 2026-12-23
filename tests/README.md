@@ -91,7 +91,7 @@ variants; the claims the scripts back are mapped in
 | Parameters, bootstrap, device mesh, seeds | `param_surface`, `bootstrap`, `seeding`, `device_grid`, `host_placement`, `mpi_communicators` |
 | Initial conditions | `localized_rolls`, `rolls_smoke`, `mean_mode`, `snapshot_perturb` |
 | Snapshots, resume, analysis | `snapshot`, `resume`, `snapshot_import`, `snapshot_export`, `snapshot_info`, `transient_growth`, `lowres` |
-| Diagnostic streams, status files and run-loop hooks | `driving`, `torque_balance`, `monochromatic`, `run_hooks`, `run_status`, `wall_time_stop` |
+| Diagnostic streams, status files and run-loop hooks | `driving`, `torque_balance`, `monochromatic`, `run_control`, `run_hooks`, `run_status`, `wall_time_stop` |
 | Plugins, and the solver without the lab | `plugins`, `layering` |
 
 The lab's suite adds its flows' halves of the split scripts, the curved,

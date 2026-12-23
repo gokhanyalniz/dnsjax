@@ -31,43 +31,19 @@ Execution phases
      :mod:`dnsjax.timestep`)
    - Periodic diagnostic output (the flow module's ``get_stats``)
 
-   The loop terminates when the elapsed simulation time
-   (``stop.max_sim_time``, counted from ``init.t0``), the wall-clock
-   time or the corrector divergence criterion (not under a fixed
-   ``step.corrector_iterations``) is reached, with
-   ``stop.check_laminarization`` when ``E'`` falls below
-   ``stop.laminarization_threshold``, or on a stop request (``RUNNING``
-   deleted, or ``SIGUSR1``; "Run status" below).  The wall-clock budget
-   and the stop request are judged at the ``outs.it_error_check``
-   cadence by all processes together
-   (:meth:`~dnsjax.run_status.RunStatus.stop_flags`, one
-   :meth:`~dnsjax.sharding.Sharding.any_process_each`): each process
-   reads its own clock from its own start, and a budget running out
-   between two processes' readings would otherwise send one into
-   another step's collectives while the other leaves the loop, hanging
-   both.  The corrector error and iteration counters stay on the
-   device; the error is synced to the host only every
-   ``outs.it_error_check`` steps so that JAX async dispatch can
-   pipeline steps.  What is synced is the device-side running
-   **maximum** of the error since the previous sync, so a step that
-   failed to converge between syncs is still seen -- divergence is
-   detected at most ``it_error_check`` steps late, never missed -- and
-   the shutdown folds in the unsynced tail the same way.  Each stop
-   poll is a host sync of every process, which ``dist.max_stall_time``
-   watches from the end of the first step on: a run whose processes
-   stop reaching them ends as stalled
-   (:class:`~dnsjax.run_status.StallWatch`), and every run reports the
-   longest interval between two in its closing lines.
+   When the loop ends, how a non-finite value aborts it, when the
+   streams are flushed and what the closing lines report:
+   :mod:`dnsjax.run_control`, whose
+   :class:`~dnsjax.run_control.RunControl` this loop shares with a
+   plugin's.
 
 Diagnostic streams
 ------------------
 Each stream is a buffered text file (:mod:`dnsjax.dat_stream`).
 ``stats.dat`` takes one row of ``get_stats`` every ``it_stats`` steps.
-The streams are flushed when a buffer fills, at shutdown, after the
-first (JIT-heavy) step, *before* every snapshot write (so a buffered
-non-finite diagnostic aborts before a snapshot of the same broken state
-is written, and the ``.dat`` files stay consistent with each snapshot),
-and on a termination signal (``flush_all_buffers``).
+The flush points and the guard against non-finite values:
+:mod:`dnsjax.run_control`.  The CFL that the adaptive controller reads
+is guarded here.
 
 Under ``phys.driving = "constant_bulk_velocity"`` or
 ``phys.block_mean_spanwise_velocity``, the last ``stats.dat`` columns
@@ -117,18 +93,6 @@ of the state, of its own (``ParamExtension.runtime``; where in the
 loop each of its hooks runs, and how its records are flushed and
 checked: the :class:`dnsjax.extensions.RunHooks` docstring).
 
-Every diagnostic is guarded against non-finite floats: each flushed
-buffer row (stats / steps / corrector) is scanned on the host, and the
-host-synced scalars -- the corrector error and ``E'`` at the
-``it_error_check`` cadence, the CFL the adaptive controller reads, and
-the initial and final stats -- are checked directly.  A NaN or inf
-prints one ``FATAL: non-finite ...`` line naming the quantity, flushes
-all streams unchecked (the offending rows are already on disk for
-post-mortem), skips the final snapshot (the state is non-finite; the
-last snapshot on disk is the post-mortem artefact), and exits with code
-**3**.  Detection lags the device by at most the flush /
-``it_error_check`` cadence, preserving async dispatch.
-
 Snapshots and resume
 --------------------
 Snapshots are named ``state{isnap}.tar`` (``isnap`` zero-padded to
@@ -155,8 +119,8 @@ beyond the state (the pipe's two extra fields, ``cnab2``'s previous
 nonlinear term) comes from the snapshot too, and one line says whether
 it did (:mod:`dnsjax.snapshot`, "Solver-carried fields").  When the
 current wall-normal grid differs from the snapshot's,
-``_interpolate_if_needed`` interpolates the state at load time (the
-interpolation methods: :mod:`dnsjax.fd`).
+:func:`dnsjax.snapshot.regrid_if_needed` interpolates the state at load
+time (the interpolation methods: :mod:`dnsjax.fd`).
 
 Run status
 ----------
@@ -178,7 +142,6 @@ Measurements and rejected alternatives: ``docs/design/runs-and-snapshots.md``.
 """
 
 import math
-import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -186,15 +149,14 @@ from time import perf_counter_ns
 
 from .adaptive import propose_dt
 from .bootstrap import (
-    ResolvedSetup,
     configure_jax_runtime,
+    print_banner,
     resolve_parameters,
     resolve_run_seeds,
 )
-from .dat_stream import DatStream, PositiveColumns
+from .dat_stream import DatStream, PositiveColumns, stats_row
 from .extensions import (
     build_run_hooks,
-    relevant_extensions,
     runtime_extensions,
 )
 from .flows.registry import (
@@ -203,122 +165,16 @@ from .flows.registry import (
     stored_value,
     walled_systems,
 )
-from .param_surface import print_resolved_parameters
 from .parameters import (
-    ns_to_s,
-    padded_res,
     params,
     random_ic_selected,
     trajectory_defining_changes,
 )
 from .run_status import (
-    EXIT_NON_FINITE,
     Outcome,
     RunStatus,
     install_stop_signal,
-    loop_outcome,
 )
-from .snapshot_meta import git_hash, read_snapshot_meta
-
-
-def _stats_row(stats, driving):
-    """One ``stats.dat`` row: the sorted stats, then the driving.
-
-    Both dicts come back from ``jit`` in sorted key order, and the
-    driving is appended rather than merged so it stays the **last**
-    column whatever the stats keys are named.
-    """
-    import jax.numpy as jnp
-
-    return jnp.stack(
-        [jnp.asarray(v) for v in stats.values()]
-        + [jnp.asarray(v) for v in driving.values()]
-    )
-
-
-def _interpolate_if_needed(state, snap_path, read_metadata, sharding, jnp):
-    r"""Interpolate snapshot state if the wall-normal grid changed.
-
-    Compares the snapshot's wall-normal grid against the current one
-    (:func:`dnsjax.snapshot.same_wall_grid`: both in float64 from
-    :func:`dnsjax.snapshot.resume_wall_grids`, so a single-precision
-    run's float32-rounded grids still count as CGL).  When they differ
-    -- in point count or in point locations -- applies the geometry's
-    regrid (:func:`dnsjax.snapshot.wall_regrid_matrix`: spectral
-    between CGL grids, the local ``fd_order`` stencil otherwise, the
-    route named in the log line) and resets the wall velocity to zero.
-
-    After interpolation, the first corrector iteration projects
-    out any `$O(\varepsilon)$` divergence introduced by the
-    changed `$\partial/\partial y$` operator.
-    """
-    from .fd import interpolation_route
-    from .snapshot import (
-        apply_wall_normal_regrid,
-        resume_wall_grids,
-        same_wall_grid,
-        stored_component_parity,
-        wall_regrid_geometry,
-        wall_regrid_matrix,
-        wall_velocity_rows,
-    )
-
-    meta = read_metadata(Path(snap_path))
-    if same_wall_grid(meta):
-        return state
-    y_old, y_new = resume_wall_grids(meta)
-    route = interpolation_route(y_old, y_new, wall_regrid_geometry())
-    T = wall_regrid_matrix(y_old, y_new)
-    parity = stored_component_parity()
-    m_even = None
-    if isinstance(T, tuple):
-        # Spectral parity-aware cylindrical interpolation: the even / odd
-        # radial matrix per azimuthal mode m by component parity.  A
-        # component's axis parity is `$(-1)^{m+s}$` with `$s$` its spin
-        # weight, i.e. it is set by how many of its indices are
-        # radial/azimuthal (each flips sign under the axis reflection);
-        # the flow declares it per **stored physical** component
-        # (``snapshot.stored_component_parity``).
-        #
-        # The mask is the geometry's own ``Fourier.m_is_even``, which
-        # is the parity of the **physical** `$m = m_0 j$` (the wedge
-        # factor matters: with an even ``geo.m0`` every physical mode
-        # is even) and which spans the **padded** m axis -- the axis
-        # the loaded state is laid out on.  (Re-deriving it
-        # from ``complex_harmonics`` would disagree with both.)
-        from .geometries.wall_bounded.cylindrical import fourier
-
-        n_comp = state.shape[0]
-        if n_comp > len(parity):
-            raise ValueError(
-                "parity-aware radial interpolation needs the axis parity "
-                f"of every stored component: {n_comp} components, "
-                f"{len(parity)} declared; the flow's spec declares them "
-                "(FlowSpec.component_parity)."
-            )
-        m_even = fourier.m_is_even.astype(bool)
-    # Enforce the wall boundary condition on the *velocity* only (the
-    # first 3 components): further components carry boundary conditions
-    # of their own, not a Dirichlet zero.
-    state = apply_wall_normal_regrid(
-        state,
-        T,
-        m_even=m_even,
-        parity_even=parity[: state.shape[0]],
-        zero_velocity_walls=wall_velocity_rows(),
-    )
-
-    by = {
-        "chebyshev": "Chebyshev coefficient map",
-        "parity": "radial parity maps",
-        "stencil": f"local order-{params.res.fd_order} stencil",
-    }[route]
-    sharding.print(
-        f"Interpolated the wall-normal grid, {len(y_old)} -> {len(y_new)} "
-        f"points, by the {by}; the first corrector step projects out any "
-        "residual divergence."
-    )
-    return state
 
 
 def run(wall_time_start: int, status: RunStatus) -> Outcome:
@@ -338,6 +194,7 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     from jax import numpy as jnp
 
     from .flows.registry import spec_for
+    from .run_control import RunControl
     from .sharding import sharding
 
     # --- Flow dispatch -------------------------------------------------------
@@ -437,6 +294,7 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             SnapshotMismatchError,
             load_snapshot,
             read_metadata,
+            regrid_if_needed,
             validate_snapshot_params,
         )
 
@@ -491,13 +349,7 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
 
         # --- Wall-normal grid interpolation ---
         if params.phys.system in walled_systems:
-            state = _interpolate_if_needed(
-                state,
-                Path(params.init.snapshot),
-                read_metadata,
-                sharding,
-                jnp,
-            )
+            state = regrid_if_needed(state, params.init.snapshot)
     elif params.init.snapshot is not None:
         # A path that is not a dnsjax snapshot is refused on purpose,
         # never fallen through (the ``Initiation`` docstring says why; a
@@ -559,28 +411,10 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         )
         sharding.exit(code=1)
 
-    # --- Stopping criteria ---------------------------------------------------
-    wall_time_stop = (
-        jnp.inf
-        if params.stop.max_wall_time is None
-        else int(params.stop.max_wall_time.total_seconds() / ns_to_s)
-    )
-
-    # ``stop.max_sim_time`` is the horizon *relative* to the initial
-    # condition (``init.t0``, the resumed snapshot's timestamp by this
-    # point): a run continued from ``t = 100`` with
-    # ``max_sim_time = 300`` stops at ``t = 400``.
-    t_stop = (
-        jnp.inf
-        if params.stop.max_sim_time is None
-        else params.init.t0 + params.stop.max_sim_time
-    )
-    if params.stop.max_sim_time is not None and params.init.t0 != 0.0:
-        # Only when the two readings differ: on a t0 = 0 start the
-        # horizon *is* the stop time and the line would be noise.
-        sharding.print(
-            f"Stopping at t = {t_stop:.6e} (init.t0 + stop.max_sim_time)."
-        )
+    # --- Run control ---------------------------------------------------------
+    # When the run ends, the flushes, the aborts, the clocks and the
+    # closing lines (:mod:`dnsjax.run_control`).
+    control = RunControl(wall_time_start, status, _perturbation_energy_solver)
 
     it: int = params.init.it0
     t: float = params.init.t0
@@ -686,11 +520,6 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         )
 
     dt_first: float = params.step.dt
-    last_error: float = 0.0
-    # A fixed corrector count (``step.corrector_iterations``) makes the
-    # reported error a diagnostic rather than a convergence verdict, so
-    # the run must not end on it -- see the ``TimeStepping`` docstring.
-    fixed_corrector: bool = params.step.corrector_iterations > 0
 
     # Adaptive CFL controller (``step.adaptive``; the module docstring,
     # "Diagnostic streams").  ``kappa_pending`` tracks the one step that
@@ -701,27 +530,6 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     cfl_cadence: int = params.step.cfl_cadence
     kappa_pending: bool = False
 
-    # Laminarization (relaminarization) termination: stop once the
-    # perturbation kinetic energy E' falls below the threshold.  E' is
-    # read on the host at the it_error_check cadence (below), so the
-    # flag lags the device by up to that many steps -- the same
-    # semantics as the corrector-divergence stop.
-    check_laminarization: bool = params.stop.check_laminarization
-    laminarization_threshold: float = params.stop.laminarization_threshold
-    laminarized: bool = False
-    e_prime_host: float = float("inf")
-
-    # Corrector counters stay on the device (the module docstring,
-    # "Execution phases"): the error's running maximum syncs every
-    # ``it_error_check`` steps (``jnp.maximum`` also carries a NaN
-    # through), the totals at shutdown.
-    it_error_check: int = params.outs.it_error_check
-    c_sum = jnp.zeros((), dtype=jnp.int32)
-    err_max_dev = jnp.zeros((), dtype=sharding.float_type)
-    c_first = None
-    error_dev = None
-    c_dev = None
-
     # Warm-up call so that JIT compilation does not affect benchmarks
     stats = get_stats(state)
 
@@ -730,18 +538,7 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         *[f"{x}={y:.3e}" for x, y in stats.items()],
     )
 
-    bad_init = [k for k, v in stats.items() if not math.isfinite(float(v))]
-    if bad_init:
-        # A broken initial condition; nothing is buffered yet, so
-        # print and exit directly (the in-run guard proper is
-        # ``_abort_non_finite`` below).
-        reason = (
-            f"non-finite initial statistic(s) {', '.join(bad_init)} "
-            f"at t = {t:.6e}"
-        )
-        status.note(reason)
-        sharding.print(f"FATAL: {reason}; aborting.")
-        sys.exit(EXIT_NON_FINITE)
+    control.require_finite("initial", stats, t)
 
     # Columns the equations keep positive (``FlowSpec.positive_stats``):
     # the initial state here, the later rows as the stream writes them.
@@ -749,10 +546,10 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     if (warning := positive.warning(stats, t)) is not None:
         sharding.print(warning)
 
-    if check_laminarization:
+    if params.stop.check_laminarization:
         # Compile the E' kernel outside the benchmark window; it is
         # read at the it_error_check cadence in the main loop.  The
-        # loop reads it through ``_perturbation_energy_solver`` on a
+        # control reads it through ``_perturbation_energy_solver`` on a
         # *solver-basis* state, so warm that pair -- warming the bare
         # physical read here would leave the conversion to compile
         # inside the timed region.  ``state`` is still physical at
@@ -821,14 +618,14 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
 
     # --- Diagnostic streams --------------------------------------------------
     # A non-finite message from a record of the initial state (possible
-    # here only at ``nbuffer == 1``) waits for ``_abort_non_finite``.
+    # here only at ``nbuffer == 1``) waits for ``control.start``.
     stats_stream = steps_stream = corr_stream = None
-    bad_t0: str | None = None
+    t0_verdicts: list[str | None] = []
     if params.outs.it_stats is not None:
         stats_stream = DatStream(
             "stats.dat", list(stats) + driving_names, positive
         )
-        bad_t0 = stats_stream.push(_stats_row(stats, driving), t)
+        t0_verdicts.append(stats_stream.push(stats_row(stats, driving), t))
 
     # --- CN/AB2 scheme: seed the Adams-Bashforth history ---------------
     # ``step.scheme == "cnab2"`` carries a nonlinear-RHS history across
@@ -923,122 +720,17 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     run_hooks = []
     for ext in runtime_extensions(params.phys.system):
         hooks = build_run_hooks(ext, state, t)
-        bad = hooks.start(state, t)
-        if bad_t0 is None:
-            bad_t0 = bad
+        t0_verdicts.append(hooks.start(state, t))
         run_hooks.append(hooks)
 
-    def flush_all_buffers(check: bool = True) -> None:
-        """Flush every buffered diagnostic stream to disk and reset it.
-
-        Called at the flush points the module docstring lists
-        ("Diagnostic streams") but a full buffer, which the loop flushes
-        per stream.  The disk write is main-device only; the
-        index / timestamp-list reset runs on all ranks (matching the
-        in-loop fill-flush) so the ranks stay in lockstep.  With
-        *check* (the default) the flushed rows are scanned for
-        non-finite values and the run aborts on a hit; the abort path
-        itself re-enters with ``check=False`` to drain the remaining
-        streams (each stream is reset before its abort, so the
-        re-entry cannot double-write).
-        """
-        for stream in (stats_stream, steps_stream, corr_stream):
-            if stream is None:
-                continue
-            bad = stream.flush(check)
-            if bad is not None:
-                _abort_non_finite(bad)
-        for hooks in run_hooks:
-            # Each gates its disk I/O on the main process and resets its
-            # buffer on all ranks itself.
-            bad = hooks.flush(check)
-            if bad is not None:
-                _abort_non_finite(bad)
-
-    def _abort_non_finite(reason: str) -> None:
-        """Abort the run on a non-finite (NaN/inf) diagnostic value.
-
-        Prints the FATAL line, flushes every stream unchecked and exits
-        with code 3, writing no final snapshot (why: the module
-        docstring, "Diagnostic streams").  Buffer-scan aborts fire on
-        the main process only (flushes are main-device-gated) and rely
-        on the launcher to tear down the peers, like
-        ``sharding.exit``; the scalar-guard aborts (corrector error,
-        ``E'``, CFL, initial/final stats) fire identically on every
-        rank.
-        """
-        status.note(reason)
-        sharding.print(f"FATAL: {reason}; aborting.")
-        flush_all_buffers(check=False)
-        sys.exit(EXIT_NON_FINITE)
-
-    # A termination signal (a scheduler's SIGTERM, Ctrl-C) ends the run
-    # at once (``dnsjax.run_status``); this flush runs first, so that no
-    # buffered row is lost.  SIGKILL cannot be caught.
-    def _flush_on_signal(signum: int) -> None:
-        # Unchecked: a non-finite abort here would only obscure the
-        # (user- or scheduler-initiated) termination.  Eager: the signal
-        # may find the main thread tracing a program, where the buffer
-        # reads would otherwise join the trace.
-        with jax.ensure_compile_time_eval():
-            flush_all_buffers(check=False)
-        sharding.print(f"Received signal {signum}; buffers flushed, exiting.")
-
-    status.on_termination_signal(_flush_on_signal)
-
-    if bad_t0 is not None:
-        # Deferred check of the initial state's records.
-        _abort_non_finite(bad_t0)
-
-    # The stop poll -- the wall-clock budget and a stop request
-    # (``RUNNING`` deleted, SIGUSR1) -- judged by all processes
-    # together, here and at the it_error_check cadence (the module
-    # docstring says why).
-    timed: bool = params.stop.max_wall_time is not None
-
-    def _poll_stop() -> tuple[bool, str | None]:
-        late = timed and perf_counter_ns() - wall_time_start >= wall_time_stop
-        return status.stop_flags(late, sharding.any_process_each)
-
-    out_of_time, request = _poll_stop()
-
-    # The stall watch (``dist.max_stall_time``, off when unset): marked
-    # at the end of the first step, at each stop poll and after the
-    # final snapshot; ``RunStatus`` closes it (:mod:`dnsjax.run_status`,
-    # "A stalled run").
-    stall_time = params.dist.max_stall_time
-    watch = status.watch_stalls(
-        None if stall_time is None else stall_time.total_seconds()
+    control.start(
+        (stats_stream, steps_stream, corr_stream, *run_hooks), t0_verdicts
     )
 
-    sharding.print("Started timestepping at", datetime.now())
-
     # --- Main time-stepping loop ---------------------------------------------
-    while (
-        t < t_stop
-        and not out_of_time
-        and (fixed_corrector or last_error <= params.step.corrector_tolerance)
-        and not laminarized
-        and request is None
-    ):
+    while control.running(t):
         if it == params.init.it0 + 1:
-            # Start the benchmark clock after the first (JIT-heavy)
-            # iteration.  Block explicitly: with async dispatch the
-            # first step may still be executing here, and it must
-            # stay excluded from the wall-clock statistics.
-            jax.block_until_ready(state)
-            # The first step, which compiles, is done: the watch starts.
-            watch.synced(t, it)
-
-            # Flush the diagnostics buffered during the first step (the
-            # t0 stats row plus any first CFL / corrector rows) to disk
-            # now, before the benchmark clock starts so the flush I/O is
-            # excluded from the timing.
-            flush_all_buffers()
-
-            bench_start = perf_counter_ns()
-
-            sharding.print("First iteration over at", datetime.now())
+            control.first_step_done(t, it, state)
 
         # Physical view of u^n, built at most once per iteration and
         # shared by every full-field consumer below (the component-basis
@@ -1073,16 +765,14 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             # produced this state (the previous iteration's), which is
             # what this row's time stamp refers to.
             stats = get_stats(state_phys)
-            bad = stats_stream.push(_stats_row(stats, last_driving), t)
-            if bad is not None:
-                _abort_non_finite(bad)
+            control.abort_on(
+                stats_stream.push(stats_row(stats, last_driving), t)
+            )
 
         # Extension samples of the pre-step state (the same state the
         # stats row above and a periodic snapshot below record).
         for hooks in run_hooks:
-            bad = hooks.sample(it, state, t)
-            if bad is not None:
-                _abort_non_finite(bad)
+            control.abort_on(hooks.sample(it, state, t))
 
         # Periodic snapshot save (top of loop: same (state, it, t) as the
         # stats row above, so a fresh ``it_stats`` computation is reused;
@@ -1092,8 +782,8 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             # ``stats`` was computed above for this same state.
             snap_stats = stats if do_stats else get_stats(state_phys)
             # Flush first, checked: a buffered non-finite row aborts
-            # before this snapshot is written (the module docstring).
-            flush_all_buffers()
+            # before this snapshot is written.
+            control.flush()
             isnap = _save_numbered_snapshot(
                 state_phys, t, it, snap_stats, isnap, state
             )
@@ -1153,17 +843,15 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             )
 
         if do_record:
-            bad = steps_stream.push(jnp.stack(list(meas.values())), t)
-            if bad is not None:
-                _abort_non_finite(bad)
+            control.abort_on(
+                steps_stream.push(jnp.stack(list(meas.values())), t)
+            )
 
         # Corrector diagnostic -> device buffer: this step's iteration
         # count and final error, timestamped at the pre-step time.
         if corr_stream is not None and it % params.outs.it_corrector == 0:
             row = [v.astype(sharding.float_type) for v in (c_dev, error_dev)]
-            bad = corr_stream.push(jnp.stack(row), t)
-            if bad is not None:
-                _abort_non_finite(bad)
+            control.abort_on(corr_stream.push(jnp.stack(row), t))
 
         t += params.step.dt
         it += 1
@@ -1178,7 +866,7 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         if do_cfl:
             cfl_host = float(meas["CFL"])  # host sync
             if not math.isfinite(cfl_host):
-                _abort_non_finite(
+                control.abort(
                     f"non-finite CFL ({cfl_host}) at t = {t:.6e}, it = {it}"
                 )
             new_dt = propose_dt(
@@ -1206,90 +894,13 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             reset_ab2_kappa()
         kappa_pending = changed
 
-        # On-device accumulation (no host sync).
-        c_sum = c_sum + c_dev
-        err_max_dev = jnp.maximum(err_max_dev, error_dev)
-        if it == params.init.it0 + 1:
-            c_first = c_dev
-
-        if (it - params.init.it0) % it_error_check == 0:
-            # Periodic host sync for the convergence check: the largest
-            # error since the previous sync.
-            last_error = float(err_max_dev)
-            err_max_dev = jnp.zeros_like(err_max_dev)
-            if not math.isfinite(last_error):
-                _abort_non_finite(
-                    f"non-finite corrector error ({last_error}) in the "
-                    f"steps up to t = {t:.6e}, it = {it}"
-                )
-
-            if check_laminarization:
-                # Laminarization trigger (the stop set up above).
-                # ``state`` here is the fully updated post-step field
-                # (the periodic divergence correction is fused into the
-                # step itself), a second state with its own single
-                # crossing of the component-basis boundary: the
-                # top-of-loop view was of u^n and is gone.
-                e_prime_host = float(_perturbation_energy_solver(state))
-                if not math.isfinite(e_prime_host):
-                    # A NaN would otherwise compare False against the
-                    # threshold and the run would keep going.
-                    _abort_non_finite(
-                        f"non-finite perturbation energy E' "
-                        f"({e_prime_host}) at t = {t:.6e}, it = {it}"
-                    )
-                laminarized = e_prime_host < laminarization_threshold
-
-            out_of_time, request = _poll_stop()
-            watch.synced(t, it)
+        control.book((error_dev,), (c_dev,))
+        # ``state`` is the fully updated post-step field, which the
+        # laminarization check crosses into physical components itself.
+        control.check(t, it, state)
 
     # --- Post-processing -----------------------------------------------------
-    # Single shutdown sync of the device-side corrector counters
-    # (this also waits for all in-flight steps to complete).
-    n_steps: int = it - params.init.it0
-    if n_steps > 0:
-        # The unsynced tail since the last check, folded into the
-        # verdict like any other interval (NaN-propagating).
-        last_error = float(jnp.maximum(err_max_dev, last_error))
-        last_c = int(c_dev)
-        c_tot = int(c_sum)
-        c_first_int = int(c_first)
-    else:
-        last_c = 0
-        c_tot = 0
-        c_first_int = 0
-
-    # A failed corrector ends the run as TERMINATED (exit 4, after the
-    # final snapshot below); a fixed count makes the error a diagnostic.
-    corrector_failed: bool = (
-        not fixed_corrector and last_error > params.step.corrector_tolerance
-    )
-    if last_error > params.step.corrector_tolerance:
-        if fixed_corrector:
-            sharding.print(
-                f"Corrector ran its fixed "
-                f"{params.step.corrector_iterations} iterations; the "
-                f"largest final correction norm in the steps up to "
-                f"t={t}, it={it} is {last_error:.3e}, above "
-                f"step.corrector_tolerance "
-                f"({params.step.corrector_tolerance:.3e})."
-            )
-        else:
-            sharding.print(
-                f"Corrector failed to converge in the steps up to "
-                f"t={t}, it={it}: max error {last_error:.3e} "
-                f"(c={last_c} on the last step)."
-            )
-
-    if laminarized:
-        sharding.print(
-            f"Laminarized: E' = {e_prime_host:.3e} < "
-            f"{laminarization_threshold:.3e} at t={t}, it={it}."
-        )
-    if request is not None:
-        sharding.print(f"Stop requested ({request}) at t={t}, it={it}.")
-
-    sharding.print("Stopped timestepping at", datetime.now())
+    control.stop(t, it)
 
     # Out of the solver, once, for the final state: the physical view
     # shared by the final stats and the final snapshot below (an
@@ -1300,33 +911,24 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     # the final row, the final snapshot and the closing summary below.
     if it > params.init.it0:
         stats = get_stats(state_phys)
-        bad_final = [
-            k for k, v in stats.items() if not math.isfinite(float(v))
-        ]
-        if bad_final:
-            # Catches a blow-up in the last steps between error
-            # checks, before the final snapshot below could write it.
-            _abort_non_finite(
-                f"non-finite final statistic(s) {', '.join(bad_final)} "
-                f"at t = {t:.6e}, it = {it}"
-            )
+        # Catches a blow-up in the last steps between error checks,
+        # before the final snapshot below could write it.
+        control.require_finite("final", stats, t, it)
         # The final state's row, whatever the cadence (the loop samples
         # each state before its step, so never this one), buffered
         # before the final snapshot's flush so the stream holds it when
         # that snapshot is written.
         if stats_stream is not None:
-            bad = stats_stream.push(_stats_row(stats, last_driving), t)
-            if bad is not None:
-                _abort_non_finite(bad)
+            control.abort_on(
+                stats_stream.push(stats_row(stats, last_driving), t)
+            )
         elif (warning := positive.warning(stats, t)) is not None:
             sharding.print(warning)
 
     # Extension records of the final state: the loop samples *before*
     # each step, so the post-step final state is never sampled there.
     for hooks in run_hooks:
-        bad = hooks.finish(it, state, t)
-        if bad is not None:
-            _abort_non_finite(bad)
+        control.abort_on(hooks.finish(it, state, t))
 
     # Final snapshot (default-on, independent of it_snapshot); skipped
     # when the final state was already written (a periodic or IC write at
@@ -1337,7 +939,7 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         and it != last_saved_it
     ):
         # Flush first, checked, as before a periodic snapshot.
-        flush_all_buffers()
+        control.flush()
         isnap = _save_numbered_snapshot(state_phys, t, it, stats, isnap, state)
         last_saved_it = it
     # The final state's reduced snapshot, when it falls on the cadence.
@@ -1348,36 +950,29 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         and lowres_writer.due(it)
     ):
         _save_lowres(state_phys, t, it)
-    # The final writes are done; the watch runs on through the closing
-    # lines below.
-    watch.synced(t, it)
 
-    wall_time_now = perf_counter_ns()
-    alive_time = ns_to_s * (wall_time_now - wall_time_start)
-    sharding.print(f"Job has been alive for {alive_time:.2f}s.")
-    if it > params.init.it0 + 1:
-        wall_time = ns_to_s * (wall_time_now - bench_start)
+    wall_time = control.close(t, it)
+    if wall_time is not None:
         wall_time_per_sim_time = wall_time / (t - dt_first - params.init.t0)
         # Nonlinear/FFT evaluations within the benchmark window,
         # excluding the first (JIT-heavy) step.  iterative-cn: 2 per
         # step plus 1 per extra corrector iteration.  cnab2: exactly
         # one FFT per step -- its base-flow-coupling corrector
         # iterations (counted in c) are FFT-free.
-        if is_cnab2:
-            rhs_tot = n_steps - 1
-        else:
-            rhs_tot = (c_tot - c_first_int) + 2 * (n_steps - 1)
+        timed_steps = control.n_steps - 1
+        extra = control.corrections - control.first_corrections
+        rhs_tot = timed_steps if is_cnab2 else extra + 2 * timed_steps
         wall_time_per_rhs = wall_time / rhs_tot
 
         # Final diagnostic output (``stats`` was computed above for the
         # final state).
-        c_per_it = c_tot / n_steps
+        c_per_it = control.corrections / control.n_steps
 
         sharding.print(
             f"t = {t:.2f}",
             *[f"{x}={y:.3e}" for x, y in stats.items()],
             f"c/it = {c_per_it:.2f}",
-            f"err = {last_error:.3e}",
+            f"err = {control.last_error:.3e}",
         )
 
         if sharding.n_devices > 1:
@@ -1395,171 +990,8 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
                 f"{wall_time_per_sim_time:.3e} s/t,",
                 f"{wall_time_per_rhs:.3e} s/rhs.",
             )
-        # What a ``dist.max_stall_time`` has to exceed.
-        longest = watch.summary()
-        if longest is not None:
-            sharding.print(longest)
-        peak = _peak_device_bytes(jax)
-        if peak is not None:
-            sharding.print(
-                f"Peak device memory: {peak / 2**30:.2f} GiB "
-                "(largest over this process's devices)."
-            )
-        # Every rank: the CPU line gathers across processes.
-        host = _peak_host_memory_line(jax)
-        if host is not None:
-            sharding.print(host)
 
-    # Flush any remaining buffered diagnostic rows.
-    flush_all_buffers()
-    return loop_outcome(
-        t,
-        it,
-        corrector_error=last_error if corrector_failed else None,
-        request=request,
-        out_of_time=out_of_time,
-        laminarized=laminarized,
-    )
-
-
-def _peak_device_bytes(jax) -> int | None:
-    """Largest ``peak_bytes_in_use`` over this process's devices.
-
-    ``None`` where the backend keeps no allocator statistics (CPU), so
-    the closing summary prints the line only where it means something
-    (a GPU's allocator peak includes XLA's temporaries, which is the
-    number to size a run against).  Per process: a multi-process run
-    reports the main process's devices.  A CPU run reports host memory
-    instead (:func:`_peak_host_memory_line`).
-    """
-    peaks = []
-    for device in jax.local_devices():
-        stats = device.memory_stats()
-        if stats and "peak_bytes_in_use" in stats:
-            peaks.append(int(stats["peak_bytes_in_use"]))
-    return max(peaks) if peaks else None
-
-
-def _peak_host_kib() -> tuple[int, int, int] | None:
-    """This process's ``(peak, shared, resident)`` memory, KiB.
-
-    The peak is the kernel's high-water mark (``VmHWM``), the resident
-    figure what the process holds now (``VmRSS``); the shared part is
-    the file-backed and shared-memory pages resident now
-    (``RssFile + RssShmem``: library text such as jaxlib's, and MPI's
-    on-node segments), which every process on a node maps but the node
-    holds once.  Falls back to ``getrusage`` (the peak alone, and ``-1``
-    for the two figures it does not give) where ``/proc`` is absent, and
-    to ``None`` where neither exists.
-    """
-    try:
-        with open("/proc/self/status") as fh:
-            status = dict(ln.split(":", 1) for ln in fh if ":" in ln)
-
-        def kib(key: str) -> int:
-            return int(status.get(key, "0 kB").split()[0])
-
-        shared = kib("RssFile") + kib("RssShmem")
-        return kib("VmHWM"), shared, kib("VmRSS")
-    except (OSError, ValueError):
-        pass
-    try:
-        import resource
-
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    except (ImportError, OSError):
-        return None
-    # Linux reports KiB, macOS bytes.
-    return (peak // 1024 if sys.platform == "darwin" else peak), -1, -1
-
-
-def _peak_host_memory_line(jax) -> str | None:
-    r"""The closing ``Peak host memory`` lines of a CPU run.
-
-    A CPU run has no allocator statistics (:func:`_peak_device_bytes`),
-    so it reports what the operating system saw: the largest per-rank
-    high-water mark, and the fullest node's total -- each rank's peak
-    minus its shared pages, plus one copy of the largest shared part on
-    that node (an estimate: ranks peak at different moments, so it errs
-    high).  A node's total is what an out-of-memory kill is decided on;
-    a per-node sampler run beside the job records it over time
-    (``examples/slurm/cpu.slurm``, ``MEMWATCH``).
-
-    A second line, ``Resident host memory at the end``, sums what each
-    rank still holds (``VmRSS``) the same way, at one moment: what the
-    run settles at, where a high-water mark keeps any start-up
-    transient (Design notes: "Peak versus resident host memory").
-
-    Where the platform has no ``/proc`` the shared part is unknown: the
-    first line then leaves it out, its node total counts every page a
-    rank maps, and the second line is absent.
-
-    Collective on a multi-process run (an all-gather of four ``int32``
-    per rank -- three KiB figures and a node key -- so the payload is
-    exact whether or not ``jax_enable_x64`` is on), so **every** rank
-    must call it; the main process prints the result.  ``None`` off
-    CPU, and where the platform reports no memory figure at all.
-    """
-    if params.dist.platform != "cpu":
-        return None
-    mem = _peak_host_kib()
-    if mem is None:
-        return None
-    import socket
-    import zlib
-
-    import numpy as np
-
-    node = zlib.crc32(socket.gethostname().encode()) % 2**31
-    row = np.array([*mem, node], dtype=np.int32)
-    if jax.process_count() > 1:
-        from jax.experimental.multihost_utils import process_allgather
-
-        rows = np.asarray(process_allgather(row)).reshape(-1, 4)
-    else:
-        rows = row[None]
-    peak, shared, resident, node = (
-        rows[:, i].astype(np.int64) for i in range(4)
-    )
-
-    measured = bool(np.all(shared >= 0))
-    if not measured:
-        shared = np.zeros_like(shared)
-    of_it = (
-        f", {np.max(shared) / 2**20:.2f} GiB of it shared pages"
-        if measured
-        else ""
-    )
-    counted = (
-        "shared pages counted once"
-        if measured
-        else "shared pages counted in every rank"
-    )
-
-    def per_node(held: np.ndarray) -> list[int]:
-        """Each node's *held* minus shared pages, plus its largest share."""
-        return [
-            int(np.sum(held[node == n] - shared[node == n]))
-            + int(np.max(shared[node == n]))
-            for n in np.unique(node)
-        ]
-
-    gib = 2**20  # KiB per GiB
-    peaks = per_node(peak)
-    lines = [
-        f"Peak host memory: {np.max(peak) / gib:.2f} GiB per rank (max of "
-        f"{len(peak)}{of_it}), {max(peaks) / gib:.2f} GiB per node "
-        f"(fullest of {len(peaks)}, {counted})."
-    ]
-    if np.all(resident >= 0):
-        held = per_node(resident)
-        lines.append(
-            "Resident host memory at the end: "
-            f"{np.max(resident) / gib:.2f} GiB per rank (max of "
-            f"{len(resident)}), {max(held) / gib:.2f} GiB per node "
-            f"(fullest of {len(held)}, shared pages counted once)."
-        )
-    return "\n".join(lines)
+    return control.finish(t, it)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1612,85 +1044,13 @@ def main(argv: list[str] | None = None) -> int:
         # Before the gate below -- a collective inside it would deadlock.
         seed_notes = resolve_run_seeds(setup)
         if main_device:
-            _print_banner(setup, seed_notes)
+            print_banner(setup, seed_notes)
         status.outcome = run(wall_time_start, status)
 
     # Per-rank shutdown heartbeat -- stderr, see the "Alive at" note
     # above (keeps the main rank's stdout summary line un-spliced).
     print("Shutdown at", datetime.now(), flush=True, file=sys.stderr)
     return status.outcome.exit_code
-
-
-def _print_banner(setup: ResolvedSetup, seed_notes: list[str]) -> None:
-    """The main process's startup banner: provenance and parameters."""
-    print("Distribution initialized at", datetime.now(), flush=True)
-    print("Code version:", git_hash(), flush=True)
-    if setup.snapshot_params_used:
-        # The initial-condition snapshot's own provenance.
-        print(
-            "Snapshot was recorded by code version:",
-            read_snapshot_meta(setup.snapshot_path)["git_hash"],
-            flush=True,
-        )
-    if setup.snapshot_params_used:
-        print(
-            f"Inherited parameters embedded in snapshot "
-            f"'{setup.snapshot_path}' (except the [dist] and [solver] "
-            "sections, double_precision and init.snapshot/"
-            "force_resume); parameters.toml and command-line "
-            "arguments override them.",
-            flush=True,
-        )
-    if setup.ignored_sections:
-        print(
-            "Ignoring the recorded parameter section(s) "
-            f"[{', '.join(setup.ignored_sections)}]: nothing installed "
-            "here registers them (init.force_resume is set).",
-            flush=True,
-        )
-    if setup.params_from_disk:
-        print(
-            "Loaded parameters.toml, "
-            "which override the snapshot and default parameters. "
-            "Command-line arguments will further override "
-            "the loaded parameters.",
-            flush=True,
-        )
-    else:
-        print(
-            "Loaded the default parameters, "
-            "as parameters.toml was not found. "
-            "Command-line arguments will further override "
-            "the default parameters.",
-            flush=True,
-        )
-    # Never gated on DNSJAX_QUIET_STARTUP below: a drawn seed is
-    # the one piece of the configuration that cannot be recovered
-    # from the launching command.
-    for note in seed_notes:
-        print(note, flush=True)
-    # The full resolved-parameter dump is provenance for a real run
-    # but repeated noise when a test launches the solver dozens of
-    # times (the launching command already carries every argument and
-    # a failing test dumps the child output).  The mpirun smoke
-    # tests set ``DNSJAX_QUIET_STARTUP=1`` (``tests/_live.run_live``)
-    # to skip it; a normal run is unaffected.
-    if os.environ.get("DNSJAX_QUIET_STARTUP") != "1":
-        print_resolved_parameters(
-            params,
-            setup.spec,
-            tuple(relevant_extensions(setup.system).values()),
-        )
-
-    print(
-        "Running with the physical-space (x, y, z) resolution:",
-        padded_res.nx_padded,
-        padded_res.ny_padded
-        if padded_res.ny_padded is not None
-        else params.res.ny,
-        padded_res.nz_padded,
-        flush=True,
-    )
 
 
 if __name__ == "__main__":

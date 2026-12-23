@@ -240,8 +240,8 @@ class RunHooks:
     4. :meth:`finish` -- once after the loop, before the final
        snapshot;
     5. :meth:`flush` -- with every flush of the diagnostic streams
-       (before each snapshot, after the first step, at shutdown and on
-       a termination signal).
+       (after the first step, before each snapshot, at the end and on
+       a termination signal: :mod:`dnsjax.run_control`).
 
     Every default does nothing.  ``state`` is the solver-basis state
     the steppers carry.  A ``str`` returned by :meth:`start`,

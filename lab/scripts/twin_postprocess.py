@@ -656,8 +656,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     from jax import numpy as jnp
 
-    from dnsjax.__main__ import _stats_row
-    from dnsjax.dat_stream import DatStream
+    from dnsjax.dat_stream import DatStream, stats_row
     from dnsjax.flows.registry import spec_for
     from dnsjax.sharding import sharding
     from dnsjax.snapshot import load_snapshot, validate_snapshot_params
@@ -757,8 +756,8 @@ def main(argv: list[str] | None = None) -> int:
 
         for bad in (
             twin_stream.push(jnp.stack(list(tvals.values())), t),
-            stats_stream.push(_stats_row(*_stats_of(state1)), t),
-            stats2_stream.push(_stats_row(*_stats_of(state2)), t),
+            stats_stream.push(stats_row(*_stats_of(state1)), t),
+            stats2_stream.push(stats_row(*_stats_of(state2)), t),
             yspectra_stream.record(yvals, t),
             None
             if yspectra_ref_stream is None

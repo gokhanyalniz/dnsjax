@@ -67,9 +67,9 @@ class BinStream:
     """Buffered binary record stream with a JSON sidecar.
 
     Construct once, :meth:`record` each sample, and let :meth:`flush`
-    run at the driver's ``flush_all_buffers`` sites; both return the
-    non-finite diagnostic message the caller aborts on (``None`` when
-    clean).
+    run at the run's flush points (:mod:`dnsjax.run_control`); both
+    return the non-finite diagnostic message the caller aborts on
+    (``None`` when clean).
     """
 
     def __init__(

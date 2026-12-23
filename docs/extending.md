@@ -85,3 +85,9 @@ of every step, and its `seed_fields` are drawn, agreed across processes
 and recorded like the solver's own seed (unless the section resolves
 them itself, `seeds_at_start`). How a configured section is recorded
 in snapshots and resumed: [Parameter layering](configuration.md).
+
+An entry point with a stepping loop of its own takes the rest of a run
+from the solver: `bootstrap` for the start, and
+[`run_control.RunControl`](../src/dnsjax/run_control.py) for when the
+loop stops, the flushes, the abort on a non-finite value and the closing
+lines.

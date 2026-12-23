@@ -36,7 +36,7 @@ paths:
   it back with `flows.registry.internalize_stored` / `stored_value`,
   which raise on a core-section key this version does not define.
 - A resume is np-agnostic, needs matching precision, and regrids every
-  changed axis at load (`__main__._interpolate_if_needed`,
+  changed axis at load (`snapshot.regrid_if_needed`,
   `snapshot._from_io_layout_core`). `t`/`it`/`isnap` continue only
   while `parameters.trajectory_defining_changes` is empty, unless
   `init.force_resume`.

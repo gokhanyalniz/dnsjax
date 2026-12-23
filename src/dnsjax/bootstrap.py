@@ -54,7 +54,7 @@ import re
 import sys
 import tomllib
 import zlib
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1416,3 +1416,84 @@ def resolve_run_seeds(setup: ResolvedSetup) -> list[str]:
                 apply_extension_layer({name: {key: seed}})
             notes.append(seed_note(label, seed, source))
     return notes
+
+
+def print_banner(setup: ResolvedSetup, seed_notes: Sequence[str] = ()) -> None:
+    """Print the startup banner: provenance and parameters.
+
+    For the main process, once :func:`configure_jax_runtime` has run.
+    *seed_notes* are :func:`resolve_run_seeds`'s lines; an entry point
+    that decides on its seed later has none yet.
+    """
+    from datetime import datetime
+
+    from .param_surface import print_resolved_parameters
+    from .snapshot_meta import git_hash, read_snapshot_meta
+
+    print("Distribution initialized at", datetime.now(), flush=True)
+    print("Code version:", git_hash(), flush=True)
+    if setup.snapshot_params_used:
+        # The initial-condition snapshot's own provenance.
+        print(
+            "Snapshot was recorded by code version:",
+            read_snapshot_meta(setup.snapshot_path)["git_hash"],
+            flush=True,
+        )
+        print(
+            f"Inherited parameters embedded in snapshot "
+            f"'{setup.snapshot_path}' (except the [dist] and [solver] "
+            "sections, double_precision and init.snapshot/"
+            "force_resume); parameters.toml and command-line "
+            "arguments override them.",
+            flush=True,
+        )
+    if setup.ignored_sections:
+        print(
+            "Ignoring the recorded parameter section(s) "
+            f"[{', '.join(setup.ignored_sections)}]: nothing installed "
+            "here registers them (init.force_resume is set).",
+            flush=True,
+        )
+    if setup.params_from_disk:
+        print(
+            "Loaded parameters.toml, "
+            "which override the snapshot and default parameters. "
+            "Command-line arguments will further override "
+            "the loaded parameters.",
+            flush=True,
+        )
+    else:
+        print(
+            "Loaded the default parameters, "
+            "as parameters.toml was not found. "
+            "Command-line arguments will further override "
+            "the default parameters.",
+            flush=True,
+        )
+    # Never gated on DNSJAX_QUIET_STARTUP below: a drawn seed is
+    # the one piece of the configuration that cannot be recovered
+    # from the launching command.
+    for note in seed_notes:
+        print(note, flush=True)
+    # The full resolved-parameter dump is provenance for a real run
+    # but repeated noise when a test launches the solver dozens of
+    # times (the launching command already carries every argument and
+    # a failing test dumps the child output).  The mpirun smoke
+    # tests set ``DNSJAX_QUIET_STARTUP=1`` (``tests/_live.run_live``)
+    # to skip it; a normal run is unaffected.
+    if os.environ.get("DNSJAX_QUIET_STARTUP") != "1":
+        print_resolved_parameters(
+            params,
+            setup.spec,
+            tuple(relevant_extensions(setup.system).values()),
+        )
+
+    print(
+        "Running with the physical-space (x, y, z) resolution:",
+        padded_res.nx_padded,
+        padded_res.ny_padded
+        if padded_res.ny_padded is not None
+        else params.res.ny,
+        padded_res.nz_padded,
+        flush=True,
+    )

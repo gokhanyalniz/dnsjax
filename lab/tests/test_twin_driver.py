@@ -42,7 +42,9 @@ scope, in temporary member directories:
    cubes to the `$y$`-folded marginals, and every reduced difference
    snapshot carries a finite pressure.
 6. Non-finite guard: a deliberately exploding configuration exits
-   with code 3 and one ``FATAL: non-finite`` line.
+   with code 3 and one ``FATAL: non-finite`` line, which names the
+   partner when only its corrector error is non-finite.  The reference
+   alone decides a laminarized end, whatever the partner's energy.
 7. Spectra stream: per-record ``e_delta`` sums equal ``twin.dat``'s
    ``E_d`` through the binary round trip, and the decorrelation ratio
    is finite wherever ``e_ref > 0``; a paired restart appends on a
@@ -1027,6 +1029,44 @@ def test_nan_guard_exit3() -> None:
     print("non-finite guard (exit 3): OK")
 
 
+def test_which_state_ends_the_pair() -> None:
+    """The partner's error ends the pair, but not its energy."""
+    with tempfile.TemporaryDirectory() as tmp:
+        result = _run_twin(
+            tmp,
+            [
+                *_twin_args(PARENT_T + 4 * DT, e0=1e200),
+                "--step.corrector_tolerance",
+                "1e300",
+                "--outs.it_error_check",
+                "1",
+            ],
+            expect=3,
+        )
+        _expect_error(
+            result, "FATAL: non-finite corrector error (nan) in the perturbed"
+        )
+    with tempfile.TemporaryDirectory() as tmp:
+        # E' is 5e-3 in the reference and about 2.5e-2 in the partner.
+        result = _run_twin(
+            tmp,
+            [
+                *_twin_args(PARENT_T + 4 * DT, e0=2e-2),
+                "--stop.check_laminarization",
+                "True",
+                "--stop.laminarization_threshold",
+                "1e-2",
+                "--outs.it_error_check",
+                "2",
+            ],
+        )
+        _expect_error(result, "Laminarized: E' = ")
+        _expect_error(result, f"it={PARENT_IT + 2}.")
+        ended = (Path(tmp) / "FINISHED").read_text()
+        assert "laminarized" in ended, ended
+    print("which state ends the pair: OK")
+
+
 # ── Spectra stream + integral lengths ────────────────────────────────
 
 
@@ -1559,6 +1599,7 @@ if __name__ == "__main__":
         test_paired_restart_continuity,
         test_np2_run,
         test_nan_guard_exit3,
+        test_which_state_ends_the_pair,
         test_spectra_stream,
         test_yspectra_streams,
         test_budget_closure,

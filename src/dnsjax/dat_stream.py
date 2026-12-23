@@ -4,8 +4,8 @@ A :class:`DatStream` accumulates rows on the device and appends them to
 its file every ``outs.nbuffer`` rows, which avoids a host-device sync per
 sample.  A flush is ``fsync``-ed, so flushed rows are on disk at once
 (and visible to other clients of a networked filesystem).  Whoever owns
-the stream flushes it at the points where the file must be complete (the
-:mod:`dnsjax.__main__` docstring, "Diagnostic streams").
+the stream flushes it at the points where the file must be complete
+(:mod:`dnsjax.run_control`, "Flush points").
 
 A file starts with a ``#``-commented header row (``t`` and the column
 names, :func:`write_dat_header`), then holds whitespace-aligned rows of
@@ -60,6 +60,21 @@ def write_dat_header(path: Path, columns: list[str], width: int) -> None:
     ]
     with open(path, "a") as f:
         f.write("#" + " ".join(padded) + "\n")
+
+
+def stats_row(stats: Mapping, driving: Mapping) -> "Array":
+    """One ``stats.dat`` row: the sorted stats, then the driving.
+
+    Both dicts come back from ``jit`` in sorted key order, and the
+    driving is appended rather than merged so it stays the **last**
+    column whatever the stats keys are named.
+    """
+    import jax.numpy as jnp
+
+    return jnp.stack(
+        [jnp.asarray(v) for v in stats.values()]
+        + [jnp.asarray(v) for v in driving.values()]
+    )
 
 
 class PositiveColumns:

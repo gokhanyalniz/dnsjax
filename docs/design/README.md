@@ -13,7 +13,7 @@ by its title. What the code does now is in the docstrings.
 | [`time-stepping.md`](time-stepping.md) | `timestep`, `rhs`, `fd` |
 | [`parallel.md`](parallel.md) | transforms, mesh and launch: `fft`, `operators`, `sharding`, `bootstrap` |
 | [`parameters.md`](parameters.md) | what the defaults rest on: `parameters` |
-| [`runs-and-snapshots.md`](runs-and-snapshots.md) | `__main__`, `run_status`, `snapshot`, `snapshot_meta`, `seeding` |
+| [`runs-and-snapshots.md`](runs-and-snapshots.md) | `__main__`, `run_control`, `run_status`, `snapshot`, `snapshot_meta`, `seeding` |
 | [`initial-conditions.md`](initial-conditions.md) | `ic.mean_mode`, `ic.random_field`, `analysis.transient_growth` |
 
 A measurement names its machine, grid and versions where they matter. It

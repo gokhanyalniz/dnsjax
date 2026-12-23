@@ -508,7 +508,6 @@ def _worker(
         return
 
     if action == "load_interp":
-        from dnsjax.__main__ import _interpolate_if_needed
         from dnsjax.parameters import derived_params
 
         ny = params.res.ny
@@ -517,13 +516,7 @@ def _worker(
 
         snapshot.validate_snapshot_params(d)
         state, t, it = snapshot.load_snapshot(d)
-        state = _interpolate_if_needed(
-            state,
-            os.path.join(d),
-            snapshot.read_metadata,
-            sharding,
-            jax.numpy,
-        )
+        state = snapshot.regrid_if_needed(state, d)
         got = np.asarray(state)
         expected_poly = regrid_profile(y_curr)
         np.testing.assert_allclose(
@@ -558,7 +551,6 @@ def _worker(
         return
 
     if action == "load_interp_parity":
-        from dnsjax.__main__ import _interpolate_if_needed
         from dnsjax.parameters import derived_params
         from dnsjax.snapshot import stored_component_parity
 
@@ -571,13 +563,7 @@ def _worker(
 
         snapshot.validate_snapshot_params(d)
         state, t, it = snapshot.load_snapshot(d)
-        state = _interpolate_if_needed(
-            state,
-            os.path.join(d),
-            snapshot.read_metadata,
-            sharding,
-            jax.numpy,
-        )
+        state = snapshot.regrid_if_needed(state, d)
         got = np.asarray(state)
         # The metadata stores the radial count under its public name
         # ("nr"); a non-alias-aware lookup would skip the regrid and

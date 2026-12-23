@@ -15,8 +15,8 @@ random IC, a snapshot every two):
    ``it`` on the same state, ``it`` running from 0 to the last step's
    and ``t`` being ``it`` steps of ``dt``;
    the snapshot of ``it = 2`` flushes between that iteration's two;
-   ``finish`` once, after them, on the final ``it``; and a flush (the
-   final snapshot's, then shutdown's) after it, ending the log.
+   ``finish`` once, after them, on the final ``it``; and two flushes
+   (the final snapshot's, then the last) after it, ending the log.
 2. **inert**: a configured section whose ``modify`` returns its input
    leaves ``stats.dat`` byte-identical to a run without it; that
    stream also goes through the core's own reader
@@ -161,8 +161,11 @@ def check_order(log: list[dict]) -> str | None:
     if finishes[0] < log.index(steps[-1]):
         return "finish came before the last step's modify"
     tail = hooks[finishes[0] + 1 :]
-    if not tail or set(tail) != {"flush"}:
-        return f"after finish the log holds {tail}, not flushes alone"
+    if tail != ["flush", "flush"]:
+        return (
+            f"after finish the log holds {tail}, not the final snapshot's "
+            "flush and the last one"
+        )
     return None
 
 

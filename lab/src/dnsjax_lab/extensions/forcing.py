@@ -253,7 +253,7 @@ class StochasticForcer:
     Construct once with the initial state (shape/dtype source) after
     the ``force`` extension section is validated; then let the main
     loop call :meth:`kick` at the ``it_force`` cadence and :meth:`flush`
-    at the ``flush_all_buffers`` sites.  All randomness is host-side and
+    at the run's flush points.  All randomness is host-side and
     rank-identical; disk I/O is main-process only, with the buffer
     cleared on all ranks in lockstep (the ``.dat``-stream state
     machine).

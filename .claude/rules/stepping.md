@@ -1,6 +1,6 @@
 ---
 paths:
-  - "src/dnsjax/{timestep,adaptive,rhs,__main__}.py"
+  - "src/dnsjax/{timestep,adaptive,rhs,run_control,__main__}.py"
   - "src/dnsjax/geometries/**/*.py"
   - "lab/src/dnsjax_lab/geometries/**/*.py"
   - "lab/src/dnsjax_lab/twin/driver.py"
@@ -22,10 +22,9 @@ paths:
 - `step.corrector_iterations > 0` fixes the corrector count so a step
   reverse-differentiates. It is refused with `split_corrector` and
   forced to 0 by the transient-growth driver, and it turns the
-  corrector error from a verdict into a diagnostic, so both drivers
-  (`__main__.py`, `dnsjax_lab.twin.driver`) gate their loop guard,
-  their closing line and their exit code (`run_status.EXIT_CORRECTOR`)
-  on it.
+  corrector error from a verdict into a diagnostic, on which
+  `run_control.RunControl` gates the loop guard, the closing line and
+  the exit code (`run_status.EXIT_CORRECTOR`) of every driver.
 - "corrector failed to converge" at a *low* CFL is the corrector's
   contraction limit: reduce `dt`; it is not a blow-up. A correction
   that stalls at one value pass after pass, and keeps stalling as `dt`

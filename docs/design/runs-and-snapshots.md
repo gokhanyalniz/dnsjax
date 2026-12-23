@@ -15,6 +15,17 @@ constants, which one process accepts and a multi-process run refuses. So the
 them, outside the step program's peak. The identity map stays bare: the loop
 relies on `state_phys is state` there for its release to free anything.
 
+## `run_control`
+
+### Why the streams are handed over in one call
+
+`RunControl.start` takes every stream at once, in flush order. A method that
+registers each stream where it is made would be shorter to call, but the order
+would then follow the code that builds them (rejected): a flush aborts at the
+first stream with a non-finite row, so the order decides which quantity the
+`FATAL` line and the status file name, and a driver may have to build a binary
+stream before a text one that should be named first.
+
 ### Peak versus resident host memory
 
 A high-water mark keeps any start-up transient: on ARCHER2 (hardware:

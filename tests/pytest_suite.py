@@ -71,6 +71,8 @@ _SCRIPTS: list[Row] = [
     # ~2 min: the units plus nine one-process solver launches (no
     # launcher); the mpirun tier is its own row below.
     ("test_run_status.py", ("--no-mpi",), (), 1800),
+    # In process, on scripted steps: no solver, a few seconds.
+    ("test_run_control.py", (), (), 1800),
     # ~25 s: four one-process solver launches of four steps each.
     ("test_run_hooks.py", (), (), 1800),
     ("test_snapshot.py", (), (), 1800),

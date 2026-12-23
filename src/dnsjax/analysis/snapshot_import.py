@@ -113,9 +113,9 @@ Wall-normal grid
 For wall-bounded flows the field is stored on the *supplied*
 ``wall_normal_grid`` (recorded in the snapshot metadata via
 ``derived_params.wall_normal_grid``); dnsjax interpolates it to the run
-grid at load time (``__main__._interpolate_if_needed``).  The grid must
-lie on the canonical domain (`$[-1, 1]$` Cartesian, `$(0, 1]$` pipe,
-`$[r_1, r_2]$` annulus); nondimensionalization is the caller's
+grid at load time (:func:`dnsjax.snapshot.regrid_if_needed`).  The grid
+must lie on the canonical domain (`$[-1, 1]$` Cartesian, `$(0, 1]$`
+pipe, `$[r_1, r_2]$` annulus); nondimensionalization is the caller's
 responsibility.
 
 Usage

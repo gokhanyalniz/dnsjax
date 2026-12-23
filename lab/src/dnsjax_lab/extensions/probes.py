@@ -86,9 +86,8 @@ spectral padding slots are never read.
 Buffering matches the ``.dat`` streams: an on-device
 ``(nbuffer, K, C, N_y)`` complex buffer plus a host timestamp list and
 index, reset on all ranks in lockstep, and flushed (appended +
-``fsync``-ed) by the main process when full and at every
-``flush_all_buffers`` site of :mod:`dnsjax.__main__` -- after the first
-step, before every snapshot, at shutdown and on a termination signal;
+``fsync``-ed) by the main process when full and at every flush point of
+the run (:mod:`dnsjax.run_control`);
 flushed records are scanned for non-finite values and a hit aborts the
 run through the same FATAL / exit-3 path as the other diagnostics.
 """
@@ -249,7 +248,7 @@ class ProbeStream:
     Mirrors the ``.dat`` streams' state machine (the module docstring's
     buffering paragraph).  Construct once with the initial state (shape
     source), then :meth:`record` each sample and let :meth:`flush` run
-    at the ``flush_all_buffers`` sites.  Both return a non-finite
+    at the run's flush points.  Both return a non-finite
     diagnostic message (main process only) as
     :class:`~dnsjax.dat_stream.DatStream` does; the caller aborts on it.
     *probed* names the state recorded and *parent_it* the step the

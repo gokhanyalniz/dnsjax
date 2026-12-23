@@ -70,7 +70,7 @@ it is built and why):
   closing ``err =`` against its own ``corrector.dat``).
 - ``kolmogorov-nan-guard``: inverted criteria -- a genuine blow-up must
   end in the solver's own non-finite guard, exit code 3 and one
-  ``FATAL: non-finite ...`` line (the ``__main__`` module docstring),
+  ``FATAL: non-finite ...`` line (:mod:`dnsjax.run_control`),
   not a completed or uncontrolled run.
 - ``plane-couette-nonfinite-start``: an initial state whose energy
   overflows ends the same way, before the first step.
