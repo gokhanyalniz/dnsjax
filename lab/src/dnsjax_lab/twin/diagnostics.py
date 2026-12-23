@@ -271,11 +271,11 @@ The `$k$`-resolved budget is **cheaper** than the three-bin one: 33
 field transforms against 69 (:func:`_convective_sources`), because
 binning no longer forces a separate physical product per bin pair.
 What it adds instead is the pressure -- one factored Poisson operator
-held for the run, plus its two homogeneous columns.  Pressure is the
-one term the volume-averaged budget omits for free and a localized
-one cannot; :mod:`dnsjax_lab.twin.pressure` has the whole argument, and
-its "Cost" section the footprint.  Why the nonlinear term is formed
-convectively: Design notes, "The rotational budget form (rejected)".
+held for the run.  Pressure is the one term the volume-averaged budget
+omits for free and a localized one cannot;
+:mod:`dnsjax_lab.twin.pressure` has the whole argument, and its "Cost"
+section the footprint.  Why the nonlinear term is formed convectively:
+Design notes, "The rotational budget form (rejected)".
 
 Reference halves and 3-D cubes
 ------------------------------
@@ -317,19 +317,14 @@ The **pressure** is the exception, and it is why
 above.  The `$U^{(1)}$` profile does *not* enter every term through
 `$\partial_y$`: ``mean_advect`` reads the profile itself.  The error
 from omitting it in `$\widehat{\nabla\cdot\mathcal N}$` would be
-`$\mathrm{i}k_x U_{grid}\,\nabla\!\cdot\!\Delta\mathbf{u}$` and
-in the wall closure `$\mathrm{i}k_x U_{grid}(D_1\Delta\hat
-v)|_w$`.  The second is machine-zero under either scheme -- each
-influence matrix imposes `$(D_1 v)|_w = 0$` exactly, the legacy one in
-the wall-divergence stages of ``_imm_iteration_vp`` -- and the first
+`$\mathrm{i}k_x U_{grid}\,\nabla\!\cdot\!\Delta\mathbf{u}$`, and
+none in the wall condition, where no-slip kills it.  It is machine-zero
 only under the default ``res.consistent_imm``, whose discrete
 continuity holds everywhere: the legacy flag's states carry a
 truncation-level interior divergence, converging under refinement
 (:mod:`dnsjax.parameters` Design notes, "Consistent influence
 matrix").  Carrying the term costs one mode-diagonal multiply and
-makes the "right under either ``res.consistent_imm``" claim of
-:mod:`dnsjax.geometries.wall_bounded._cartesian_pressure`
-unconditional.
+makes the pressure right under either flag.
 
 Mean-mode driving
 -----------------
@@ -1772,15 +1767,14 @@ def _twin_pressure_check_jit(
     - ``poisson``: the interior Poisson residual
       `$(D_2 - k^2)\Delta\hat p - \widehat{\nabla\cdot\mathcal N}$`,
       machine zero;
-    - ``closure``: `$(D_1 \partial_t \Delta\hat v)|_w$`, the wall
-      condition that *was* imposed -- machine zero at every mode but
-      `$(0,0)$`, where the influence matrix is structurally singular
-      and `$\Delta\hat v \equiv 0$` makes it vacuous;
-    - ``neumann``: the analytic condition the IMM closure declines to
-      impose
-      (:meth:`~dnsjax_lab.twin.pressure.DifferencePressure.neumann_residual`),
-      a wall-normal truncation diagnostic that must shrink with
-      ``res.ny``, not an error;
+    - ``wall``: `$(D_1\Delta\hat p)|_w - \hat{\mathcal N}_y|_w -
+      Re^{-1}(D_2\Delta\hat v)|_w$`, the wall condition that *was*
+      imposed: machine zero, the mean mode's gauge row apart;
+    - ``continuity``: `$(D_1\,\partial_t\Delta\hat v)|_w$`, the one that
+      was not
+      (:meth:`~dnsjax_lab.twin.pressure.DifferencePressure.continuity_residual`),
+      a truncation diagnostic on a developed difference and `$O(1)$` on
+      one just set, not an error;
     - ``div_n``, ``dy_dtv``: the Poisson source and
       `$\partial_y\,\partial_t\Delta\hat v$` -- what the residuals
       above are measured *against*, returned so a caller can normalize
@@ -1792,26 +1786,20 @@ def _twin_pressure_check_jit(
     delta = src.delta
     p_hat = pressure.solve(delta, src.div_n, src.n_hat[1], flow_, fourier_)
     lap = apply_y_matrix(flow_.D2, p_hat) - fourier_.k2 * p_hat
-    dtv = (
-        src.n_hat[1]
-        - apply_y_matrix(flow_.D1, p_hat)
-        + (apply_y_matrix(flow_.D2, delta[1]) - fourier_.k2 * delta[1])
-        / params.phys.re
+    momentum = (
+        apply_y_matrix(flow_.D1, p_hat)
+        - src.n_hat[1]
+        - apply_y_matrix(flow_.D2, delta[1]) / params.phys.re
     )
-    d1b = flow_.D1_bnd
+    continuity, dy_dtv = pressure.continuity_residual(
+        delta, p_hat, src.n_hat[1], flow_, fourier_
+    )
     return {
         "poisson": (lap - src.div_n)[1:-1],
-        "closure": jnp.stack(
-            [
-                jnp.einsum("j,jzx->zx", d1b[0], dtv),
-                jnp.einsum("j,jzx->zx", d1b[-1], dtv),
-            ]
-        ),
-        "neumann": pressure.neumann_residual(
-            delta, p_hat, src.n_hat[1], flow_
-        ),
+        "wall": momentum[jnp.array([0, -1])],
+        "continuity": continuity,
         "div_n": src.div_n,
-        "dy_dtv": apply_y_matrix(flow_.D1, dtv),
+        "dy_dtv": dy_dtv,
     }
 
 

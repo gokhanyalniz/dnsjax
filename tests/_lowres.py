@@ -206,6 +206,7 @@ def reduce_worker(case: tuple, system: str, ndev: int, out: Path) -> None:
         err = np.abs(p_got - p_expected).max() / np.abs(p_expected).max()
         assert err < RTOL_PRESSURE, f"pressure: relative error {err:.3e}"
         assert meta["pressure"]["kind"] == "static", meta["pressure"]
+        assert "momentum" in meta["pressure"]["wall_condition"]
         # The gauge the metadata states, exactly, after the reduction.
         assert p_got[-1, 0, 0] == 0.0, p_got[-1, 0, 0]
     print(f"PASS reduce {system} on {ndev} device(s)")

@@ -19,8 +19,11 @@ one-sided marginal bins of
   :func:`~dnsjax_lab.twin.diagnostics.twin_ybudget`: the component-summed
   budget densities of
   :data:`~dnsjax_lab.twin.diagnostics.CONVECTIVE_TERMS` on the same
-  bins.  The sidecar's ``terms`` names them and is a match key, so a
-  resume cannot append them to a stream that stores other terms.
+  bins.  The sidecar's ``terms`` names them and
+  ``pressure_wall_condition`` what ``Wp``'s pressure was solved with
+  (:mod:`dnsjax.geometries.wall_bounded._cartesian_pressure`); both are
+  match keys, so a resume cannot append to a stream that stores
+  another meaning.
 
 Why these replace the three-bin diagnostics, how the three numbers
 come back from the default record
@@ -74,6 +77,7 @@ is :mod:`dnsjax_lab.analysis.twin.yspectra`.
 
 from pathlib import Path
 
+from dnsjax.geometries.wall_bounded._cartesian_pressure import WALL_CONDITION
 from dnsjax.harmonics import real_harmonics
 from dnsjax.param_surface import recorded_params_dump
 from dnsjax.parameters import derived_params, params
@@ -167,6 +171,7 @@ _YBUDGET_MATCH_KEYS: tuple[str, ...] = (
     "n_kx",
     "suffixes",
     "terms",
+    "pressure_wall_condition",
     "value_dtype",
     "it_ybudget",
     "dt",
@@ -319,6 +324,7 @@ class TwinYBudgetStream(BinStream):
         sidecar = _common_sidecar(twin_values, y_weights) | {
             "format_version": YBUDGET_FORMAT_VERSION,
             "terms": list(CONVECTIVE_TERMS),
+            "pressure_wall_condition": WALL_CONDITION,
             "it_ybudget": twin_values.it_ybudget,
             "note": (
                 "component-summed budget densities in y.  Summing the "

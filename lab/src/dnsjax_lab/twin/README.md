@@ -479,7 +479,7 @@ uv run python -m dnsjax_lab.analysis.twin.ensemble \
 - The root [README](../../../../README.md) for the solver itself.
 
 Per-function behaviour, the difference-field derivations, the budget
-term list, the $\pm k_z$ fold, the pressure's wall closure and the
+term list, the $\pm k_z$ fold, the pressure's wall condition and the
 frame-invariance notes live in the `twin/driver.py`,
 `twin/diagnostics.py`, `twin/pressure.py`, `twin/spectra.py`,
 `twin/yspectra.py` and `twin/cubes.py` module docstrings; the reduced

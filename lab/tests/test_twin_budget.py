@@ -73,11 +73,11 @@ ladder, same seeds:
 ====  ========  ========  ========  ========
 ny    P_exact   V_exact   T_bins    pi_flux
 ====  ========  ========  ========  ========
-  49  1.6e-15   5.7e-16   3.3e-1    7.0e-4
-  65  8.0e-16   6.1e-16   5.8e-2    7.2e-4
-  97  3.2e-15   8.0e-16   2.2e-2    5.3e-5
- 129  1.7e-15   9.3e-16   1.1e-3    1.0e-5
- 161  1.4e-15   6.0e-16   2.2e-4    4.1e-7
+  49  4.2e-15   8.1e-16   3.0e-2    1.8e-3
+  65  2.3e-15   8.1e-16   4.8e-2    3.8e-4
+  97  2.8e-15   6.7e-16   1.2e-2    1.5e-5
+ 129  1.0e-15   6.7e-16   5.5e-4    3.6e-6
+ 161  6.9e-16   7.0e-16   1.6e-5    9.2e-8
 ====  ========  ========  ========  ========
 
 ``P_exact`` and ``V_exact`` are the algebraic pair and sit at the
@@ -198,9 +198,9 @@ _CONVERGE = ("du1", "du2", "T_tot")
 #: **finest** rung of a ladder, from the ``--measure`` sweep in the
 #: module docstring, with the closure bounds' ~10x margin over the
 #: worst of three seeds, for the same reason (:data:`_PP_BOUNDS`).
-#: These sit at ``pp-cbv``'s default finest rung (``ny = 97``: 2.2e-2
-#: and 5.3e-5), not at the 161 the docstring table reaches.
-_YRES_BOUNDS: dict[str, float] = {"T_bins": 2e-1, "pi_flux": 5e-4}
+#: These sit at ``pp-cbv``'s default finest rung (``ny = 97``: 1.2e-2
+#: and 1.5e-5), not at the 161 the docstring table reaches.
+_YRES_BOUNDS: dict[str, float] = {"T_bins": 1e-1, "pi_flux": 1e-4}
 
 
 CONFIGS: list[dict] = [

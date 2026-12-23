@@ -73,9 +73,9 @@ shows at ``np0 > 1`` *and* ``np1 > 1``):
     its transfer terms sum over `$k$` to a flux above 1e-3 of their
     magnitude, on that pair and on one neither solenoidal nor no-slip;
     and the difference pressure meets its interior Poisson equation
-    and, off the mean mode, its imposed wall closure (1e-11 of their
-    scales), while the analytic Neumann condition stays unmet (above
-    1e-8).
+    and wall-normal momentum at the walls (1e-11 of their scales),
+    while the acceleration's wall divergence, which a set pair does
+    not balance, stays above 1e-8 of its own.
 13. The seed's peak law (``dnsjax_lab.twin.driver``): the default
     smoothness peaks at `$\lambda^{*+} = 49.9$` at `$Re_\tau = 178.6$`,
     the inverse gives 0.0079 at `$Re_\tau = 500$` (the values its
@@ -954,11 +954,10 @@ def test_ybudget_transfer_flux() -> None:
 def test_pressure_solve() -> None:
     r"""The difference pressure solves what it claims to solve.
 
-    Three independent identities, none a restatement of the solve (the
-    residuals and why the mean mode is excluded:
-    ``diagnostics._twin_pressure_check_jit``).  The analytic Neumann
-    condition is asserted *unmet*: the IMM closure declines it, so a
-    test that found it satisfied would mean the wrong closure ran.
+    The residuals: ``diagnostics._twin_pressure_check_jit``.  The
+    acceleration's wall divergence is asserted *non-zero*: the pair is
+    set, not stepped, so a pressure that met that condition would be
+    another problem's.
     """
     from dnsjax_lab.twin.pressure import DifferencePressure
 
@@ -976,23 +975,23 @@ def test_pressure_solve() -> None:
     )
 
     scale = np.abs(out["dy_dtv"]).max()
-    closure = out["closure"].reshape(2, -1)
-    # Column 0 of the flattened (kz, kx) plane is the mean mode.
-    off_mean = np.abs(np.delete(closure, 0, axis=1))
-    assert off_mean.max() < 1e-11 * scale, (
-        f"the imposed wall closure is not met: {off_mean.max():.2e} "
+    wall = out["wall"].copy()
+    wall[1, 0, 0] = 0.0  # the mean mode's gauge row
+    wall = np.abs(wall).max()
+    assert wall < 1e-11 * scale, (
+        f"wall-normal momentum is not met at the walls: {wall:.2e} "
         f"against a scale of {scale:.2e}"
     )
 
-    neumann = np.abs(out["neumann"]).max()
-    assert neumann > 1e-8 * scale, (
-        "the analytic Neumann condition came out satisfied; the IMM "
-        "closure cannot have been the one imposed"
+    continuity = np.abs(out["continuity"]).max()
+    assert continuity > 1e-8 * scale, (
+        "the acceleration of a set pair came out divergence-free at the "
+        "walls; the pressure was solved with another condition"
     )
     print(
-        "pressure: Poisson + imposed wall closure exact "
-        f"({off_mean.max() / scale:.1e} relative), Neumann residual "
-        f"{neumann / scale:.1e} as expected: OK"
+        "pressure: Poisson + wall-normal momentum exact "
+        f"({wall / scale:.1e} relative), wall divergence of the "
+        f"acceleration {continuity / scale:.1e} as expected: OK"
     )
 
 

@@ -11,10 +11,10 @@ reduce check: ``tests/_lowres.py``):
    on a ``(2, 2)`` mesh, and the resume path refuses it.
 2. **pressure** -- plane Poiseuille and plane Couette (moving walls,
    where only the convective source keeps the mean mode's zero Neumann
-   row exact): the interior Poisson residual and the influence-matrix
-   wall closure `$(D_1\partial_t\hat v)|_w$` of
-   ``_cartesian_pressure.static_pressure`` vanish to round-off on a
-   solenoidal state, and its `$(0, 0)$` profile is
+   row exact): the residuals of the interior Poisson equation and of
+   wall-normal momentum at the walls vanish to round-off for
+   ``_cartesian_pressure.static_pressure`` of a solenoidal state, and
+   its `$(0, 0)$` profile is
    `$-\langle v'^2\rangle$`, the mean `$y$`-momentum balance, to the
    wall-normal truncation.
 3. **kind** -- a replicated real array written by ``write_archive``
@@ -85,7 +85,6 @@ def _pressure_worker(system: str) -> None:
 
     import importlib
 
-    import jax.numpy as jnp
     import numpy as np
 
     from dnsjax.flows.registry import spec_for
@@ -102,28 +101,22 @@ def _pressure_worker(system: str) -> None:
     op = PoissonPressure(flow, fourier)
     p = static_pressure(state, op, fourier, flow)
 
-    # Interior Poisson residual and the influence-matrix closure.
+    # The residuals of the interior Poisson equation and of the
+    # wall-normal momentum equation at the walls.
     n_hat, div_n = convective_nonlinear(state, fourier, flow)
     lap = apply_y_matrix(flow.D2, p) - fourier.k2 * p
     poisson = np.abs(np.asarray((lap - div_n)[1:-1])).max()
     assert poisson < 1e-10 * max(1.0, float(np.abs(div_n).max())), poisson
     v = state[1]
-    dtv = (
+    momentum = np.array(
         n_hat[1]
         - apply_y_matrix(flow.D1, p)
-        + (apply_y_matrix(flow.D2, v) - fourier.k2 * v) / params.phys.re
+        + apply_y_matrix(flow.D2, v) / params.phys.re
     )
-    d1b = flow.D1_bnd
-    closure = np.array(
-        jnp.stack(
-            [
-                jnp.einsum("j,jzx->zx", d1b[0], dtv),
-                jnp.einsum("j,jzx->zx", d1b[-1], dtv),
-            ]
-        )
-    )
-    closure[:, 0, 0] = 0.0  # vacuous at the mean mode (M = 0)
-    assert np.abs(closure).max() < 1e-9, np.abs(closure).max()
+    momentum[-1, 0, 0] = 0.0  # the mean mode's gauge row
+    wall = np.abs(momentum[[0, -1]]).max()
+    # The interior value is the acceleration, O(1) on this set field.
+    assert wall < 1e-9 * np.abs(momentum).max(), wall
 
     # The mean mode: -<v'^2>, the pair weight 2 at k_x > 0.  The gap
     # is the wall-normal truncation of the discrete balance (1.0e-3 at

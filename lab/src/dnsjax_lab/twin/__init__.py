@@ -14,8 +14,8 @@ registers the ``[twin]`` extension at import).
   (component masks, energies, the 27-term budget, ``(k_z, k_x)``
   spectra, and the wall-normal-resolved spectra and spectral budget
   that supersede the three-bin split) and :mod:`dnsjax_lab.twin.pressure`
-  (the difference-field pressure, on the IMM's own wall closure; the
-  one budget term that a `$y$`-resolved balance cannot omit).
+  (the difference-field pressure, with wall-normal momentum at the
+  walls; the one budget term that a `$y$`-resolved balance cannot omit).
 - The writers: :mod:`dnsjax_lab.twin.spectra` (``twin_spectra*.bin``)
   and :mod:`dnsjax_lab.twin.yspectra` (``twin_yspectra*.bin``,
   ``twin_ybudget.bin``), on the buffered-binary state machine of

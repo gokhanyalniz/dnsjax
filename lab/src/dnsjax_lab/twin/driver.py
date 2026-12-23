@@ -190,8 +190,7 @@ is priced by its cadence alone:
   per-sample transient is the one that is easy to miss.
   *Resident*: :class:`dnsjax_lab.twin.pressure.DifferencePressure`
   holds a second factored banded operator the size of
-  ``flow.Lk_op`` plus its two homogeneous columns, two real
-  `$(N_y, N_{k_z}, N_{k_x})$` fields (its "Cost" section).
+  ``flow.Lk_op`` (its "Cost" section).
   *Transient*: the sample program peaks above the step (measured
   on CPU), so it sets the run's peak;
   ``solver.rhs_transform_chunks = 3`` lowers it.  The figures, what

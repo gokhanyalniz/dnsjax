@@ -55,7 +55,8 @@ A file replaces one of the same name, atomically, so a resume
 rewrites its first sample.  A resumed member's files must agree with
 the configured run on the keys in :data:`_MATCH_KEYS`, checked against
 the newest file in the directory, or the resume is refused rather
-than mixing samples.
+than mixing samples.  The wall condition ``Wp``'s pressure was solved
+with (``pressure_wall_condition``) is one of them.
 """
 
 from __future__ import annotations
@@ -65,6 +66,7 @@ from pathlib import Path
 import numpy as np
 from jax import Array
 
+from dnsjax.geometries.wall_bounded._cartesian_pressure import WALL_CONDITION
 from dnsjax.param_surface import recorded_params_dump
 from dnsjax.parameters import derived_params, params
 from dnsjax.sharding import sharding
@@ -90,6 +92,7 @@ _MATCH_KEYS: tuple[str, ...] = (
     "native_shape",
     "dtype",
     "fields",
+    "pressure_wall_condition",
     "iy",
     "kz_harmonics",
     "kx_harmonics",
@@ -142,6 +145,10 @@ class CubeStore:
             ],
             "dtype": "float64" if params.res.double_precision else "float32",
             "fields": list(self.fields),
+            # What ``Wp`` was solved with; null in the energy cubes.
+            "pressure_wall_condition": (
+                WALL_CONDITION if "Wp" in self.fields else None
+            ),
             "axes": ["field", "wall_distance", "kz", "kx"],
             "ny": params.res.ny,
             "nz": params.res.nz,

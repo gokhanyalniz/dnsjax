@@ -17,8 +17,7 @@ production against the reference *fluctuations* does not).
 
 This module recovers `$\Delta\hat{p}$` so that term is measured.  The
 solve itself -- the Poisson problem on the interior rows and the
-influence-matrix wall closure
-`$(D_1\,\partial_t\Delta\hat v)|_w = 0$` -- is the geometry's
+wall-normal momentum equation at the walls -- is the geometry's
 :class:`~dnsjax.geometries.wall_bounded._cartesian_pressure.PoissonPressure`,
 whose module docstring derives it; nothing in it reads the field's
 nonlinear term except as a source.  The same object serves the
@@ -53,10 +52,8 @@ Cost
 Resident, held for the run -- so it is built only when a consumer is
 enabled (``twin.it_ybudget``, ``twin.it_budget3d``, or ``[lowres]``
 pressure under either reduced-snapshot cadence): one extra factored
-operator the size of ``flow.Lk_op`` plus the two homogeneous columns
-(~12 % on top at ``fd_order = 8``) and ``M_inv``.  Per sample: one
-banded solve and a handful of `$D_1$` matvecs, against the 33 field
-transforms the budget itself costs.
+operator the size of ``flow.Lk_op``.  Per sample: one banded solve,
+against the 33 field transforms the budget itself costs.
 """
 
 from __future__ import annotations
@@ -79,9 +76,8 @@ class DifferencePressure(PoissonPressure):
     r"""The difference field's pressure, and the work it does.
 
     :class:`~dnsjax.geometries.wall_bounded._cartesian_pressure.PoissonPressure`
-    -- the factored operator, its homogeneous columns and the wall
-    closure's influence matrix, built once -- plus the two readings
-    the twin budget makes of the pressure it solves for.  Registered
+    -- the factored operator, built once -- plus the two readings the
+    twin budget makes of the pressure it solves for.  Registered
     as a pytree in its own right (registration is per class); its
     fields are the base class's.
     """
@@ -125,35 +121,33 @@ class DifferencePressure(PoissonPressure):
         work = sum((jnp.conj(delta[i]) * grad[i]).real for i in range(3))
         return -work * (fourier_.k_metric / derived_params.volume_fac)
 
-    def neumann_residual(
+    def continuity_residual(
         self,
         delta: Array,
         p_hat: Array,
         n_y: Array,
         flow_: CartesianFlow,
-    ) -> Array:
-        r"""The wall residual of the analytic Neumann condition.
+        fourier_: Fourier,
+    ) -> tuple[Array, Array]:
+        r"""The wall divergence of the acceleration *p_hat* leaves.
 
-        `$(D_1\Delta\hat p - \hat{\mathcal N}_y - Re^{-1}D_2\Delta\hat
-        v)|_w$`, the condition the IMM closure does *not* impose, as a
-        wall-normal truncation diagnostic: it must shrink with
-        ``res.ny``.  Shape ``(2, Nkz, Nkx)`` complex, walls
-        ``[bottom, top]``.
+        `$(D_1\,\partial_t\Delta\hat v)|_w$` with
+        `$\partial_t\Delta\hat v = \hat{\mathcal N}_y - D_1\Delta\hat p +
+        Re^{-1}(D_2 - k^2)\Delta\hat v$`: the wall condition the solve
+        does *not* impose.  On a difference the dynamics produced it is
+        a wall-normal truncation diagnostic, which must shrink with
+        ``res.ny``; on one that was only just set it is `$O(1)$` (the
+        geometry module, "Wall condition: wall-normal momentum").
 
-        The `$y$`-momentum equation at a wall, where
-        `$\partial_t\Delta\hat v = \Delta\hat v = 0$`, gives
-        `$(\partial_y\Delta\hat p)|_w = \hat{\mathcal N}_y|_w +
-        Re^{-1}(D_2\Delta\hat v)|_w$`.  Every term of the convective
-        `$\mathcal{N}$` carries a velocity factor that no-slip kills,
-        so `$\hat{\mathcal N}_y|_w$` is machine-zero; it is subtracted
-        all the same, so the residual is the condition's for any
-        source.
+        Returns it, ``(2, Nkz, Nkx)`` complex, walls ``[bottom, top]``,
+        and `$D_1\,\partial_t\Delta\hat v$` on every row, the scale to
+        measure it against.
         """
-        d1 = flow_.D1_bnd
-        d2v = apply_y_matrix(flow_.D2, delta[1]) / params.phys.re
-        return jnp.stack(
-            [
-                jnp.einsum("j,jzx->zx", d1[0], p_hat) - n_y[0] - d2v[0],
-                jnp.einsum("j,jzx->zx", d1[-1], p_hat) - n_y[-1] - d2v[-1],
-            ]
+        v = delta[1]
+        dtv = (
+            n_y
+            - apply_y_matrix(flow_.D1, p_hat)
+            + (apply_y_matrix(flow_.D2, v) - fourier_.k2 * v) / params.phys.re
         )
+        dy_dtv = apply_y_matrix(flow_.D1, dtv)
+        return dy_dtv[jnp.array([0, -1])], dy_dtv

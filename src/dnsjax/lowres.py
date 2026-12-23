@@ -20,7 +20,7 @@ A format-6 snapshot (:mod:`dnsjax.snapshot`), read by
 - ``pressure/`` (optional): one component, the static pressure
   perturbation `$p'$` of a state or the difference `$\Delta p$`
   (:func:`dnsjax.analysis.read_pressure`; the metadata ``pressure``
-  entry says which, and the gauge);
+  entry says which, its wall condition and the gauge);
 - metadata describing the **reduced** field: ``native_shape``, the
   wall-normal grid it lives on, and a parameter dump whose ``res`` is
   the reduced resolution under the flow's public names -- what every
@@ -207,12 +207,14 @@ class LowResWriter:
         self.pressure = None
         if lo.pressure and self.system in cartesian_systems:
             from .geometries.wall_bounded._cartesian_pressure import (
+                WALL_CONDITION,
                 PoissonPressure,
             )
             from .geometries.wall_bounded.cartesian import fourier
 
             self._flow = flow_hook(self.system, "flow")
             self._fourier = fourier
+            self.wall_condition = WALL_CONDITION
             self.pressure = (
                 pressure_op
                 if pressure_op is not None
@@ -308,6 +310,7 @@ class LowResWriter:
                 "kind": "static",
                 "of": pressure_note or field,
                 "gauge": "the (0, 0) mode is zero at the upper wall",
+                "wall_condition": self.wall_condition,
             }
         extra |= extra_meta or {}
         reduced_p = None

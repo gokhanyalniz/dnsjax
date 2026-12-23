@@ -1,11 +1,11 @@
-r"""Static pressure of a Cartesian wall-bounded field, on the IMM closure.
+r"""Static pressure of a Cartesian wall-bounded field.
 
 The default `$v$`-`$\omega_y$` step (``res.consistent_imm``) never forms
 a pressure, and the legacy primitive step works with the
 Crank-Nicolson-weighted head of its rotational self-advection,
-`$p' + |\mathbf{u}'|^2/2$`.  This module recovers the
-instantaneous **static** pressure of a stored field from the field
-alone, consistently with the discrete dynamics that produced it: the
+`$p' + |\mathbf{u}'|^2/2$`.  This module is a diagnostic beside the
+step: it recovers the instantaneous **static** pressure of a stored
+field from the field alone, the one Navier-Stokes gives it: the
 perturbation pressure `$p'$` of one state, which the reduced-resolution
 snapshots of :mod:`dnsjax.lowres` store, or the difference pressure
 `$\Delta p$` of two states (:func:`convective_nonlinear` with a
@@ -44,56 +44,47 @@ a velocity factor that no-slip kills, so `$\hat{\mathcal{N}}_y|_w =
 0$` -- which is what the mean mode's zero Neumann row below assumes.
 The solver's own term vanishes there for the same reason.
 
-Wall closure: the IMM one, not the textbook one
------------------------------------------------
-Two rows are free.  The obvious choice is the analytic Neumann
-condition `$(D_1\hat{p})|_w = \hat{\mathcal{N}}_y|_w +
-Re^{-1}(D_2\hat{v})|_w$` -- the `$y$`-momentum equation at the wall.
-**The influence-matrix method deliberately declines it**:
-:func:`~dnsjax.geometries.wall_bounded._cartesian_primitive_imm._imm_iteration_vp`
-"enforces continuity at the walls" instead, because with a discrete
-operator the analytic condition and discrete continuity are not the
-same constraint.  The default step imposes the discrete condition too
--- `$(D_1\hat v)|_w = 0$`, exactly, at every step -- and the closure
-here is that condition's time derivative.  The reconstructed
+Wall condition: wall-normal momentum
+------------------------------------
+The two wall rows take the `$y$`-momentum equation at the wall, where
+no-slip leaves `$\hat v = \partial_t\hat v = 0$`:
 
 .. math::
-    \partial_t \hat{\mathbf{u}}
-    = \hat{\mathcal{N}} - \nabla\hat{p}
-      + Re^{-1}(D_2 - k^2)\hat{\mathbf{u}}
+    (D_1\hat{p})|_w = \hat{\mathcal{N}}_y|_w
+    + Re^{-1}(D_2\hat{v})|_w .
 
-is divergence-free on the interior rows by the equation above, so the
-two free rows ask the same of it at the walls,
-`$(D_1\,\partial_t\hat{v})|_{w} = 0$` (no-slip holds for all `$t$`, so
-the wall-parallel components of `$\partial_t\mathbf{u}$` vanish
-there).  Writing `$\hat{p} = p_P + \alpha_1 p_1 + \alpha_2 p_2$` with
-`$L_k p_P = \hat f$` (wall rows zeroed) and `$L_k p_i = e_i$` (unit
-wall data) makes that residual affine in `$\alpha$`:
+It is the pressure's condition for **any** solenoidal no-slip field,
+one that was only just set (a random start, a state to which a
+perturbation was added) included.
 
-.. math::
-    M_{ji} = \bigl(D_1 D_1 p_i\bigr)\big|_{w_j}, \qquad
-    M\alpha = \bigl(D_1 r - D_1 D_1 p_P\bigr)\big|_{w},
-    \qquad r = \hat{\mathcal{N}}_y
-      + Re^{-1}(D_2 - k^2)\hat{v} .
-
-The Schur-complement structure of
-:func:`~dnsjax.geometries.wall_bounded._cartesian_primitive_imm.derive_homogeneous_data`,
-but cheaper -- no velocity is stepped, so no Helmholtz solve enters:
-`$p_1$`, `$p_2$` and `$M^{-1}$` are built once, and a sample costs
-one banded solve.  Right under either ``res.consistent_imm``: both
-schemes deliver discrete continuity at the walls (the default delivers
-it everywhere).  The analytic condition then supplies an independent
-truncation diagnostic, which a consumer may report.
+The time step has another condition at the wall, and this one does not
+replace it.  Its influence matrix imposes `$(D_1\hat v)|_w = 0$` on the
+**new velocity**, adjusting velocity and pressure together
+(:func:`~dnsjax.geometries.wall_bounded.cartesian._imm_iteration_vw`).
+Here the velocity is given and only `$\hat p$` is free.  Continuity
+could then be asked of the acceleration alone,
+`$(D_1\,\partial_t\hat v)|_w = 0$`, which holds where the
+wall-parallel acceleration `$\mathcal{N} - \nabla p +
+Re^{-1}\nabla^2\mathbf{u}$` vanishes at the wall.  In a field the
+dynamics produced it does, and the two conditions agree up to
+truncation; a set field does not balance it, and its flow meets no-slip
+through a wall layer of thickness `$\sqrt{t/Re}$`.  A wall-parallel
+acceleration `$a$` left at the wall changes `$Re^{-1}D_2\hat v$` by
+`$O(k a\sqrt{t/Re})$` across that layer, which vanishes as `$t \to
+0^+$`, but the condition on the acceleration by `$O(k a)$` at once: its
+pressure is off by `$O(1)$` until the layer has spread and the grid
+resolves it (measured: Design notes, "The two wall conditions").  The
+residual of the unused condition is a truncation diagnostic on a
+developed field, which a consumer may report.
 
 The mean mode
 -------------
 `$\hat v \equiv 0$` at `$(k_z, k_x) = (0,0)$` (continuity plus no-slip)
 and `$k^2 = 0$` is the one singular system, so ``build_poisson_operator``
-swaps that mode's upper Neumann row for a Dirichlet pin: both
-homogeneous columns are harmonic, `$M \equiv 0$`, ``m_inv`` zeroes to
-pick `$\alpha = 0$`, and the mean pressure is what the interior
-equation and the zero Neumann row at the lower wall determine, in the
-gauge `$\hat p_{00} = 0$` at the upper wall.  Continuously that is
+swaps that mode's upper Neumann row for a Dirichlet pin.  Its wall data
+are zero in both rows: the lower one is the condition above, whose
+right-hand side vanishes there, and the upper one the gauge
+`$\hat p_{00} = 0$`.  Continuously the mean pressure is
 `$\bar p'(y) = -\langle v'^2\rangle_{xz}(y)$` for a perturbation (the
 mean `$y$`-momentum balance, and `$\langle v'^2\rangle = 0$` at both
 walls).  The mean pressure *gradient* is not here: it is the driving,
@@ -101,18 +92,41 @@ a uniform body force, which ``stats.dat`` records.
 
 Design notes
 ------------
-**Cost.**  Resident, held for the run: one extra factored operator the size of
-``flow.Lk_op`` and the two real `$(N_y, N_{k_z}, N_{k_x})$` columns --
-some 12 % on top at ``fd_order = 8``.  Build it only when a consumer
-is enabled.  Per sample, :func:`static_pressure` takes 15 single-field
-transforms (:func:`convective_nonlinear`) and one banded solve, and a
-difference pressure 30 (the same function with a reference).  Their
-peak transients, read from XLA's buffer assignment of the compiled
-program (``memory_analysis()``): 13 / 11 and 16 / 17 padded
-physical components at ``solver.rhs_transform_chunks`` 1 / 3, below
-the time step's own on CPU (22 / 20 iterative-CN), so a ``[lowres]``
-pressure sample does not set a CPU run's peak.  A GPU schedules its
-own.
+**Cost.**  Resident for the run: one more factored operator, the size of
+``flow.Lk_op``, so it is built only when something uses it.  Per sample,
+:func:`static_pressure` takes 15 single-field transforms
+(:func:`convective_nonlinear`) and one banded solve, a difference
+pressure 30 transforms.  Their peak temporaries (``memory_analysis()`` of
+the compiled program) are 13 and 16 padded physical components (11 and
+17 at ``solver.rhs_transform_chunks = 3``), below the CPU time step's own
+(22, or 20), so a ``[lowres]`` pressure sample does not set a CPU run's
+peak.  A GPU schedules its own.
+
+**The two wall conditions.**  The primitive influence-matrix step
+(``res.consistent_imm = false``) forms a pressure, its head less
+`$|\mathbf{u}'|^2/2$` being the static one of the step.  The largest
+relative distance of the diagnostic from it, with each wall condition,
+for plane Poiseuille flow at Re 1000 from a random start (12 x 12 modes, a
+4 x 2 box, Crank-Nicolson at 1/2, the mean mode excluded):
+
+=======  ============  =======  =============  ===========
+`$N_y$`  `$\Delta t$`  t        continuity     momentum
+=======  ============  =======  =============  ===========
+49       0.002         0.002    0.89           2.1e-3
+49       0.002         0.02     1.1            1.1e-2
+49       0.002         0.4      3.5e-2         3.2e-3
+49       0.05          0.05     1.2            2.5e-3
+49       0.05          3        2.2e-2         1.8e-3
+97       1e-5          1e-5     0.78           4.1e-4
+97       0.002         0.002    0.31           1.7e-4
+97       0.002         0.02     1.5e-2         2.7e-5
+97       0.002         0.4      1.7e-5         1.6e-5
+=======  ============  =======  =============  ===========
+
+Momentum meets the step's pressure from the first step on, and is the
+closer of the two at every time; the other condition (rejected) also
+needs a second derivative of the pressure at the wall and two more
+resident fields.  The default step forms no pressure to compare with.
 """
 
 from __future__ import annotations
@@ -124,7 +138,7 @@ from jax import numpy as jnp
 
 from ...fft import chunked_transform
 from ...parameters import params
-from ...sharding import register_dataclass_pytree, sharding
+from ...sharding import register_dataclass_pytree
 from ...solvers import DenseJAXSolver, PerModeBandedPallasOperator
 from ._base import (
     apply_y_matrix,
@@ -136,33 +150,30 @@ from ._base import (
 )
 from .cartesian import CartesianFlow, Fourier, build_poisson_operator
 
+#: The wall condition of every pressure solved here, as the files that
+#: hold one (or its work) record it.
+WALL_CONDITION: str = "wall-normal momentum"
+
 
 @register_dataclass_pytree
 @dataclass(init=False)
 class PoissonPressure:
-    r"""The factored Poisson problem and its two homogeneous columns.
+    r"""The factored Poisson problem of the pressure.
 
-    Construction factors the Neumann Poisson operator and derives the
-    two homogeneous columns and the `$2\times2$` influence matrix --
-    all field-independent, all done once.  Hold one instance for the
-    run (its cost: the module's Design notes).
+    Construction factors the Neumann Poisson operator, which is
+    field-independent.  Hold one instance for the run (its cost: the
+    module's Design notes).
 
     A **pytree**, like the flow and solver dataclasses it is built
-    from: every field is a global multi-device array, so the jitted
+    from: its factors are global multi-device arrays, so the jitted
     callers take it as an *argument*, never as a ``static_argnames``
     entry (why: ``sharding.register_dataclass_pytree``).
     """
 
     op: DenseJAXSolver | PerModeBandedPallasOperator
-    p1: Array
-    p2: Array
-    m_inv: Array
 
     def __init__(self, flow_: CartesianFlow, fourier_: Fourier) -> None:
         self.op = build_poisson_operator(flow_, fourier_)
-        self.p1, self.p2, self.m_inv = _homogeneous_columns(
-            self.op, flow_, fourier_
-        )
 
     def solve(
         self,
@@ -184,8 +195,7 @@ class PoissonPressure:
             `$\widehat{\nabla\cdot\mathcal{N}}$`, ``(Ny, Nkz, Nkx)``.
         n_y:
             `$\hat{\mathcal{N}}_y$`, the wall-normal component of the
-            nonlinear term, same shape.  Needed only for the wall
-            closure's residual.
+            nonlinear term, same shape.  Only its wall rows are read.
         flow_, fourier_:
             The geometry singletons.
 
@@ -195,88 +205,15 @@ class PoissonPressure:
             `$\hat{p}$`, ``(Ny, Nkz, Nkx)`` complex, gauge-pinned at
             the mean mode (module docstring).
         """
-        p_part = self.op.solve(div_n.at[0].set(0.0).at[-1].set(0.0))
-        v = field[1]
-        # `$r = \hat{\mathcal{N}}_y + Re^{-1}(D_2 - k^2)\hat v$`
-        r = (
-            n_y
-            + (apply_y_matrix(flow_.D2, v) - fourier_.k2 * v) / params.phys.re
+        # The wall rows of `$D_2\hat v$`; `$k^2\hat v$` is zero there.
+        ends = jnp.array([0, -1])
+        wall = (
+            n_y[ends]
+            + jnp.einsum("ij,jzx->izx", flow_.D2.dense[ends], field[1])
+            / params.phys.re
         )
-        # `$b_j = (D_1 r)|_{w_j} - (D_1 D_1 p_P)|_{w_j}$`: one `$D_1$`
-        # on `$r$` (read at the wall row), two on the pressure, since
-        # the pressure enters `$\partial_t\hat v$` already
-        # differentiated.
-        g = apply_y_matrix(flow_.D1, p_part)
-        d1 = flow_.D1_bnd
-        b = jnp.stack(
-            [
-                jnp.einsum("j,jzx->zx", d1[0], r - g),
-                jnp.einsum("j,jzx->zx", d1[-1], r - g),
-            ],
-            axis=-1,
-        )
-        alpha = jnp.einsum("zxab,zxb->zxa", self.m_inv, b)
-        return p_part + alpha[..., 0] * self.p1 + alpha[..., 1] * self.p2
-
-
-@jit
-def _homogeneous_columns(
-    op: DenseJAXSolver | PerModeBandedPallasOperator,
-    flow_: CartesianFlow,
-    fourier_: Fourier,
-) -> tuple[Array, Array, Array]:
-    r"""``(p1, p2, m_inv)`` of :class:`PoissonPressure`, one program.
-
-    Run eagerly, the two solves' ``shard_map`` bodies and every
-    operation here would each compile on their own.
-    """
-    zeros = jnp.zeros(
-        sharding.spec_shape,
-        dtype=sharding.float_type,
-        out_sharding=sharding.spec_scalar_shard,
-    )
-    # `$L_k p_i = e_i$`: unit Neumann data at wall `$i$`, no interior
-    # source.  Real operator, real data, real columns.
-    p1 = op.solve(zeros.at[0].set(1.0))
-    p2 = op.solve(zeros.at[-1].set(1.0))
-
-    d1 = flow_.D1_bnd
-    dd1 = apply_y_matrix(flow_.D1, p1)
-    dd2 = apply_y_matrix(flow_.D1, p2)
-    m00 = jnp.einsum("j,jzx->zx", d1[0], dd1)
-    m01 = jnp.einsum("j,jzx->zx", d1[0], dd2)
-    m10 = jnp.einsum("j,jzx->zx", d1[-1], dd1)
-    m11 = jnp.einsum("j,jzx->zx", d1[-1], dd2)
-    # At `$k^2 = 0$` both columns are harmonic, so `$M \equiv 0$` and
-    # every `$\alpha$` is admissible (the residual it would correct is
-    # identically zero there: `$\hat{v} = 0$`).  Zero ``M_inv`` to pick
-    # `$\alpha = 0$`, keeping the regular branch NaN-free before the
-    # selection -- the ``derive_homogeneous_data`` idiom.  Padding modes
-    # carry nonzero placeholder `$k^2$` and take the regular branch;
-    # their values are inert.
-    is_mean = fourier_.mean_mask[0]
-    det = m00 * m11 - m01 * m10
-    safe = jnp.where(is_mean, 1.0, det)
-    m_inv = jnp.stack(
-        [
-            jnp.stack(
-                [
-                    jnp.where(is_mean, 0.0, m11 / safe),
-                    jnp.where(is_mean, 0.0, -m01 / safe),
-                ],
-                axis=-1,
-            ),
-            jnp.stack(
-                [
-                    jnp.where(is_mean, 0.0, -m10 / safe),
-                    jnp.where(is_mean, 0.0, m00 / safe),
-                ],
-                axis=-1,
-            ),
-        ],
-        axis=-2,
-    )
-    return p1, p2, m_inv
+        wall = jnp.where(fourier_.mean_mask, 0.0, wall)
+        return self.op.solve(div_n.at[ends].set(wall))
 
 
 def mean_advect(prof: Array, field: Array, kx: Array, kz: Array) -> Array:
