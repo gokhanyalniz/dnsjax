@@ -1553,7 +1553,7 @@ def _hk_vw_bands(
     assembled band costs one transient of the band's own shape and no
     persistent storage.
     """
-    p_band = flow_.Lk_op.L.shape[1]
+    p_band = flow_.Lk_op.half_bandwidth
     kz2_s = fourier_.kz2[0, ..., None]
     mean_s = fourier_.mean_mask[0, ..., None]  # (Nm, Nkz, 1)
     m_s = fourier_.m[0, ..., None]

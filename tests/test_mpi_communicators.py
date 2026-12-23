@@ -144,15 +144,24 @@ def _child(part: str) -> None:
         emit(case, "ok", note or "")
 
     def band_on(mesh: Mesh, spec: P) -> jax.Array:
-        # Diagonally dominant, so the no-pivot LU is well posed.
+        # Diagonally dominant, so the no-pivot LU is well posed, and zero
+        # in the slots outside the matrix, as every band is.
         band = np.random.default_rng(0).uniform(-1, 1, (4, 4, 64, 5))
         band[..., 2] += 10.0
+        for i, first in enumerate((2, 1)):
+            band[..., i, :first] = band[..., -1 - i, 5 - first :] = 0.0
         return sharding.distribute(band, NamedSharding(mesh, spec))
 
     @jax.jit
     def maxima(a_band: jax.Array) -> tuple[jax.Array, jax.Array]:
-        _, _, resid, max_u, max_a = _factor_checked(a_band)
-        return jnp.max(resid), jnp.max(max_u) / jnp.max(max_a)
+        # Two bands, as in a group of operators: independent of each
+        # other, so the runtime spreads them over its threads.
+        measures = [_factor_checked(a)[2:] for a in (a_band, 2.0 * a_band)]
+        resid, max_u, max_a = (
+            jnp.maximum(*(jnp.max(m) for m in pair))
+            for pair in zip(*measures, strict=True)
+        )
+        return resid, max_u / max_a
 
     def in_program(a_band: jax.Array):
         def run() -> str:

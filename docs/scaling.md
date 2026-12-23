@@ -356,7 +356,10 @@ problem too small to matter, about 0.65 GiB per rank at `(2, 64)` and
 problem's own share. On the production run measured there, a rank held
 about 1.1 GiB besides its share of the problem's 93.5 GiB while stepping
 at `(128, n)` (0.9 GiB at `(64, 2n)`) on up to 16 nodes, and more
-beyond: 1.2 GiB at 32 nodes and 1.3 at 64. One process on the first node
+beyond: 1.2 GiB at 32 nodes and 1.3 at 64. (Those runs stored the banded
+factors whole; [trimmed](design/solvers.md#the-structural-zeros-of-the-factors),
+as a CPU run stores them, the problem's share is estimated at 0.7 of
+that.) One process on the first node
 held some 70 KiB more per rank of the job on top (0.57 GiB more at 8192
 ranks). What sets that footprint is the grid: the per-node peaks there
 (shared pages counted once) fit 0.47 GiB per rank plus 3.4 MiB for each

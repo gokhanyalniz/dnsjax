@@ -30,8 +30,16 @@ $2p + 3$ shifted slices, x1.03 at the first size and **x0.85** at the last,
 because half of those terms multiply the zeros outside an interior row's
 stencil and the fused pad turns every read into a bounds-checked select.
 Splitting off the wall rows (`dnsjax.fd.stencil_decomposition`) removes both.
-Promoting a real band to complex, instead of applying it to the two parts, cost
-a further ~10 % of the step at the first size.
+Promoting a real band to complex cost a further ~10 % of the step at the first
+size.
+
+The table's stencil ran on the real and the imaginary part of a complex field
+apart, which copied each out first. One pass over the complex field, each
+product keeping its band real, shortens the step (one thread of an Apple M5,
+three alternating pairs each) to x0.96-0.97 on plane Poiseuille `10x385x320`
+(x0.94-0.97 under `cnab2`), x0.92-0.93 on the pipe `10x192x320`, x0.92-0.96 on
+the pipe and x0.93-0.96 on Taylor-Couette at `64x65x64`, and leaves plane
+Couette there unchanged (x0.97-1.02), at the same memory.
 
 ### One collective for several mean modes
 

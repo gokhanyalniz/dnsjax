@@ -29,4 +29,4 @@ paths:
 - The kernel's `custom_vjp` is checked against the two portable
   sweeps, `_banded_solve_batched` (mode-outer) and
   `_banded_solve_mode_inner` (the CPU solve), which differentiate
-  through their own `lax.scan`. Never route either through the rule.
+  through their own loops. Never route either through the rule.

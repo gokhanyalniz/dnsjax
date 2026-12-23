@@ -39,7 +39,7 @@ docstring; do not re-derive it elsewhere.  The two pure-JAX sweeps,
 the mode-outer :func:`_banded_solve_batched` and the mode-inner
 :func:`_banded_solve_mode_inner` (the CPU solve, which
 ``solver.pallas_kernel = False`` selects on a GPU), are left
-differentiating through their own ``lax.scan`` **deliberately**: they
+differentiating through their own loops **deliberately**: they
 are the independent references the custom rule is checked against
 (``test_pallas_adjoint_matches_portable_sweep``), so neither may be
 replaced by a call into the rule.
@@ -49,11 +49,13 @@ Complex right-hand sides
 All operators here are **real**; only the RHS may be complex.  To
 avoid promoting the (large) factors to complex on every solve --
 which `jax.scipy.linalg.lu_solve` would do, tripling the factor
-memory traffic and doubling the triangular-solve FLOPs -- a complex
-RHS is split into a real array with a re/im axis of length 2 and
-solved as two real RHS columns, then recombined: a trailing axis for
+memory traffic and doubling the triangular-solve FLOPs -- the CPU
+sweep multiplies element by element, where JAX keeps a real factor
+real, and the dense LU and the Pallas kernel split a complex
+RHS into a real array with a re/im axis of length 2,
+solve two real RHS columns, and recombine: a trailing axis for
 the dense LU (`$\ldots, N_y$` complex `$\to \ldots, N_y, 2$` real),
-axis 1 of the mode-inner banded RHS (`$N_y, N_{k_z}, N_{k_x} \to
+axis 1 of the kernel's mode-inner RHS (`$N_y, N_{k_z}, N_{k_x} \to
 N_y, 2, N_{k_z}, N_{k_x}$`, :func:`_banded_mode_solve`).  The split
 and merge are single fused elementwise passes over the RHS, far
 cheaper than the factor-sized conversion they replace.  The dense
@@ -77,9 +79,11 @@ import math
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import partial
+from typing import NamedTuple
 
 import jax
 import jax.scipy.linalg as sla
+import numpy as np
 from jax import Array, lax, shard_map
 from jax import numpy as jnp
 from jax.lax import linalg as lax_linalg
@@ -293,18 +297,18 @@ class DenseJAXSolver:
 
 
 def _lu_row(
-    a: Array, i: Array, window: tuple[Array, ...]
+    a: Array, i: Array, n: int, window: tuple[Array, ...]
 ) -> tuple[Array, Array]:
-    r"""Row *i* of the no-pivot banded LU, every mode at once.
+    r"""Row *i* of *n* of the no-pivot banded LU, every mode at once.
 
-    *a* is the operator's row, ``a[d] = A[i, i-p+d]`` (``(2p+1, ...)``,
-    out-of-range entries zero); ``window[e]`` is row ``i-p+e`` of ``U``
-    (zero before row 0).  Returns ``(L[i], U[i])``, ``(p, ...)`` and
-    ``(p+1, ...)``.  A column left of the matrix (``i - p + d < 0``) is
-    masked to an exact zero rather than divided into, so the leading
-    rows never form ``0/0``; a zero pivot still yields non-finite
-    factors, which :func:`_build_pallas_operator` reports as a
-    breakdown.
+    *a* is the operator's row, ``a[d] = A[i, i-p+d]`` (``(2p+1, ...)``);
+    ``window[e]`` is row ``i-p+e`` of ``U`` (zero before row 0).  Returns
+    ``(L[i], U[i])``, ``(p, ...)`` and ``(p+1, ...)``.  A column outside
+    the matrix is an exact zero in both, whatever *a* holds there: the
+    leading rows never form ``0/0``, and the CPU sweep, which reads some
+    row of the solution for every slot, relies on it.  A zero pivot
+    still yields non-finite factors, which
+    :func:`_build_pallas_operator` reports as a breakdown.
     """
     p = len(window)
     # L[i, j] with j = i-p+d, d = 0..p-1; U[i-p+e, j] sits at offset
@@ -325,7 +329,7 @@ def _lu_row(
         s = a[p + d]
         for e in range(d, p):
             s = s - lrow[e] * window[e][p + d - e]
-        urow.append(s)
+        urow.append(jnp.where(i + d < n, s, 0.0))
     return jnp.stack(lrow), jnp.stack(urow)
 
 
@@ -355,9 +359,9 @@ def _banded_factor_mode_inner(a_band: Array) -> tuple[Array, Array]:
     place (:func:`_band_row`), updates them all at once
     (:func:`_lu_row`) and writes the factor rows into the loop-carried
     outputs; the previous ``p`` rows of ``U`` ride along as a tuple
-    window (the pattern of :func:`_banded_solve_mode_inner`).  Reading
-    the rows in place keeps the factorization fast and its temporaries
-    small (Design notes: "Factorizing in the stored layout").
+    window.  Reading the rows in place keeps the factorization fast and
+    its temporaries small (Design notes: "Factorizing in the stored
+    layout").
     """
     N = a_band.shape[-2]
     p = (a_band.shape[-1] - 1) // 2
@@ -370,7 +374,7 @@ def _banded_factor_mode_inner(a_band: Array) -> tuple[Array, Array]:
 
     def body(i, carry):
         L, U, window = carry
-        lrow, urow = _lu_row(_band_row(a_band, i), i, window)
+        lrow, urow = _lu_row(_band_row(a_band, i), i, N, window)
         L = lax.dynamic_update_index_in_dim(L, lrow, i, 0)
         U = lax.dynamic_update_index_in_dim(U, urow, i, 0)
         return L, U, (*window[1:], urow)
@@ -460,60 +464,162 @@ def _banded_solve_batched(L: Array, U: Array, b: Array, p: int) -> Array:
     return jnp.moveaxis(xs[::-1], 0, -2)  # (..., N, k)
 
 
-def _banded_solve_mode_inner(L: Array, U: Array, b: Array, p: int) -> Array:
+def _forward_rows(L: Array, y: Array, first: int, axis: int) -> Array:
+    r"""Forward-substitute the rows *L* holds, in place on *y*.
+
+    Row ``j`` of *L*, ``(rows, ..., q, Nkz, Nkx)``, is the operator's row
+    ``i = first + j`` and holds `$L_{i, i-q+d}$` in band slot ``d``; the
+    wall-normal axis of *y* is *axis*, and its rows before *first* are
+    solved.  A band slot left of the matrix is a constant zero, so the
+    clamped row that a dynamic index reads for it adds nothing, and the
+    cotangent reverse mode forms for it reaches nothing.
+    """
+    q = L.shape[-3]
+
+    def body(j: Array, y: Array) -> Array:
+        i = first + j
+        li = lax.dynamic_index_in_dim(L, j, 0, keepdims=False)
+        yi = lax.dynamic_index_in_dim(y, i, axis, keepdims=False)
+        for d in range(q):
+            solved = lax.dynamic_index_in_dim(
+                y, i - q + d, axis, keepdims=False
+            )
+            yi = yi - li[..., d, :, :] * solved
+        return lax.dynamic_update_index_in_dim(y, yi, i, axis)
+
+    return lax.fori_loop(0, L.shape[0], body, y)
+
+
+def _backward_rows(U: Array, x: Array, first: int, axis: int) -> Array:
+    r"""Back-substitute the rows *U* holds, last row first, in place on *x*.
+
+    The mirror of :func:`_forward_rows`: row ``j`` of *U*,
+    ``(rows, ..., q + 1, Nkz, Nkx)``, is the operator's row
+    ``i = first + j`` and holds `$U_{i, i+d}$` in slot ``d``, the plain
+    diagonal first; the rows of *x* after the last one are solved.
+    """
+    n = U.shape[0]
+    q = U.shape[-3] - 1
+
+    def body(t: Array, x: Array) -> Array:
+        j = n - 1 - t
+        i = first + j
+        ui = lax.dynamic_index_in_dim(U, j, 0, keepdims=False)
+        xi = lax.dynamic_index_in_dim(x, i, axis, keepdims=False)
+        for d in range(1, q + 1):
+            solved = lax.dynamic_index_in_dim(x, i + d, axis, keepdims=False)
+            xi = xi - ui[..., d, :, :] * solved
+        xi = xi / ui[..., 0, :, :]
+        return lax.dynamic_update_index_in_dim(x, xi, i, axis)
+
+    return lax.fori_loop(0, n, body, x)
+
+
+def _banded_solve_mode_inner(
+    L: Array,
+    U: Array,
+    b: Array,
+    L_end: Array | None = None,
+    U_end: Array | None = None,
+    axis: int = 0,
+) -> Array:
     r"""Banded forward/back substitution on mode-inner arrays (CPU).
 
-    The pure-JAX sweep a run takes off the kernel path
-    (:func:`_banded_mode_solve`).  It reads the factors in the layout
-    :class:`PerModeBandedPallasOperator` stores them in, so a solve
-    touches no factor copy: the scans walk the leading `$N_y$` axis,
-    and every step updates a whole ``(k, Nkz, Nkx)`` mode block at once.
-    The recurrence is the kernel's (:func:`_banded_kernel_call`) over
-    the whole plane rather than one tile, with the ``U`` diagonal
-    stored plain and therefore divided by.  The back substitution scans
-    in reverse instead of reversing its operands, and the ``p``-deep
-    window is a tuple carry, so no step copies it.  The scans are not
-    unrolled (Design notes: "No unrolling of the CPU sweep").
+    The pure-JAX sweep a run takes off the kernel path.  It reads the
+    factors as :class:`PerModeBandedPallasOperator` stores them, trimmed
+    (:func:`_trim_factors`) or whole, and overwrites a copy of the
+    right-hand side row by row, each row for all modes and components at
+    once.  Reading the solved rows where they lie, on the complex field,
+    is what makes it fast: no window of previous rows is carried along,
+    and no split into real and imaginary parts or recombination passes
+    over the field (Design notes: "The CPU sweep works in place").
 
     Parameters
     ----------
     L:
-        Strict-lower factor band, ``(N, p, Nkz, Nkx)``:
-        ``L[i, d] = L_{i, i-p+d}``.
+        Strict-lower factor band, ``(rows, q, Nkz, Nkx)``:
+        ``L[i, d] = L_{i, i-q+d}``.  A stacked operator has its family
+        axis second, ``(rows, C, q, Nkz, Nkx)``.
     U:
-        Upper factor band, ``(N, p+1, Nkz, Nkx)``: ``U[i, 0] = U_{i,i}``
-        (plain, not reciprocated), ``U[i, d] = U_{i, i+d}``.
+        Upper factor band, ``(rows, q'+1, Nkz, Nkx)`` (stacked as *L*):
+        ``U_{i, i+d}`` in slot ``d``, the diagonal plain, not
+        reciprocated.
     b:
-        Real right-hand side, ``(N, k, Nkz, Nkx)`` (a complex RHS is
-        carried as ``k = 2`` re/im columns by the caller).
-    p:
-        Half-bandwidth.
+        Right-hand side, real or complex, ``(N, Nkz, Nkx)`` or with one
+        more axis, which a stacked operator pairs with its families and
+        a single one broadcasts over.
+    L_end, U_end:
+        The rows that *L* lacks at the end and *U* at the start, each
+        sweep's last ones, at the full half-bandwidth.  ``None``: *L*
+        and *U* hold every row.
+    axis:
+        The wall-normal axis of *b*: ``0``, or ``1`` for ``(C, N, ...)``.
     """
-    zero = jnp.zeros_like(b[0])  # (k, Nkz, Nkx)
+    y = _forward_rows(L, b, 0, axis)
+    if L_end is not None:
+        y = _forward_rows(L_end, y, L.shape[0], axis)
+    x = _backward_rows(U, y, 0 if U_end is None else U_end.shape[0], axis)
+    return x if U_end is None else _backward_rows(U_end, x, 0, axis)
 
-    # Forward: L y = b (unit lower); window[d] = y[i-p+d], zero before
-    # row 0.
-    def fwd(window, xs):
-        Li, bi = xs  # (p, Nkz, Nkx), (k, Nkz, Nkx)
-        yi = bi
-        for d in range(p):
-            yi = yi - Li[d][None] * window[d]
-        return (*window[1:], yi), yi
 
-    _, y = lax.scan(fwd, (zero,) * p, (L, b))
+class _BandTrim(NamedTuple):
+    """The rows and columns whole factors are cut to.
 
-    # Back: U x = y, i = N-1..0; window[d] = x[i+1+d], zero past the
-    # last row.
-    def back(window, xs):
-        Ui, yi = xs  # (p+1, Nkz, Nkx), (k, Nkz, Nkx)
-        s = yi
-        for d in range(p):
-            s = s - Ui[d + 1][None] * window[d]
-        xi = s / Ui[0][None]
-        return (xi, *window[:-1]), xi
+    ``L`` keeps ``lower`` sub-diagonals but for its last ``lower_rows``
+    rows, ``U`` ``upper`` super-diagonals but for its first
+    ``upper_rows``.  Those rows, which each sweep reaches last, keep the
+    full half-bandwidth.
+    """
 
-    _, x = lax.scan(back, (zero,) * p, (U, y), reverse=True)
-    return x
+    lower: int
+    lower_rows: int
+    upper: int
+    upper_rows: int
+
+
+@jax.jit
+def _row_reach(L: Array, U: Array) -> tuple[Array, Array]:
+    """How far from the diagonal each row of whole factors is nonzero.
+
+    Two ``(N,)`` integer arrays, below (*L*) and above (*U*) the
+    diagonal, over all modes.
+    """
+    p = L.shape[1]
+    below = jnp.arange(p, 0, -1)[None, :, None, None]
+    above = jnp.arange(p + 1)[None, :, None, None]
+    return (
+        jnp.max(jnp.where(L != 0, below, 0), axis=(1, 2, 3)),
+        jnp.max(jnp.where(U != 0, above, 0), axis=(1, 2, 3)),
+    )
+
+
+def _least_trim(below: np.ndarray, above: np.ndarray, p: int) -> _BandTrim:
+    """The trim that stores least, for row reaches (:func:`_row_reach`)."""
+
+    def best(reach: np.ndarray) -> tuple[int, int]:
+        """``(q, rows)`` for one factor, *reach* in the sweep's order."""
+        n = len(reach)
+        choices = []
+        for q in range(1, p + 1):
+            wide = np.flatnonzero(reach > q)
+            rows = n - int(wide[0]) if wide.size else 1
+            choices.append(((n - rows) * (p - q), q, rows))
+        return max(choices)[1:]
+
+    return _BandTrim(*best(below), *best(above[::-1]))
+
+
+@partial(jax.jit, static_argnums=2)
+def _trim_factors(L: Array, U: Array, trim: _BandTrim) -> tuple[Array, ...]:
+    """Whole factors cut to ``(L, U, L_end, U_end)`` (:class:`_BandTrim`)."""
+    p = L.shape[1]
+    n = L.shape[0] - trim.lower_rows
+    return (
+        L[:n, p - trim.lower :],
+        U[trim.upper_rows :, : trim.upper + 1],
+        L[n:],
+        U[: trim.upper_rows],
+    )
 
 
 @partial(jax.jit, static_argnums=1)
@@ -1096,7 +1202,7 @@ def _core_bwd(
 _pallas_banded_solve_core.defvjp(_core_fwd, _core_bwd)
 
 
-# Never set by a run: force :func:`_banded_mode_solve` onto the Pallas
+# Never set by a run: force the solve onto the Pallas
 # kernel branch while tracing on a machine without a GPU (the branch
 # condition is trace-time Python).  Lets the tests, and an offline
 # memory measurement, *lower* the ``shard_map(pallas_call)``
@@ -1111,8 +1217,8 @@ def _kernel_path() -> bool:
     r"""Whether this run solves through the Pallas kernel.
 
     The single predicate behind both the storage choice
-    (:meth:`PerModeBandedPallasOperator.from_mode_inner_factors`) and
-    the solve dispatch (:func:`_banded_mode_solve`), so the two can never
+    (:func:`_pack_banded_factors`) and the solve dispatch
+    (:meth:`PerModeBandedPallasOperator.solve`), so the two can never
     disagree about what the stored factors mean.  Host-side Python
     either way -- the backend is fixed once ``bootstrap`` has run.
 
@@ -1153,10 +1259,8 @@ def _family_axis() -> int:
     - **kernel path:** ``0``, ``(C, N, p, Nkz*, Nkx*)``, the layout the
       kernel's GPU measurements were taken with.  Mapping the
       ``pallas_call`` over the families adds them to the kernel's grid.
-    - **CPU:** ``1``, ``(N, C, p, Nkz, Nkx)``, where the mapped
-      ``lax.scan`` of the sweep wants them; with the families leading,
-      every solve would transpose both factor arrays in full (Design
-      notes: "Stacked factors on CPU").
+    - **CPU:** ``1``, ``(N, C, q, Nkz, Nkx)``: the sweep walks the
+      leading axis, a row of every family at once.
 
     :meth:`PerModeBandedPallasOperator.solve` and
     :func:`_stack_pallas_operators` both read it, so storage and solve
@@ -1166,25 +1270,21 @@ def _family_axis() -> int:
 
 
 def _banded_mode_solve(L: Array, U: Array, rhs: Array) -> Array:
-    r"""Solve one mode-inner banded operator over a ``(Nkz, Nkx)`` block.
+    r"""Solve one banded operator over a ``(Nkz, Nkx)`` block (kernel).
 
     **Local body** of the ``shard_map`` region in
     :meth:`PerModeBandedPallasOperator.solve`: every argument is a
     device-local block (on one device, local = global).  ``L``/``U``
-    are the **mode-inner** factors (``(N, p, nkz*, nkx*)`` /
-    ``(N, p+1, nkz*, nkx*)``) in the per-backend form
-    :meth:`~PerModeBandedPallasOperator.from_mode_inner_factors` stored
-    (the class docstring's table); the branch below and the storage
-    share :func:`_kernel_path`, so they always agree.  ``rhs`` is the
-    **mode-inner** spectral block
-    ``(N, nkz, nkx)`` at the true local plane.  A complex RHS is split
-    into ``k = 2`` real columns (the factors are real), solved, and
-    recombined.
+    are the **mode-inner** factors ``(N, p, nkz*, nkx*)`` /
+    ``(N, p+1, nkz*, nkx*)`` in the kernel's form (the class docstring's
+    table), and ``rhs`` is the **mode-inner** spectral block
+    ``(N, nkz, nkx)`` at the true local plane.  The kernel takes no
+    complex array, so a complex RHS is split into ``k = 2`` real
+    columns, solved, and recombined.
 
-    On both paths the re/im split is the **only** layout touch: stacking
-    the real and imaginary parts on a new axis 1 lands directly in the
-    ``(N, k, Nkz, Nkx)`` layout the kernel and the CPU sweep
-    (:func:`_banded_solve_mode_inner`) both read, with no transpose, and
+    The split is the **only** layout touch: stacking the real and
+    imaginary parts on a new axis 1 lands directly in the
+    ``(N, k, Nkz, Nkx)`` layout the kernel reads, with no transpose, and
     the recombine reads the two columns back.  Because the contract is
     mode-inner the hot path feeds this with no transpose at all; a
     mode-outer contract would round-trip ``(N,Nkz,Nkx) <-> (Nkz,Nkx,N)``
@@ -1194,23 +1294,12 @@ def _banded_mode_solve(L: Array, U: Array, rhs: Array) -> Array:
     The split and recombine stay per solve: carrying the field
     split-real from one solve to the next measured slower (Design notes:
     "No split-real hoist").
-
-    On CPU the sweep is :func:`_banded_solve_mode_inner`, which scans
-    the stored factors as they are (the CPU column of the table): no
-    factor copy, no crop and no un-inversion.  That the stored layout
-    is the kernel's on CPU too, and that the CPU sweep reads it
-    directly, both rest on end-to-end measurements (Design notes:
-    "One stored layout for both backends",
-    "The CPU sweep reads the stored layout", "Stacked factors on CPU").
     """
     p = L.shape[1]
     is_complex = jnp.iscomplexobj(rhs)
     # (N, Nkz, Nkx) complex -> (N, k, Nkz, Nkx) real, re/im on axis 1.
     b = jnp.stack([rhs.real, rhs.imag], axis=1) if is_complex else rhs[:, None]
-    if _kernel_path():
-        x = _pallas_banded_solve(L, U, b, p)  # (N, k, Nkz, Nkx)
-    else:
-        x = _banded_solve_mode_inner(L, U, b, p)
+    x = _pallas_banded_solve(L, U, b, p)  # (N, k, Nkz, Nkx)
     return lax.complex(x[:, 0], x[:, 1]) if is_complex else x[:, 0]
 
 
@@ -1229,15 +1318,16 @@ class PerModeBandedPallasOperator:
     (the ``(k_z, k_x)`` mode axes trailing/innermost, for coalesced GPU
     loads); the solve is the banded substitution over that layout
     (mode-tiled Pallas/Triton on GPU, the pure-JAX
-    :func:`_banded_solve_mode_inner` on CPU).  Build via
-    :meth:`from_mode_inner_factors` from the factors a run computes
-    (:func:`_banded_factor_mode_inner`), or :meth:`from_banded_factors`
-    from mode-outer ones (:func:`_banded_factor`).  The public
+    :func:`_banded_solve_mode_inner` on CPU).  A run builds it through
+    :func:`_build_pallas_operator`; :meth:`from_mode_inner_factors`
+    takes whole factors (:func:`_banded_factor_mode_inner`), and
+    :meth:`from_banded_factors` mode-outer ones
+    (:func:`_banded_factor`).  The public
     ``.solve`` contract takes the **mode-inner** ``(N, Nkz, Nkx)``
     spectral field, the velocity's native layout -- see :meth:`solve`
     for the component-axis dispatch.
 
-    **The layout is shared by both backends; three transforms on top
+    **The layout is shared by both backends; four transforms on top
     of it are per-backend** (:func:`_kernel_path` decides, and is the
     single predicate behind both the storage and the sweep, so the two
     cannot disagree):
@@ -1248,15 +1338,22 @@ class PerModeBandedPallasOperator:
     ``U`` diagonal      reciprocated        plain
     mode plane          whole-tile padded   the true plane
     stacked families    leading axis        after the ``N`` axis
+    structural zeros    stored              trimmed
     ==================  ==================  ====================
 
     A CPU run never reaches the kernel, so both kernel transforms would
-    only be undone again on every solve, and its sweep would transpose
-    family-leading factors on every solve (:func:`_family_axis`; the
-    measurements: Design notes "Per-backend storage",
-    "Stacked factors on CPU").  The two backends therefore share this
-    class, the layout, the factorization and the ``.solve`` skeleton,
-    and differ in exactly those three rows plus the local solve body.
+    only be undone again on every solve (Design notes: "Per-backend
+    storage").
+
+    **Trimmed factors.**  A finite-difference row reaches about half as
+    far from the diagonal in the interior as next to a wall, where the
+    stencil is one-sided, and elimination without pivoting fills nothing
+    outside a row's own reach.  At ``fd_order`` 8 an interior row of the
+    factors has 5 sub- and 4 super-diagonals, against 8 and 8 at the
+    walls, so 40 % of the whole factors are zeros (Design notes: "The
+    structural zeros of the factors").  The rows that need the full
+    half-bandwidth are the last ones each sweep reaches, and they go
+    into arrays of their own, ``L_end`` and ``U_end``.
 
     Attributes
     ----------
@@ -1264,11 +1361,17 @@ class PerModeBandedPallasOperator:
         Strict-lower factor band, mode-inner, ``(N, p, Nkz*, Nkx*)``;
         a stacked operator adds its family axis ``C``
         (:func:`_family_axis`): ``(C, N, p, Nkz*, Nkx*)`` on the kernel
-        path, ``(N, C, p, Nkz, Nkx)`` on CPU.
+        path, ``(N, C, p, Nkz, Nkx)`` on CPU.  Trimmed, it holds the
+        first ``N - e`` rows at a smaller ``p``.
     U:
         Upper factor band, mode-inner, ``(N, p+1, Nkz*, Nkx*)``, with
         ``C`` placed as in *L*; diagonal first, **reciprocated on the
         kernel path only** (plain on CPU -- see the table above).
+        Trimmed, it holds the last ``N - e'`` rows at a smaller ``p``.
+    L_end, U_end:
+        The last ``e`` rows of the lower and the first ``e'`` rows of
+        the upper band at the full half-bandwidth; ``None`` where *L*
+        and *U* are whole.
 
     ``Nkz* x Nkx*`` is the stored mode plane: on the kernel path the
     true plane rounded up to whole Pallas tiles **per device shard** at
@@ -1281,6 +1384,13 @@ class PerModeBandedPallasOperator:
 
     L: Array
     U: Array
+    L_end: Array | None = None
+    U_end: Array | None = None
+
+    @property
+    def half_bandwidth(self) -> int:
+        """The half-bandwidth of the factored band, a static ``int``."""
+        return (self.L if self.L_end is None else self.L_end).shape[-3]
 
     @classmethod
     def from_banded_factors(
@@ -1310,13 +1420,13 @@ class PerModeBandedPallasOperator:
 
         *Li* / *Ui* are ``(N, p, Nkz, Nkx)`` / ``(N, p+1, Nkz, Nkx)``
         at the true mode plane with a plain ``U`` diagonal, as
-        :func:`_banded_factor_mode_inner` returns them -- which is
-        already the CPU storage.
+        :func:`_banded_factor_mode_inner` returns them, which the CPU
+        sweep takes as they are (trimming them is
+        :func:`_pack_banded_factors`').
 
         **The layout is shared by both backends; two transforms on top
-        of it are not.**  These are two rows of the class docstring's
-        table; the third, a stacked operator's family axis, is
-        :func:`_stack_pallas_operators`'.  Only when the run will reach
+        of it are done here**, two rows of the class docstring's table.
+        Only when the run will reach
         the kernel (:func:`_kernel_path`) does this additionally
         reciprocate the ``U`` diagonal -- so the GPU backward sweep
         multiplies instead of dividing, see :func:`_pallas_banded_solve`
@@ -1355,7 +1465,7 @@ class PerModeBandedPallasOperator:
         keep any future **kernel-storage** layout work inside it.
         """
         if not _kernel_path():
-            # CPU storage: the shared layout, plain diagonal, true plane.
+            # The shared layout, plain diagonal, true plane.
             return cls(L=Li, U=Ui)
         bm0 = params.solver.pallas_block_m0
         bm1 = params.solver.pallas_block_m1
@@ -1391,16 +1501,16 @@ class PerModeBandedPallasOperator:
         Pallas kernel stores its factors in, so the GPU path feeds the
         kernel with no transpose (see :func:`_banded_mode_solve`).
 
-        Dispatch: ``L.ndim == 5`` (stacked operators) vmaps over the
-        factors' family axis (:func:`_family_axis`) and the RHS
-        component axis together; ``rhs.ndim == 4`` (shared operator)
-        vmaps over the RHS component axis alone; otherwise a single
-        operator / single RHS.
+        A stacked operator pairs its families with the RHS components; a
+        single operator solves every component of a batched RHS.  The
+        CPU sweep takes the component axis as it comes, and the kernel is
+        ``vmap``-ped over it, and over the factors' family axis
+        (:func:`_family_axis`).
 
         The whole solve is one ``shard_map`` region (mirroring the FFT
         pipeline): the per-mode systems are independent, so each device
         runs the kernel (GPU) or sweep (CPU) on its **local** mode-plane
-        block with zero communication.  The component-``vmap`` dispatch
+        block with zero communication.  The component dispatch
         and all tile pad/crop bookkeeping happen *inside* the body on
         local arrays, where no Explicit-mesh sharding rules apply --
         this is what makes the per-shard factor pre-padding and the
@@ -1419,8 +1529,19 @@ class PerModeBandedPallasOperator:
         """
         ca = component_axis
         fa = _family_axis()
+        ends = (self.L_end, self.U_end)
 
-        def _local(L_l: Array, U_l: Array, rhs_l: Array) -> Array:
+        def _local(
+            L_l: Array,
+            U_l: Array,
+            ends_l: tuple[Array | None, Array | None],
+            rhs_l: Array,
+        ) -> Array:
+            if not _kernel_path():
+                axis = 1 if rhs_l.ndim == 4 and ca == 0 else 0
+                return _banded_solve_mode_inner(
+                    L_l, U_l, rhs_l, *ends_l, axis=axis
+                )
             if L_l.ndim == 5:
                 return jax.vmap(
                     _banded_mode_solve, in_axes=(fa, fa, ca), out_axes=ca
@@ -1446,10 +1567,15 @@ class PerModeBandedPallasOperator:
         return shard_map(
             _local,
             mesh=sharding.mesh,
-            in_specs=(fac_spec, fac_spec, rhs_spec),
+            in_specs=(
+                fac_spec,
+                fac_spec,
+                jax.tree.map(lambda _: fac_spec, ends),
+                rhs_spec,
+            ),
             out_specs=rhs_spec,
             check_vma=False,
-        )(self.L, self.U, rhs)
+        )(self.L, self.U, ends, rhs)
 
 
 @partial(jax.jit, static_argnums=(2, 3))
@@ -1494,33 +1620,37 @@ def _stack_pallas_operators(
     the kernel path, right after the wall-normal axis on CPU.
     """
     axis = _family_axis()
-    return PerModeBandedPallasOperator(
-        L=jnp.stack([o.L for o in ops], axis=axis),
-        U=jnp.stack([o.U for o in ops], axis=axis),
-    )
+    return jax.tree.map(lambda *parts: jnp.stack(parts, axis=axis), *ops)
 
 
 def _pack_banded_factors(
-    factors: list[tuple[Array, Array]],
+    factors: list[tuple[Array, Array]], trim: _BandTrim | None
 ) -> PerModeBandedPallasOperator:
     """Assemble factored band pairs into one Pallas operator.
 
     *factors* are mode-inner pairs, as :func:`_banded_factor_mode_inner`
-    returns them.  One pair becomes a plain operator; several are
-    stacked along the family axis (:func:`_stack_pallas_operators`).
+    returns them, stored whole where *trim* is ``None`` (the kernel path)
+    and cut to it otherwise.  One pair becomes a plain operator; several
+    are stacked along the family axis (:func:`_stack_pallas_operators`).
     Shared tail of the checked
     :func:`_build_pallas_operator` and the unchecked
     :func:`_factor_pallas_operator`.
     """
-    ops = [
-        PerModeBandedPallasOperator.from_mode_inner_factors(L, U)
-        for (L, U) in factors
-    ]
+    if trim is None:
+        ops = [
+            PerModeBandedPallasOperator.from_mode_inner_factors(L, U)
+            for (L, U) in factors
+        ]
+    else:
+        ops = [
+            PerModeBandedPallasOperator(*_trim_factors(L, U, trim))
+            for (L, U) in factors
+        ]
     return ops[0] if len(ops) == 1 else _stack_pallas_operators(*ops)
 
 
 def _factor_pallas_operator(
-    a_bands: list[Array],
+    a_bands: list[Array], like: PerModeBandedPallasOperator
 ) -> PerModeBandedPallasOperator:
     r"""Factor one operator group for the Pallas backend, unchecked.
 
@@ -1529,7 +1659,8 @@ def _factor_pallas_operator(
     operator assembly, with **no** setup-time residual/growth
     verification (no host syncs, no raise) -- so it can run inside
     ``jit``, e.g. the adaptive-``dt`` operator rebuild (the flow
-    builders' ``set_dt``).
+    builders' ``set_dt``).  *like* is the checked operator it replaces,
+    whose storage, trim included, it takes: only shapes are read.
 
     The adaptive setup runs the checked build on the same band
     structure at ``step.dt_max``, where the Helmholtz diagonal
@@ -1542,8 +1673,16 @@ def _factor_pallas_operator(
     then loses digits with no message (Design notes: "Element growth of
     the no-pivot factors").
     """
+    trim = None
+    if like.L_end is not None:
+        trim = _BandTrim(
+            lower=like.L.shape[-3],
+            lower_rows=like.L_end.shape[0],
+            upper=like.U.shape[-3] - 1,
+            upper_rows=like.U_end.shape[0],
+        )
     return _pack_banded_factors(
-        [_banded_factor_mode_inner(A) for A in a_bands]
+        [_banded_factor_mode_inner(A) for A in a_bands], trim
     )
 
 
@@ -1589,13 +1728,11 @@ def _probe_residual(a_band: Array, L: Array, U: Array) -> Array:
     on the band in place, keeping the running maximum, so it makes no
     band-sized temporary.
     """
-    p = L.shape[1]
-    N = L.shape[0]
+    N, p = L.shape[:2]
     # ``ones_like`` a slice of the (mode-sharded) factors so the probe
     # inherits their sharding -- a plain ``jnp.ones`` is replicated and
     # mismatches under the Explicit mesh.
-    ones = jnp.ones_like(L[:, :1])  # (N, 1, Nkz, Nkx)
-    x = _banded_solve_mode_inner(L, U, ones, p)[:, 0]  # (N, Nkz, Nkx)
+    x = _banded_solve_mode_inner(L, U, jnp.ones_like(L[:, 0]))
     xp = jnp.pad(x, [(p, p)] + [(0, 0)] * (x.ndim - 1))
 
     def row(i, worst):
@@ -1692,4 +1829,11 @@ def _build_pallas_operator(
             f"[pallas] {label}: no-pivot banded LU "
             f"(residual {resid:.2e}, growth {growth:.1e})"
         )
-    return _pack_banded_factors([(L, U) for L, U, *_ in checked])
+    factors = [(L, U) for L, U, *_ in checked]
+    if _kernel_path():
+        return _pack_banded_factors(factors, None)
+    # The group shares one trim: the widest reach of any member, row by row.
+    reach = np.max([_row_reach(L, U) for L, U in factors], axis=0)
+    return _pack_banded_factors(
+        factors, _least_trim(*reach, factors[0][0].shape[1])
+    )

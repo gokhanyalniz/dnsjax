@@ -122,26 +122,28 @@ def _wall_normal_stencil() -> bool:
     return choice == "banded"
 
 
-def _stencil(mat: YMatrix, x: Array, ax: int) -> Array:
-    """``mat @ x`` along axis *ax* of a real *x*, from the stencil storage.
+def _stencil_apply(mat: YMatrix, field: Array, component_axis: int) -> Array:
+    """The stencil path of :func:`apply_y_matrix` (same contract).
 
-    Shifted slices of *x* along *ax* times broadcast band columns: the
-    interior band over the rows it covers, each edge block as a short
-    sum over its own columns, concatenated.  No padding and no
-    transpose -- the slices run along *ax* wherever it sits.
+    Shifted slices of *field* along its wall-normal axis times broadcast
+    band columns: the interior band over the rows it covers, each edge
+    block as a short sum over its own columns, concatenated.  No padding
+    and no transpose, and one pass over a complex *field*: the products
+    are element-wise, where JAX keeps a real factor real.
     """
-    n = x.shape[ax]
+    ax = 0 if field.ndim == 3 or component_axis == 1 else 1
+    n = field.shape[ax]
     q_lo, c_lo = mat.top.shape
     q_hi, c_hi = mat.bottom.shape
     m, w = mat.inner.shape
 
     def col(v: Array) -> Array:
-        shape = [1] * x.ndim
+        shape = [1] * field.ndim
         shape[ax] = v.shape[0]
         return v.reshape(shape)
 
     def rows(start: int, size: int) -> Array:
-        return lax.slice_in_dim(x, start, start + size, axis=ax)
+        return lax.slice_in_dim(field, start, start + size, axis=ax)
 
     parts = []
     if q_lo:
@@ -163,22 +165,6 @@ def _stencil(mat: YMatrix, x: Array, ax: int) -> Array:
     return parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis=ax)
 
 
-def _stencil_apply(mat: YMatrix, field: Array, component_axis: int) -> Array:
-    """The stencil path of :func:`apply_y_matrix` (same contract).
-
-    A complex *field* is stencilled part by part and recombined with
-    ``lax.complex``: a real band times a complex field would promote
-    the band and run complex arithmetic (measured slower), and unlike
-    the GEMM path no stacked re/im operand is needed.
-    """
-    ax = 0 if field.ndim == 3 or component_axis == 1 else 1
-    if jnp.iscomplexobj(field):
-        return lax.complex(
-            _stencil(mat, field.real, ax), _stencil(mat, field.imag, ax)
-        )
-    return _stencil(mat, field, ax)
-
-
 def apply_y_matrix(
     mat: Array | YMatrix, field: Array, component_axis: int = 0
 ) -> Array:
@@ -188,10 +174,11 @@ def apply_y_matrix(
     *field*, or a component-batched contraction for a 4-d *field*.
 
     **Two paths for an FD matrix.**  A :class:`YMatrix` is applied
-    either as the dense GEMM below or as a stencil (:func:`_stencil`),
-    per ``solver.wall_normal_matvec`` (``"auto"``: the stencil on CPU,
-    the GEMM elsewhere); a plain array always takes the GEMM.  The two
-    agree to machine precision.  The GEMM costs `$2 N_y$` FLOPs per
+    either as the dense GEMM below or as a stencil
+    (:func:`_stencil_apply`), per ``solver.wall_normal_matvec``
+    (``"auto"``: the stencil on CPU, the GEMM elsewhere); a plain array
+    always takes the GEMM.  The two agree to machine precision.  The
+    GEMM costs `$2 N_y$` FLOPs per
     output point, almost all of them on structural zeros; the stencil
     costs two per term of the row's own stencil, about 10 terms at
     ``fd_order = 8``, which decides it on CPU, where the GEMM is
@@ -1165,7 +1152,9 @@ def rebuild_dt_leaves(
     new = copy.copy(flow)
     new.dt = dt
     if params.solver.backend == "pallas":
-        new.Hk_op = _factor_pallas_operator(bands(dt, fourier, new))
+        new.Hk_op = _factor_pallas_operator(
+            bands(dt, fourier, new), like=flow.Hk_op
+        )
     else:
         new.Hk_op = dense(dt, fourier, new)
     return {"dt": new.dt, "Hk_op": new.Hk_op, **imm_leaves(fourier, new)}

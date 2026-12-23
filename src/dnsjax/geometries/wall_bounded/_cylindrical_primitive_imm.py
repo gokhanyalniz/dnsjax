@@ -180,13 +180,13 @@ def _hk_bands(
     As :func:`.cartesian._hk_bands` -- single-sourced for the
     setup-checked build, the adaptive ``dt_max`` pre-check and the
     jitted ``set_dt`` rebuild (:func:`.cylindrical._build_dt_leaves`),
-    the half-width read back from the factored `$L_k$` (``L`` factor
-    ``(Nr, p, Nm, Nkz)``) -- for the legacy group; Pallas backend only.
+    the half-width read back from the factored `$L_k$` -- for the legacy
+    group; Pallas backend only.
     The half-width is ``fd_order`` in **both** flag states:
     ``res.consistent_imm`` swaps in a band-preserving Dirichlet
     recovery operator, so no shipped configuration widens the band.
     """
-    p_band = flow_.Lk_op.L.shape[1]
+    p_band = flow_.Lk_op.half_bandwidth
     kz2_s = fourier_.kz2[0, ..., None]
     band_even = _banded_from_dense(flow_.A_base_even, p_band)
     band_odd = _banded_from_dense(flow_.A_base_odd, p_band)

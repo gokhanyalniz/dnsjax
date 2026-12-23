@@ -272,7 +272,7 @@ def _build_hc_operator(
         # ``set_dt`` rebuild; measured, not assumed:
         # ``fd.matrix_half_bandwidth``).  The dense backend's ``Lk_op``
         # carries no band, hence the read sits here.
-        p = flow_.Lk_op.L.shape[1]
+        p = flow_.Lk_op.half_bandwidth
         # The narrow BC row spans offset ``fd_order`` from its wall
         # (``_viscoelastic_common.narrow_abase_wall_row``) and
         # ``_banded_wall_row`` *silently zeroes* whatever falls outside
@@ -305,7 +305,7 @@ def _build_hc_operator(
         ]
         if label is not None:
             return _build_pallas_operator(bands, label)
-        return _factor_pallas_operator(bands)
+        return _factor_pallas_operator(bands, like=flow_.Hc_op)
 
     solvers_by_spin = {
         s: DenseJAXSolver(

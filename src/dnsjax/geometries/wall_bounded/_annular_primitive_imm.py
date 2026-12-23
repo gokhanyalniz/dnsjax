@@ -135,8 +135,8 @@ def _hk_bands(
     As :func:`.cartesian._hk_bands` -- single-sourced for the
     setup-checked build, the adaptive ``dt_max`` pre-check and the
     jitted ``set_dt`` rebuild (:func:`.annular._build_dt_leaves`), the
-    half-width read back from the factored `$L_k$` (``L`` factor
-    ``(Nr, p, Nm, Nkz)``) -- for the legacy group; Pallas backend only.
+    half-width read back from the factored `$L_k$` -- for the legacy
+    group; Pallas backend only.
     """
     kz2_s = fourier_.kz2[0, ..., None]
     # The (solvent) viscosity ``derived_params.nu``: 1/re unless the
@@ -150,7 +150,7 @@ def _hk_bands(
             dt,
             params.step.implicitness,
             derived_params.nu,
-            flow_.Lk_op.L.shape[1],
+            flow_.Lk_op.half_bandwidth,
         )
         for meff2 in spin_meff2(fourier_.m[0, ..., None])
     ]

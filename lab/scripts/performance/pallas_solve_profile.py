@@ -84,9 +84,9 @@ A full run also ends with a ``SUMMARY`` line (adds ``imm``/``step``/
 ``cnab2`` too), so the same grep works for the step-level confirmations.
 
 On the CPU (the default platform) it profiles the CPU solve path, the
-pure-JAX sweep, through Parts A, B, A2 and C: numbers for that path,
-not stand-ins for the Triton kernel's.  ``--cpu-smoke`` runs Parts B,
-A2 and C and the solve-only timing once at tiny resolution (numerics
+pure-JAX sweep, through Parts A, B and C: numbers for that path,
+not stand-ins for the Triton kernel's.  ``--cpu-smoke`` runs Parts B
+and C and the solve-only timing once at tiny resolution (numerics
 only) to validate the harness end-to-end.  ``--steps-only N`` runs
 ``N`` steps and exits, skipping every part: a clean driver to wrap in
 an external profiler (e.g. ``nsys profile --stats=true``).  Save the
@@ -363,19 +363,12 @@ def _make_complex(shape, seed, sharding, spec):
 
 
 def _part_a_cpu(op, sharding, reps: int) -> None:
-    r"""CPU arm of Part A: where one ``Lk`` solve's time goes on CPU.
+    r"""CPU arm of Part A: one ``Lk`` solve and its bandwidth.
 
-    The GPU decomposition does not transfer as-is, because a CPU run
-    never reaches ``pallas_call``: it takes the pure-JAX
-    :func:`~dnsjax.solvers._banded_solve_mode_inner`, which reads the
-    stored mode-inner factors directly.  What surrounds that sweep is
-    the same as on GPU: the mandatory complex -> real split of the RHS
-    (re/im on axis 1) and the recombine.
-
-    Reported: the full solve, the sweep alone (RHS pre-split), and the
-    split / recombine alone.  As on GPU the isolated pieces over-count
-    -- each pays a round trip it does not pay when fused -- so the
-    true figure for anything fused into the solve is ``full - sweep``.
+    A CPU run never reaches ``pallas_call``: its sweep
+    (:func:`~dnsjax.solvers._banded_solve_mode_inner`) reads the trimmed
+    factors and works on the complex field in place, so the solve has no
+    pieces to time apart.
 
     **The factors are passed as jit arguments, not closed over.**  The
     real stepper takes ``flow`` as an argument
@@ -385,87 +378,27 @@ def _part_a_cpu(op, sharding, reps: int) -> None:
     compile-time constants XLA may fold work around, and the solve
     measures something no run executes.
     """
-    import jax.numpy as jnp
-    from jax import lax
-
-    from dnsjax.solvers import _banded_solve_mode_inner
-
-    L, U = op.L, op.U  # mode-inner (N, p, Nkz, Nkx) / (N, p+1, ...)
-    N, p = L.shape[0], L.shape[1]
-    pp1 = U.shape[1]
     Nkz, Nkx = sharding.nz_spec, sharding.nx_spec
-    spec = sharding.spec_scalar_shard
-    print(f"  operator: N(y)={N} p={p} mode-plane (Nkz,Nkx)=({Nkz},{Nkx})")
-    if L.shape[2:] != (Nkz, Nkx):
-        print(
-            f"  stored mode plane {tuple(L.shape[2:])} -- unexpected on "
-            "CPU (the tile pad is kernel-path only)"
-        )
-
+    N = params.res.ny
+    print(
+        f"  operator: N(y)={N} p={op.half_bandwidth}, interior rows "
+        f"{op.L.shape[-3]} below and {op.U.shape[-3] - 1} above the "
+        f"diagonal; mode-plane (Nkz,Nkx)=({Nkz},{Nkx})"
+    )
     zs = [
-        _make_complex((N, Nkz, Nkx), 100 + i, sharding, spec)
+        _make_complex(
+            (N, Nkz, Nkx), 100 + i, sharding, sharding.spec_scalar_shard
+        )
         for i in range(reps)
     ]
-
-    def _split(z):
-        return jnp.stack([z.real, z.imag], axis=1)
-
-    bs = [jax.block_until_ready(jax.jit(_split)(z)) for z in zs]
-
-    def _full(L_, U_, z):
-        return type(op)(L=L_, U=U_).solve(z)
-
-    def _sweep(L_, U_, b):
-        return _banded_solve_mode_inner(L_, U_, b, p)
-
-    t_full = _bench(_full, [(L, U, z) for z in zs])
-    t_sweep = _bench(_sweep, [(L, U, b) for b in bs])
-    t_split = _bench(_split, [(z,) for z in zs])
-    t_recomb = _bench(
-        lambda x: lax.complex(x[:, 0], x[:, 1]), [(b,) for b in bs]
-    )
-
-    m = N * Nkz * Nkx
-    fac = (m * p + m * pp1) * 8
-    sweep_bytes = fac + m * 2 * 8 * 2
-    split_bytes = m * 16 + m * 2 * 8
-    recomb_bytes = m * 2 * 8 + m * 16
-
-    def _pct(t):
-        return f"({100 * t / t_full:4.1f}% of full)"
-
+    t = _bench(lambda op_, z: op_.solve(z), [(op, z) for z in zs])
+    factors = sum(a.nbytes for a in jax.tree.leaves(op))
+    # The field is read and written once by each of the two sweeps.
     print(
-        f"  full   op.solve(z)            {_ms(t_full)}   "
-        f"{_bw(sweep_bytes + split_bytes + recomb_bytes, t_full)}"
+        f"  op.solve(z)   {_ms(t)}   "
+        f"{_bw(factors + 4 * zs[0].nbytes, t)}   factors "
+        f"{factors / 2**20:.1f} MiB, field {zs[0].nbytes / 2**20:.1f} MiB"
     )
-    print(
-        f"  sweep  mode-inner scans       {_ms(t_sweep)}   "
-        f"{_bw(sweep_bytes, t_sweep)}   {_pct(t_sweep)}"
-    )
-    print(
-        f"  split  re/im onto axis 1      {_ms(t_split)}   "
-        f"{_bw(split_bytes, t_split)}   {_pct(t_split)}"
-    )
-    print(
-        f"  recomb complex                {_ms(t_recomb)}   "
-        f"{_bw(recomb_bytes, t_recomb)}   {_pct(t_recomb)}"
-    )
-
-    marginal = t_full - t_sweep
-    summ = t_sweep + t_split + t_recomb
-    print(
-        f"\n  sum(pieces)/full = {summ / t_full:4.2f}; the isolated pieces "
-        "over-count (each pays\n  a round trip it does not pay fused), so "
-        "read the fused figure, not them:\n  everything the solve does "
-        f"around the sweep costs full - sweep = {_ms(marginal)}"
-        f" ({100 * marginal / t_full:4.1f}% of full)."
-    )
-    if marginal <= 0.0:
-        print(
-            "  That is <= 0: the re/im plumbing is fused into the sweep and "
-            "costs nothing\n  measurable.  Any change would have to make "
-            "the SWEEP itself faster."
-        )
 
 
 def _part_a(flow, sharding, reps: int, hbm: tuple[float | None, str]) -> None:
@@ -653,51 +586,6 @@ def _crossing_census(label: str, jitted, args) -> dict[str, int]:
     return counts
 
 
-def _split_helpers():
-    """Backend-matched split-real conversions and bare sweeps.
-
-    The carried split-real layout is the one the solve body already
-    builds internally -- mode-inner ``(N, 2, Nkz, Nkx)``, re/im on axis
-    1, exactly the buffer :func:`_pallas_banded_solve` and the CPU
-    :func:`_banded_solve_mode_inner` both ingest -- so the hoisted arm
-    removes work without inventing a layout.
-
-    Returned as ``(to_split, from_split, sweep, coeff)``; *coeff*
-    reshapes a real mode-inner ``(N, Nkz, Nkx)`` coefficient into the
-    matching split layout so the between-solves linear map can be
-    applied without leaving it.
-    """
-    import jax.numpy as jnp
-    from jax import lax
-
-    from dnsjax.solvers import (
-        _banded_solve_mode_inner,
-        _kernel_path,
-        _pallas_banded_solve,
-    )
-
-    def to_split(z):
-        return jnp.stack([z.real, z.imag], axis=1)
-
-    def from_split(x):
-        return lax.complex(x[:, 0], x[:, 1])
-
-    if _kernel_path():
-
-        def sweep(L, U, b, p):
-            return _pallas_banded_solve(L, U, b, p)
-
-    else:
-
-        def sweep(L, U, b, p):
-            return _banded_solve_mode_inner(L, U, b, p)
-
-    def coeff(w):
-        return w[:, None]
-
-    return to_split, from_split, sweep, coeff
-
-
 def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
     r"""Size the split-real hoist between two solves.
 
@@ -722,7 +610,7 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
     ``flow`` as one; closing over them folds stages away -- see
     :func:`_part_a_cpu`), and are timed as one jit region each.  The
     hoisted arm is one ``shard_map`` region built from the solver's own
-    :func:`_banded_solve_mode_inner` / :func:`_pallas_banded_solve`, so it
+    :func:`_pallas_banded_solve`, so it
     cannot drift from the shipped body, and its output must match the
     shipped arm's to ``rtol = 1e-12`` (not bit for bit: the fidelity
     gate below) -- a representation change that moves a value beyond
@@ -740,7 +628,12 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
     from jax import shard_map
     from jax.sharding import PartitionSpec as P
 
-    from dnsjax.solvers import PerModeBandedPallasOperator, _family_axis
+    from dnsjax.solvers import (
+        PerModeBandedPallasOperator,
+        _family_axis,
+        _kernel_path,
+        _pallas_banded_solve,
+    )
 
     print("\n" + "-" * 72)
     print("PART A2 -- the split-real hoist: is the round trip removable?")
@@ -749,6 +642,9 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
     hk, lk = flow.Hk_op, flow.Lk_op
     if not isinstance(hk, PerModeBandedPallasOperator):
         print(f"  needs the pallas backend; got {type(hk).__name__}.")
+        return
+    if not _kernel_path():
+        print("  the kernel's only: the CPU sweep takes the complex field.")
         return
 
     # The geometry's real call shape.  Cartesian stacks components
@@ -791,7 +687,12 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
         src = _mid(phi, om, w_)
         return PerModeBandedPallasOperator(L=lL_, U=lU_).solve(src), om
 
-    to_split, from_split, sweep, coeff = _split_helpers()
+    # The kernel's own layout: mode-inner, re/im on axis 1.
+    def to_split(z):
+        return jnp.stack([z.real, z.imag], axis=1)
+
+    def from_split(x):
+        return jax.lax.complex(x[:, 0], x[:, 1])
 
     def _hoisted(hL_, hU_, lL_, lU_, R_, w_):
         def _local(hL_l, hU_l, lL_l, lU_l, R_l, w_l):
@@ -801,10 +702,12 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
             stacked = hL_l.ndim == 5
             fa = _family_axis()
             in_ax = (fa, fa, 0, None) if stacked else (None, None, 0, None)
-            xs = jax.vmap(sweep, in_axes=in_ax)(hL_l, hU_l, bs, p_h)
+            xs = jax.vmap(_pallas_banded_solve, in_axes=in_ax)(
+                hL_l, hU_l, bs, p_h
+            )
             # ... the map runs *in* the split representation ...
-            src_s = _mid(xs[0], xs[1], coeff(w_l))
-            y = sweep(lL_l, lU_l, src_s, p_l)
+            src_s = _mid(xs[0], xs[1], w_l[:, None])
+            y = _pallas_banded_solve(lL_l, lU_l, src_s, p_l)
             # ... and only the two outputs recombine.
             return from_split(y), from_split(xs[1])
 
@@ -1785,7 +1688,7 @@ def _part_b(geom, m, flow, sharding, reps: int, steps: int) -> None:
     t_lk = t_hk = None
     lk, hk = flow.Lk_op, flow.Hk_op
     if isinstance(lk, PerModeBandedPallasOperator):
-        N, _p, Nkz, Nkx = lk.L.shape
+        N, (Nkz, Nkx) = params.res.ny, lk.L.shape[-2:]
         sspec, vspec = (sharding.spec_scalar_shard, sharding.spec_vector_shard)
         zs = [
             _make_complex((N, Nkz, Nkx), 200 + i, sharding, sspec)
@@ -1934,7 +1837,7 @@ def _summary_line(system: str, args, flow, times: dict) -> None:
     so = params.solver
     m0, m1 = so.pallas_block_m0, so.pallas_block_m1
     if isinstance(flow.Lk_op, PerModeBandedPallasOperator):
-        _, _, pnz, pnx = flow.Lk_op.L.shape
+        pnz, pnx = flow.Lk_op.L.shape[-2:]
         plane = f"{pnz}x{pnx}"
         # The program count is the kernel grid; a CPU run has none (and
         # stores the true, unpadded plane), so report NA rather than a
@@ -1980,7 +1883,7 @@ def _solve_sweep(system: str, args, flow, sharding, reps: int) -> None:
     if not isinstance(lk, PerModeBandedPallasOperator):
         print(f"  needs the pallas backend; got {type(lk).__name__}.")
         return
-    N, _p, pnz, pnx = lk.L.shape
+    N, (pnz, pnx) = params.res.ny, lk.L.shape[-2:]
     sspec = sharding.spec_scalar_shard
     vspec = sharding.spec_vector_shard
     zs = [
@@ -2077,7 +1980,7 @@ def _part_c(geom, flow, m, sharding, trace_dir, hlo_out) -> None:
 
     op = flow.Lk_op
     if isinstance(op, PerModeBandedPallasOperator):
-        N, _p, Nkz, Nkx = op.L.shape
+        N, (Nkz, Nkx) = params.res.ny, op.L.shape[-2:]
         z = _make_complex(
             (N, Nkz, Nkx), 7, sharding, sharding.spec_scalar_shard
         )

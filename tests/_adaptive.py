@@ -216,7 +216,8 @@ class _LogCapture(logging.Handler):
 def _leaf_arrays(val: object) -> dict[str, object]:
     """Comparable array set of a leaf (operators -> their factors)."""
     if hasattr(val, "L"):  # PerModeBandedPallasOperator
-        return {".L": val.L, ".U": val.U}
+        names = ("L", "U", "L_end", "U_end")
+        return {f".{n}": getattr(val, n) for n in names}
     if hasattr(val, "lu"):  # DenseJAXSolver
         return {".lu": val.lu, ".perm": val.perm}
     return {"": val}

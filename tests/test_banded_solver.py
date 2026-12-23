@@ -39,6 +39,9 @@ Pallas banded backend (``PerModeBandedPallasOperator``):
    differ (``test_pallas_stacked_operators``), and a stacked CPU solve
    makes no factor-shaped copy (``test_stacked_cpu_solve_copies_no_factor``,
    the guard on the CPU family axis).
+7. The CPU storage drops the factors' structural zeros and nothing
+   else, for finite-difference and full bands, and the unchecked
+   rebuild repeats it (``test_trimmed_factors``).
 
 The interpret/lowering tests call ``_pallas_banded_solve`` directly
 with local, uncommitted factors (``_mode_inner_factors``; in
@@ -102,12 +105,14 @@ from dnsjax.sharding import sharding  # noqa: E402
 from dnsjax.solvers import (  # noqa: E402
     PerModeBandedPallasOperator,
     _banded_factor,
+    _banded_factor_mode_inner,
     _banded_from_dense,
     _banded_kernel_call_t,
     _banded_solve_batched,
     _banded_solve_mode_inner,
     _build_pallas_operator,
     _factor_checked,
+    _factor_pallas_operator,
     _pallas_banded_solve,
     _probe_residual,
     _stack_pallas_operators,
@@ -247,7 +252,7 @@ def test_mode_inner_sweep_matches_mode_outer() -> None:
                 b = jnp.asarray(rng.standard_normal((Nkz, Nkx, Ny, k)))
                 x_outer = _banded_solve_batched(Lo, Uo, b, p)
                 bi = jnp.moveaxis(b, (0, 1), (-2, -1))  # (Ny, k, Nkz, Nkx)
-                x_inner = _banded_solve_mode_inner(Li, Ui, bi, p)
+                x_inner = _banded_solve_mode_inner(Li, Ui, bi)
                 assert_allclose(
                     np.asarray(jnp.moveaxis(x_inner, (-2, -1), (0, 1))),
                     np.asarray(x_outer),
@@ -461,9 +466,16 @@ def test_pallas_adjoint_matches_portable_sweep() -> None:
             # The sweep ``.solve`` runs off the kernel path (and on a
             # GPU under ``solver.pallas_kernel = False``): a second
             # reference with no custom rule, on the stored layout.
-            def f_mode_inner(L_, U_, b_, p=p):
+            # Its cotangents of the slots outside the matrix, constant
+            # zeros of a factorization, mean nothing: masked.
+            rows, slots = np.arange(Ny)[:, None], np.arange(p + 1)
+            in_l = (rows - p + slots[:-1] >= 0)[..., None, None]
+            in_u = (rows + slots < Ny)[..., None, None]
+
+            def f_mode_inner(L_, U_, b_, in_l=in_l, in_u=in_u):
+                L_, U_ = L_ * in_l, U_ * in_u
                 Uu = U_.at[:, 0].set(1.0 / U_[:, 0])
-                return jnp.sum(_banded_solve_mode_inner(L_, Uu, b_, p) ** 2)
+                return jnp.sum(_banded_solve_mode_inner(L_, Uu, b_) ** 2)
 
             gk = jax.grad(f_kernel, argnums=(0, 1, 2))(Li, Ui, b)
             for oracle in (f_portable, f_mode_inner):
@@ -730,27 +742,26 @@ def test_pallas_stacked_operators() -> None:
 def test_stacked_cpu_solve_copies_no_factor() -> None:
     """A stacked CPU solve reads its factors in place.
 
-    The guard of the ``solvers`` Design notes, "Stacked factors on
-    CPU": factors stored with their families leading are transposed in
-    full on every solve, and the results stay right, so only the
-    compiled program shows it.  In the layout
-    :func:`~dnsjax.solvers._family_axis` gives the CPU path, the
-    compiled solve makes no array of a factor's shape, for either
-    ``component_axis`` (the influence-matrix ``Hk`` pairs take ``1``,
-    the sPTT conformation ``Hc`` takes ``0``), with the factors passed
-    as jit arguments, as the stepper passes them.
+    A sweep that moves an axis of the factors, or copies them, gives the
+    right result, so only the compiled program shows it: it makes no
+    array of a factor's shape, for either ``component_axis`` (the
+    influence-matrix ``Hk`` pairs take ``1``, the sPTT conformation
+    ``Hc`` takes ``0``), with the factors passed as jit arguments, as
+    the stepper passes them.
     """
     Nkz, Nkx = params.res.nz - 1, params.res.nx // 2
     p, Ny, C = 4, 16, 2
-    stk = _stack_pallas_operators(
-        *[
-            _pallas_op_from_dense(
-                _make_random_banded(Ny, p, seed=40 + c), p, Nkz, Nkx
+    stk = _build_pallas_operator(
+        [
+            _banded_from_dense(
+                _tile_modes(_make_random_banded(Ny, p, seed=40 + c), Nkz, Nkx),
+                p,
             )
             for c in range(C)
-        ]
+        ],
+        "stacked",
     )
-    factor_dims = {tuple(sorted(a.shape)) for a in (stk.L, stk.U)}
+    factor_dims = {tuple(sorted(a.shape)) for a in jax.tree.leaves(stk)}
     produced = re.compile(r"= f64\[([\d,]+)\]\S* ([\w-]+)\(")
     for ca, shape in ((0, (C, Ny, Nkz, Nkx)), (1, (Ny, C, Nkz, Nkx))):
         rhs = jnp.ones(shape, dtype=jnp.complex128)
@@ -767,6 +778,110 @@ def test_stacked_cpu_solve_copies_no_factor() -> None:
             and op not in ("parameter", "get-tuple-element", "bitcast")
         ]
         assert not made, f"component_axis={ca}: factor-shaped {made}"
+
+
+def test_factors_ignore_slots_outside_the_matrix() -> None:
+    """What a band holds outside the matrix never reaches the factors.
+
+    The CPU sweep multiplies those slots by a row of the solution that a
+    clamped index picks, so they must be exact zeros.
+    """
+    N, p = 13, 3
+    A = np.stack([_make_random_banded(N, p, seed=70 + m) for m in range(2)])
+    band = np.array(_banded_from_dense(jnp.asarray(A[None]), p))
+    column = np.arange(N)[:, None] + np.arange(-p, p + 1)
+    outside = (column < 0) | (column >= N)
+    assert outside.sum() == p * (p + 1) and not band[..., outside].any()
+    clean = _banded_factor_mode_inner(jnp.asarray(band))
+    band[..., outside] = 7.0
+    for want, got in zip(
+        clean, _banded_factor_mode_inner(jnp.asarray(band)), strict=True
+    ):
+        np.testing.assert_array_equal(np.asarray(got), np.asarray(want))
+
+
+def test_trimmed_factors() -> None:
+    """The CPU storage drops structural zeros, and only those.
+
+    A group of two operators, one narrower than the other and one of its
+    modes wider than the rest, so that the shared trim must be the
+    widest of all.  At ``fd_order`` 8 the finite-difference band leaves
+    5 sub- and 4 super-diagonals beside 4 and 5 full rows; in a full
+    random band only the corner slots outside the matrix can go.  The
+    trimmed factors rebuild the whole ones exactly, their solve agrees
+    bit for bit with the whole factors' on a complex right-hand side in
+    either component layout, and the unchecked rebuild returns the same
+    arrays.
+    """
+    from dnsjax.fd import build_diff_matrices, grid_nodes
+
+    Nkz, Nkx = params.res.nz - 1, params.res.nx // 2
+    Ny, p = 33, 8
+    y = grid_nodes("cartesian", Ny, "cgl")
+
+    def fd_modes(order: int) -> np.ndarray:
+        """``D2 - k2`` with identity walls, one shift per mode."""
+        d2 = build_diff_matrices(y, order)[1]
+        k2 = 1.0 + np.arange(Nkz * Nkx).reshape(Nkz, Nkx, 1, 1)
+        A = d2 - k2 * np.eye(Ny)
+        A[..., [0, -1], :] = np.eye(Ny)[[0, -1]]
+        return A
+
+    narrow, wide = fd_modes(6), fd_modes(6)
+    wide[1, 1] = fd_modes(8)[1, 1]
+    full = np.stack(
+        [_make_random_banded(Ny, p, seed=60 + m) for m in range(Nkz * Nkx)]
+    ).reshape(Nkz, Nkx, Ny, Ny)
+    rng = np.random.default_rng(61)
+    b = rng.standard_normal((2, Ny, Nkz, Nkx, 2)) @ np.array([1.0, 1j])
+    for group, shape in (
+        ((narrow, wide), (5, 4, 4, 5)),
+        ((full, full), (4, Ny - 5, 4, Ny - 5)),
+    ):
+        bands = [_banded_from_dense(jnp.asarray(A), p) for A in group]
+        op = _build_pallas_operator(bands, "trim")
+        got = (
+            op.L.shape[-3],
+            op.L_end.shape[0],
+            op.U.shape[-3] - 1,
+            op.U_end.shape[0],
+        )
+        assert got == shape, (got, shape)
+        assert op.half_bandwidth == p
+        whole = _stack_pallas_operators(
+            *[
+                PerModeBandedPallasOperator.from_mode_inner_factors(
+                    *_banded_factor_mode_inner(band)
+                )
+                for band in bands
+            ]
+        )
+        pad = p - op.L.shape[-3]
+        L = np.pad(np.asarray(op.L), [(0, 0)] * 2 + [(pad, 0)] + [(0, 0)] * 2)
+        pad = p + 1 - op.U.shape[-3]
+        U = np.pad(np.asarray(op.U), [(0, 0)] * 2 + [(0, pad)] + [(0, 0)] * 2)
+        np.testing.assert_array_equal(
+            np.concatenate([L, op.L_end]), np.asarray(whole.L)
+        )
+        np.testing.assert_array_equal(
+            np.concatenate([op.U_end, U]), np.asarray(whole.U)
+        )
+        for ca in (0, 1):
+            rhs = jnp.asarray(np.moveaxis(b, 0, ca))
+            x = np.asarray(op.solve(rhs, component_axis=ca))
+            np.testing.assert_array_equal(
+                x, np.asarray(whole.solve(rhs, component_axis=ca))
+            )
+            for c, A in enumerate(group):
+                ref = np.linalg.solve(A[1, 1], b[c, :, 1, 1])
+                assert_allclose(
+                    np.moveaxis(x, ca, 0)[c, :, 1, 1], ref, rtol=1e-9
+                )
+        again = jax.jit(_factor_pallas_operator)(bands, op)
+        for a, r in zip(
+            jax.tree.leaves(again), jax.tree.leaves(op), strict=True
+        ):
+            assert_allclose(np.asarray(a), np.asarray(r), rtol=1e-14)
 
 
 def test_build_pallas_operator_checks() -> None:
@@ -913,23 +1028,32 @@ def test_element_growth_against_the_shift() -> None:
     runs at ``step.dt_max`` alone, and an adaptive run's rebuilds rest
     on the CGL half of this.  The tanh half pins where the check has to
     refuse a run: next to ``alpha = D2[1, 1]`` at ``fd_order`` 8, and
-    nowhere at 6 (the ``solvers`` Design notes on element growth).
+    nowhere at 6, unless the wall rows are the ``D1`` rows of a pressure
+    operator (the ``solvers`` Design notes on element growth).
     """
     from dnsjax.fd import build_diff_matrices, grid_nodes
     from dnsjax.solvers import (
         _NO_PIVOT_GROWTH_TOL,
         _assemble_banded_operator,
         _banded_diag_column,
+        _banded_wall_row,
     )
 
-    def growth(ny: int, grid: str, p: int, alpha: np.ndarray) -> float:
-        d2 = build_diff_matrices(grid_nodes("cartesian", ny, grid), p)[1]
-        wall = _banded_diag_column(p, jnp.float64)
+    def growth(
+        ny: int, grid: str, p: int, alpha: np.ndarray, neumann: bool = False
+    ) -> float:
+        d1, d2 = build_diff_matrices(grid_nodes("cartesian", ny, grid), p)
+        walls = [(i, _banded_diag_column(p, jnp.float64)) for i in (0, ny - 1)]
+        if neumann:
+            walls = [
+                (i, _banded_wall_row(jnp.asarray(d1)[i], i, p))
+                for i in (0, ny - 1)
+            ]
         band = _assemble_banded_operator(
             _banded_from_dense(jnp.asarray(d2), p),
             -1.0,
             jnp.asarray(alpha)[None, :, None],
-            [(0, wall), (ny - 1, wall)],
+            walls,
         )
         *_, max_u, max_a = _factor_checked(band)
         return float(jnp.max(max_u / max_a))
@@ -939,6 +1063,10 @@ def test_element_growth_against_the_shift() -> None:
         for p in (6, 8):
             assert growth(ny, "cgl", p, scan) <= 1.0 + 1e-12, (ny, p)
     assert growth(193, "tanh", 6, scan) < 3.0
+    fine = np.geomspace(1e3, 1e5, 8000)
+    for ny in (65, 129):
+        assert growth(ny, "cgl", 6, fine, neumann=True) < 10.0
+        assert growth(ny, "tanh", 6, fine, neumann=True) > _NO_PIVOT_GROWTH_TOL
 
     d2 = build_diff_matrices(grid_nodes("cartesian", 193, "tanh"), 8)[1]
     assert d2[1, 1] > 0

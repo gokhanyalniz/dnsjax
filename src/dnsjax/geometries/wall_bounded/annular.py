@@ -953,7 +953,7 @@ def _hk_vw_bands(
             dt,
             params.step.implicitness,
             derived_params.nu,
-            flow_.Lk_op.L.shape[1],
+            flow_.Lk_op.half_bandwidth,
         )
         for meff2 in _vw_meff2(fourier_)
     ]

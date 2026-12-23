@@ -738,8 +738,7 @@ def _hk_bands(
     rebuild (:func:`_build_dt_leaves`).
 
     The half-width is read back from the already-factored (and
-    ``dt``-independent) `$L_k$`, whose ``L`` factor is
-    ``(Ny, p, Nkz, Nkx)`` -- a static shape, so this works inside
+    ``dt``-independent) `$L_k$`, a static shape, so this works inside
     ``jit`` where a host-side ``matrix_half_bandwidth`` on the traced
     ``D2`` could not.
     """
@@ -751,7 +750,7 @@ def _hk_bands(
             dt,
             params.step.implicitness,
             1.0 / params.phys.re,
-            flow_.Lk_op.L.shape[1],
+            flow_.Lk_op.half_bandwidth,
         )
     ]
 

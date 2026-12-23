@@ -41,8 +41,8 @@ of a non-contracting step is dropped).
 **`solver.pallas_kernel`** (default unset) pins which sweep reads the
 banded factors. It is not needed for differentiability — the Triton
 kernel carries its own adjoint, below — but `false` selects the portable
-pure-JAX sweep on a GPU, which differentiates through its own `lax.scan`
-with no custom rule. That is what makes it the reference the kernel's
+pure-JAX sweep on a GPU, a loop of fixed length that differentiates with
+no custom rule. That is what makes it the reference the kernel's
 adjoint is checked against.
 
 ## The adjoint of the banded solve

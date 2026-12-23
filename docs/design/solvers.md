@@ -116,13 +116,72 @@ would be a few hundred separately compiled operations; jitted, it reads the
 band in place in both loops, with 45 MB of temporaries at the per-rank block
 above against 0.9 GB for a version that transposes the band first.
 
-## No unrolling of the CPU sweep
+## The structural zeros of the factors
 
-The sweep's body is small at a CPU rank's mode block, so `unroll` might be
-expected to amortize the loop. It loses on both counts (the as-run step at
-`10 x 385 x 320`, plane Poiseuille, one pinned core, 10 alternating rounds in
-one process): the step's temporaries grow from 23.5 to 31.0 padded fields at
-any `unroll` of 2, 4 or 8, and it runs x0.87, x0.83 and x0.75 as fast.
+Elimination without pivoting fills nothing outside a row's own reach, and a
+finite-difference row reaches the full half-bandwidth $p$ only next to a wall,
+where its stencil is one-sided. Over all modes, the nonzero entries of the
+factors at `fd_order` 8 ($p = 8$), 65 points on a channel or an annulus:
+
+| rows | below the diagonal (`L`) | rows | above it (`U`) |
+|---|---|---|---|
+| 0 to 4 | 0 to 4 | 0 | 0 |
+| 5 to 60 | 5 | 1 to 4 | 8 to 5 |
+| 61 to 63 | 6 to 8 | 5 to 60 | 4 |
+| 64 | 0 | 61 to 64 | 3 to 0 |
+
+An interior row reaches $\lfloor p/2 \rfloor + 1$ below and $\lceil p/2 \rceil$
+above (4 and 4 at order 7, 4 and 3 at 6, 3 and 2 at 4), the pipe's `U` has no
+wide row, since its stencils are centred at the axis, and 37 to 43 % of the
+whole factors are zeros, on CGL and tanh grids, under both influence-matrix
+schemes. The wide rows are the last that each sweep reaches, so cutting the
+band to the interior's reach needs only a second loop over a few rows. The cut
+is measured from the factors at setup (`_least_trim`), not derived from
+`fd_order`, so that no operator can lose an entry, and the adaptive rebuild
+copies it.
+
+The estimate of `memory_budget.py` for one node of 128 ranks, per rank, the
+in-place sweep below included:
+
+| run | arguments | temporaries | node |
+|---|---|---|---|
+| plane Poiseuille `1280 x 385 x 384` | 0.308 -> 0.207 GiB | 0.682 -> 0.501 GiB | 126.7 -> 90.7 GiB |
+| pipe, 1280 axial, 192 radial, 384 azimuthal | 0.176 -> 0.119 GiB | 0.357 -> 0.281 GiB | 68.3 -> 51.2 GiB |
+
+The kernel path stores the factors whole: its loop has not been measured on a
+trimmed band.
+
+## The CPU sweep works in place
+
+The sweep overwrites the right-hand side row by row and reads the solved rows
+where they lie. Written instead as a `lax.scan` that carries the last $p$ rows
+as a window, it copies each of them twice per row to shift the window, and on
+real columns it needs the split and the recombination of the complex field, two
+passes over it per solve. Plane Couette `64 x 65 x 64`, `iterative-cn`, from
+the laminar state, one thread on an Apple M5, the same answer bit for bit:
+
+| sweep | sweeps | step |
+|---|---|---|
+| window, whole factors, real columns | 13.1 ms | 43.3 ms |
+| in place, whole factors, real columns | 8.6 ms | 38.7 ms |
+| window, trimmed factors, real columns | 6.5 ms | 38.6 ms |
+| in place, trimmed factors, real columns | 4.6 ms | 35.7 ms |
+| in place, trimmed factors, complex field | 4.8 ms | 34.8 ms |
+
+The first form against the last, from a random state (medians of three
+alternating pairs, whose ratios spread by 5 % at most; the last grid is one
+rank's share of a `1280 x 385 x 320` run on 128 ranks):
+
+| flow, grid | `iterative-cn` | `cnab2` |
+|---|---|---|
+| plane Couette `64 x 65 x 64` | 46.4 -> 37.9 ms | 37.8 -> 28.6 ms |
+| Taylor-Couette `64 x 65 x 64` | 55.0 -> 45.8 ms | 47.0 -> 37.3 ms |
+| pipe `64 x 65 x 64` | 69.0 -> 54.0 ms | 60.7 -> 44.7 ms |
+| plane Poiseuille `10 x 385 x 320` | 254.2 -> 203.0 ms | 197.1 -> 143.5 ms |
+
+A stored reciprocal of the diagonal gains nothing here, nor does folding the
+mode plane into one axis. Unrolling the window's scan by 2, 4 or 8 made the
+step x0.87, x0.83 and x0.75 as fast and its temporaries a third larger.
 
 ## One stored layout for both backends
 
@@ -145,33 +204,31 @@ measurement of the whole step can decide a layout.
 
 ## The CPU sweep reads the stored layout
 
-Scanning the mode-inner factors directly, as the kernel does, removes two
-factor-sized transposes per solve, which the as-run step held as temporaries
-(with the singletons baked in as constants XLA folds them, so such a step does
-not show them). The as-run step compiled both ways in one process, executions
-alternating, plane Poiseuille, one device pinned to one core:
-
-| grid | step temporaries | step time, old / new |
-|---|---|---|
-| `64 x 96 x 64` | 29.7 -> 22.2 fields | 0.325 -> 0.263 s, x1.24 |
-| `10 x 385 x 320` | 29.1 -> 22.0 fields | 1.175 -> 0.884 s, x1.33 |
-
-(Medians of 10 pairs; per-pair ratios 1.07-1.32 and 1.19-1.56. Fields are
-oversampled physical components; the second grid is one rank's share of a
-`1280 x 385 x 320` run on 128 ranks.) The states agree to `2e-15` and `1e-14`:
-the two sweeps sum the same terms in another order.
+Permuting the stored factors to another layout on every solve costs two
+factor-sized transposes, which the as-run step holds as temporaries (with the
+singletons baked in as constants XLA folds them, so such a step does not show
+them): with the factors mode-outer inside the solve, the plane Poiseuille step
+is x1.24 slower at `64 x 96 x 64` and x1.33 at `10 x 385 x 320`, its
+temporaries 7 fields larger (one device on one core, medians of 10 alternating
+pairs). The families of a stacked operator sit after the wall-normal axis for
+the same reason (`_family_axis`; the guard:
+`test_stacked_cpu_solve_copies_no_factor`): with the families leading, a sweep
+mapped over them transposes both factor arrays in full, 17 fields more of
+temporaries on Taylor-Couette and the pipe at `64 x 65 x 64` and 68 on the sPTT
+flows at `48 x 49 x 48`, for a step x1.1 to x1.2 longer.
 
 ## No split-real hoist
 
-The split into real and imaginary parts and the recombination around each solve
-are needed: JAX has no zero-copy complex-to-real bitcast, the f64 Triton kernel
-takes no `c128`, and the CPU sweep runs on real columns too. Some look
+Around each solve of the kernel the split into real and imaginary parts and the
+recombination are needed: JAX has no zero-copy complex-to-real bitcast, and the
+f64 Triton kernel takes no `c128`. Some look
 redundant *between* two solves (`Hk_op.solve` recombines, the caller combines
 linearly, `Lk_op.solve` splits again), and XLA does not remove them. Carrying
 the field split-real across that chain does not pay: the split is 4.6 % of one
 `Lk` solve, and the step with the hoisted chain is 0.25 % *slower* (plane
-Couette `64 x 96 x 64`, one core), presumably because the representation again
-constrains the layouts around it. The states agree to ~1e-15.
+Couette `64 x 96 x 64`, one core, a pure-JAX sweep on real columns), presumably
+because the representation again constrains the layouts around it. The states
+agree to ~1e-15.
 
 ## Per-backend storage
 
@@ -208,30 +265,3 @@ the y-leading layout leaves: it replaces the three larger transposes of the
 instead of 252), and `component_axis=0` would bring those back. Removing it
 means folding the three components into the kernel's $(k_z, k_x)$ batch, for
 about 2 % of the step: deferred.
-
-## Stacked factors on CPU
-
-The CPU sweep is a `lax.scan` down the wall-normal axis, and mapping a scan
-over a batch axis moves that axis of every scanned operand to directly after
-the scanned one. Factors stored with their families leading, as the kernel
-takes them, are therefore transposed in full by every CPU solve of a stacked
-operator. Stored after the wall-normal axis (`_family_axis`), the families sit
-where the mapped scan wants them (the guard:
-`test_stacked_cpu_solve_copies_no_factor`). The as-run step's temporaries in
-spectral fields, families leading against after `N` (CPU buffer assignment, one
-device, dense wall-normal products):
-
-| flow, grid | stacked families | step temporaries |
-|---|---|---|
-| Taylor-Couette `64 x 65 x 64` | `H_k` 2 | 76.9 -> 59.9 |
-| pipe `64 x 65 x 64` | `H_k` 2 | 84.9 -> 67.9 |
-| sPTT Dean `48 x 49 x 48` | `H_k` 2, `H_c` 6 | 330.6 -> 262.6 |
-| sPTT pipe `48 x 49 x 48` | `H_k` 2, `H_c` 6 | 343.8 -> 275.8 |
-
-The pipe's cnab2 step loses the same 17 fields, Taylor-Couette's 20 and the
-legacy primitive pass 25.5; plane Couette has no stacked operator and compiles
-to the same program. The arithmetic and its order are unchanged, so the states
-are bit-identical. Step time, one device on one core, the two layouts' trees
-run alternately: x0.86 on Taylor-Couette `64 x 65 x 64` (six pairs, 0.80-0.91),
-x0.90 on the pipe at the same grid (eight pairs, 0.87-0.93) and x0.89 on the
-sPTT Dean `48 x 49 x 48` (six pairs, 0.81-0.96).

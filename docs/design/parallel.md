@@ -14,6 +14,17 @@ subsequence is again 3/2-padded), so pruning only a first stage saves nothing,
 and a full kernel would have to beat cuFFT to reclaim at most about 17 % of the
 transform stage's live memory, which chunking already caps.
 
+### Two real fields in one complex transform
+
+Rejected: packing the six inverse fields in pairs, $\hat a + \mathrm{i} \hat b$
+over the full $k_x$ range, turns six complex-to-real transforms in x into three
+complex ones, exact to round-off. On one thread of an Apple M5 the transforms
+themselves take 2.4 ms instead of 4.3 at `64 x 65 x 64`, where XLA's real
+transform costs nearly as much per line as a complex one, but forming the
+negative half gives most of it back: the step is x0.96-1.00 there, x0.99-1.00
+at `128 x 65 x 128` and x0.98-0.99 on the pipe (three alternating pairs each).
+Only lines far shorter than a run's gain more (x0.91-0.92 at 10 modes in x).
+
 ### Chunking and round-off
 
 Fields are transformed independently, yet the last bits of one may depend on
