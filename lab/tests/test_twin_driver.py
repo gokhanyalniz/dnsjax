@@ -67,7 +67,8 @@ scope, in temporary member directories:
    sweep shows the residual's seed-to-seed spread exceeding the
    refinement effect with and without it.
 9. Every driver-level guard fires on a real input: missing
-   ``twin.e0``, a snapshot recording a ``[force]`` section, the three
+   ``twin.e0``, a snapshot recording a ``[force]`` section, one of the
+   other precision, the three
    bad start-mode quadrants (partner without ``twin.json``,
    ``twin.json`` without partner, a stale ``twin.dat``,
    ``stats_twin.dat`` or ``.bin`` sidecar), an odd ``res.nz`` with or
@@ -1217,6 +1218,13 @@ def test_guards() -> None:
         args[1] = str(PARENT_FORCED)
         result = _run_twin(tmp, args, expect=1)
         _expect_error(result, "[force] section is not supported")
+
+    # A parent of the other precision: one line, as from ``dnsjax``.
+    with tempfile.TemporaryDirectory() as tmp:
+        args = [*_twin_args(1.02), "--res.double_precision", "False"]
+        result = _run_twin(tmp, args, expect=1)
+        _expect_error(result, "dnsjax-twin: error: precision:")
+        assert "Traceback" not in result.stderr, result.stderr
 
     # Partner without twin.json (e.g. a fresh start pointed at a twin
     # run's own output).

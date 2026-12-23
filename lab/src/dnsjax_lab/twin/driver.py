@@ -305,6 +305,7 @@ from dnsjax.extensions import (
     ParamExtension,
     register_extension,
     relevant_extensions,
+    runtime_extensions,
 )
 from dnsjax.flows.registry import cartesian_systems
 from dnsjax.param_surface import (
@@ -336,7 +337,7 @@ from dnsjax.snapshot_meta import (
     read_snapshot_meta,
     write_sidecar_json,
 )
-from dnsjax_lab.extensions import force_params, probes_params
+from dnsjax_lab.extensions import probes_params
 
 _PROG = "dnsjax-twin"
 
@@ -990,17 +991,24 @@ def run(
             "(twin.e0 at minimum); see "
             f"`{_PROG} --help {params.phys.system}`."
         )
-    if force_params.modes is not None:
-        # [force] rides the shared surface, so the command line, the
-        # TOML or a forced parent's embedded params can configure it:
-        # stochastic kicks would have to be applied identically to
-        # both states to keep the difference purely dynamical, which
-        # the driver does not support.
+    # [probes] is wired in below, on the reference state.  Any other
+    # section with a part in the run loop would need a say in how it
+    # acts on two states ([force]'s kicks would have to be the same on
+    # both), and the command line, the TOML or the snapshot's recorded
+    # parameters can all configure one.
+    unsupported = [
+        ext.name
+        for ext in runtime_extensions(params.phys.system)
+        if ext.name != "probes"
+    ]
+    if unsupported:
         raise SystemExit(
-            f"{_PROG}: error: the [force] section is not supported "
-            "by the twin driver (the resumed snapshot records "
-            "stochastic forcing); resume its trajectory with plain "
-            "dnsjax, or harvest an unforced snapshot."
+            f"{_PROG}: error: the [{'], ['.join(unsupported)}] section "
+            "is not supported by the twin driver (it acts on a single "
+            "state's run loop, and may come from the parameters "
+            "recorded in the snapshot); continue that trajectory with "
+            "plain dnsjax, or start from a snapshot recorded without "
+            "the section."
         )
     if params.init.snapshot is None or not is_snapshot_file(
         params.init.snapshot
@@ -1012,6 +1020,7 @@ def run(
         )
 
     from dnsjax.snapshot import (
+        SnapshotMismatchError,
         _barrier,
         load_snapshot,
         read_metadata,
@@ -1020,8 +1029,15 @@ def run(
     )
 
     # --- Reference state -------------------------------------------------
+    # One line, not a traceback, as in ``dnsjax.__main__.run``.
+    def _validate(path: Path) -> None:
+        try:
+            validate_snapshot_params(path)
+        except SnapshotMismatchError as exc:
+            raise SystemExit(f"{_PROG}: error: {exc}") from None
+
     ref_path = Path(params.init.snapshot)
-    validate_snapshot_params(ref_path)
+    _validate(ref_path)
     state1, t_snap, it_snap = load_snapshot(ref_path)
     meta1 = read_metadata(ref_path)
     changes = trajectory_defining_changes(meta1["params"])
@@ -1096,7 +1112,7 @@ def run(
                 "); the pair would disconnect from its recorded "
                 "streams.  Start a fresh member instead."
             )
-        validate_snapshot_params(partner)
+        _validate(partner)
         state2, t2_snap, it2_snap = load_snapshot(partner)
         if (t2_snap, it2_snap) != (t_snap, it_snap):
             raise SystemExit(
