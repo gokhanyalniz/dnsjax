@@ -3,6 +3,7 @@ paths:
   - "src/dnsjax/solvers.py"
   - "tests/test_banded_solver*.py"
   - "lab/scripts/performance/{pallas_solve_profile,solver_benchmark}.py"
+  - "lab/scripts/performance/trimmed_kernel_ab.py"
   - "lab/scripts/diagnostics/{pallas_tiling_diagnostic,grad_probe}.py"
 ---
 

@@ -149,7 +149,12 @@ in-place sweep below included:
 | pipe, 1280 axial, 192 radial, 384 azimuthal | 0.176 -> 0.119 GiB | 0.357 -> 0.281 GiB | 68.3 -> 51.2 GiB |
 
 The kernel path stores the factors whole: its loop has not been measured on a
-trimmed band.
+trimmed band. `lab/scripts/performance/trimmed_kernel_ab.py` holds a kernel
+that reads one, and measures it. Compiled for an NVIDIA H100, that kernel takes
+30 to 37 % off the step's arguments and leaves its temporaries as they are
+(plane Couette 42.7 -> 29.5 MiB and the pipe 63.9 -> 43.6 on one device at 64
+modes and 65 or 64 points, 54.3 -> 34.0 per device for the pipe on four), which
+says nothing about its speed.
 
 ## The CPU sweep works in place
 
