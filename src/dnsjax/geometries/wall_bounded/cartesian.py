@@ -118,16 +118,12 @@ from ...fd import (
     build_integration_weights,
     clenshaw_curtis_weights,
     load_wall_grid,
-    local_grid_spacing,
     matrix_half_bandwidth,
     tanh_two_sided_grid,
 )
 from ...measurements import get_cfl
 from ...operators import (
-    complex_harmonics,
-    pad_harmonics,
     phys_to_spec_2d,
-    real_harmonics,
     spec_to_phys_2d,
 )
 from ...parameters import derived_params, params
@@ -140,14 +136,15 @@ from ...solvers import (
     _banded_diag_column,
     _banded_from_dense,
     _build_pallas_operator,
-    _factor_pallas_operator,
 )
 from ._base import (
     YMatrix,
     add_base_advection,
     apply_y_matrix,
     base_shear,
+    build_helmholtz_operator,
     build_wall_bounded_stepper,
+    cfl_inverse_spacing,
     extract_mean_mode,
     extract_mean_modes,
     frame_term,
@@ -157,13 +154,19 @@ from ._base import (
     get_norm2,
     get_pert_enstrophy,  # noqa: F401 — re-exported
     has_base_profile,
+    influence_inverse,
     integrate_scalar,  # noqa: F401 — re-exported
     linear_coupling,
+    mean_force_response,
+    no_force_response,
     pad_base_flow,  # noqa: F401 — re-exported
     phys_to_spec,  # noqa: F401 — re-exported
     quadrature_weights,
+    rebuild_dt_leaves,
     report_vanishing_pivot,
     spec_to_phys,  # noqa: F401 — re-exported
+    wall_unit_column,
+    wavenumber_axes,
 )
 
 
@@ -215,52 +218,15 @@ class Fourier:
     mean_mask: Array = field(init=False)
 
     def __post_init__(self) -> None:
-        # The wavenumber vectors start as the ``operators`` wrappers'
-        # arrays, replicated on the mesh, so ``device_put`` reshards
-        # them on the devices; the arrays built in NumPy (the metric
-        # and the mean mask) are placed by ``sharding.distribute``.
-        a0, a1 = sharding.a0, sharding.a1
-        kx = (
-            (
-                pad_harmonics(
-                    real_harmonics(params.res.nx),
-                    params.res.nx,
-                    sharding.nx_spec_pad,
-                )
-                * 2
-                * np.pi
-                / params.geo.lx
-            )
-            .reshape(1, 1, -1)
-            .astype(sharding.float_type)
-        )
-        kz = (
-            (
-                pad_harmonics(
-                    complex_harmonics(params.res.nz),
-                    params.res.nz,
-                    sharding.nz_spec_pad,
-                )
-                * 2
-                * np.pi
-                / params.geo.lz
-            )
-            .reshape(1, -1, 1)
-            .astype(sharding.float_type)
-        )
-        # One-hot at the mean mode (kz, kx) = (0, 0): the true
-        # modes precede the padding, so it is global index (0, 0).
-        mean = np.zeros((1, kz.shape[1], kx.shape[2]), dtype=bool)
-        mean[0, 0, 0] = True
+        kx, n_z, self.k_metric, self.mean_mask = wavenumber_axes()
+        kz = (n_z * 2 * np.pi / params.geo.lz).astype(sharding.float_type)
 
+        # Arrays replicated on the mesh, so ``device_put`` reshards
+        # them on the devices.
+        a0, a1 = sharding.a0, sharding.a1
         self.kx = jax.device_put(kx, P(None, None, a1))
         self.kz = jax.device_put(kz, P(None, a0, None))
-        self.k_metric = sharding.distribute(
-            np.where(kx == 0, 1, 2).astype(sharding.float_type),
-            P(None, None, a1),
-        )
         self.k2 = jax.device_put(kx**2 + kz**2, P(None, a0, a1))
-        self.mean_mask = sharding.distribute(mean, P(None, a0, a1))
 
 
 fourier: Fourier = Fourier()
@@ -588,25 +554,7 @@ class CartesianFlow:
             float(v) for v in np.asarray(self.ys)
         ]
 
-        # Inverse local advection length scales for the CFL
-        # diagnostic (:func:`dnsjax.measurements.get_cfl`),
-        # per component (u, v, w), zero in the ny_y_pad rows.
-        # Uniform directions use the spectral-resolution
-        # spacing `$\Delta = L/n$`; switch to
-        # ``padded_res.nx_padded`` / ``nz_padded`` for the
-        # dealiased-grid convention.
-        inv_sp = np.zeros(
-            (3, params.res.ny + sharding.ny_y_pad),
-            dtype=sharding.float_type,
-        )
-        inv_sp[0, : params.res.ny] = params.res.nx / params.geo.lx
-        inv_sp[1, : params.res.ny] = 1.0 / local_grid_spacing(
-            np.asarray(self.ys)
-        )
-        inv_sp[2, : params.res.ny] = params.res.nz / params.geo.lz
-        self.cfl_inv_spacing = sharding.distribute(
-            inv_sp[:, :, None, None], sharding.no_shard
-        )
+        self.cfl_inv_spacing = cfl_inverse_spacing(self.ys)
 
         self.D1 = YMatrix.from_dense(D1)
         self.D2 = YMatrix.from_dense(D2)
@@ -648,18 +596,7 @@ class CartesianFlow:
             self.Lk_op = _build_pallas_operator([Lk_band], "Lk")
             del Lk_band
 
-            if params.step.adaptive:
-                # Verify the no-pivot LU where the Helmholtz
-                # diagonal is least dominant; adaptive rebuilds at
-                # dt <= dt_max then skip the check
-                # (solvers._factor_pallas_operator).
-                _build_pallas_operator(
-                    _hk_bands(params.step.dt_max, fourier, self),
-                    "Hk(dt_max)",
-                )
-            self.Hk_op = _build_pallas_operator(
-                _hk_bands(dt, fourier, self), "Hk"
-            )
+            self.Hk_op = build_helmholtz_operator(_hk_bands, fourier, self)
         else:
             # Dense backend, the parity/reference path: the full
             # `(Nkz, Nkx, Ny, Ny)` matrices are LU-factored donated (the
@@ -717,32 +654,15 @@ class CartesianFlow:
         # A natively mode-inner setup would drop the wrappers, but it
         # would only relocate a one-time transpose (the hot path is
         # mode-inner already).
-        e1_b = (
-            jnp.zeros(
-                (Nkz, Nkx, Ny),
-                dtype=sharding.float_type,
-                out_sharding=sharding.spec_imm_corr_shard,
-            )
-            .at[..., 0]
-            .set(1.0)
-        )
-        e2_b = (
-            jnp.zeros(
-                (Nkz, Nkx, Ny),
-                dtype=sharding.float_type,
-                out_sharding=sharding.spec_imm_corr_shard,
-            )
-            .at[..., -1]
-            .set(1.0)
-        )
+        e_cols = [wall_unit_column(Nkz, Nkx, Ny, row) for row in (0, -1)]
 
         if params.res.consistent_imm:
-            self._derive_vw_homogeneous_data(fourier_, [e1_b, e2_b])
+            self._derive_vw_homogeneous_data(fourier_, e_cols)
             return
 
         from . import _cartesian_primitive_imm as prim
 
-        prim.derive_homogeneous_data(self, fourier_, [e1_b, e2_b])
+        prim.derive_homogeneous_data(self, fourier_, e_cols)
 
     def _derive_vw_homogeneous_data(
         self,
@@ -800,32 +720,8 @@ class CartesianFlow:
                 self.Lk_op.solve(rhs_v.transpose(2, 0, 1)).transpose(1, 2, 0)
             )
 
-        M00 = jnp.einsum("j, zxj -> zx", self.D1_bnd[0], v_cols[0])
-        M01 = jnp.einsum("j, zxj -> zx", self.D1_bnd[0], v_cols[1])
-        M10 = jnp.einsum("j, zxj -> zx", self.D1_bnd[-1], v_cols[0])
-        M11 = jnp.einsum("j, zxj -> zx", self.D1_bnd[-1], v_cols[1])
-
-        is_mean = fourier_.mean_mask[0]
-        det = M00 * M11 - M01 * M10
-        safe_det = jnp.where(is_mean, 1.0, det)
-        self.M_inv = jnp.stack(
-            [
-                jnp.stack(
-                    [
-                        jnp.where(is_mean, 0.0, M11 / safe_det),
-                        jnp.where(is_mean, 0.0, -M01 / safe_det),
-                    ],
-                    axis=-1,
-                ),
-                jnp.stack(
-                    [
-                        jnp.where(is_mean, 0.0, -M10 / safe_det),
-                        jnp.where(is_mean, 0.0, M00 / safe_det),
-                    ],
-                    axis=-1,
-                ),
-            ],
-            axis=-2,
+        self.M_inv = influence_inverse(
+            self.D1_bnd, v_cols, fourier_.mean_mask[0]
         )
 
         self.v1, self.v2 = (
@@ -843,14 +739,10 @@ class CartesianFlow:
     ) -> None:
         r"""Precompute the mean-mode Helmholtz response to a body force.
 
-        Solves `$H_k\,h = \mathbf{1}$` (unit uniform RHS, zero Dirichlet
-        wall BCs) at the mean mode `$(k_x, k_z) = (0, 0)$`.  The response
-        `$h(y)$` is the velocity profile produced by a unit uniform
-        **body force** over one implicit time step -- `$H_k$` is
-        `$I/\Delta t - c\nu L$`, so its RHS carries accelerations, and
-        the scaling `$G$` below is therefore
-        `$-\partial p'/\partial s = -\Pi$`, not `$+\Pi$` (the sign the
-        ``-dPds'`` diagnostic reports).  Its bulk
+        The response `$h(y)$` of :func:`._base.mean_force_response` at
+        `$(k_x, k_z) = (0, 0)$`, zero at both walls, where the scaling
+        `$G$` below is `$-\partial p'/\partial s = -\Pi$`, not `$+\Pi$`
+        (the sign the ``-dPds'`` diagnostic reports).  Its bulk
         `$H = \int_{-1}^{1} h\,dy / 2$` gives the scaling needed to zero
         a perturbation bulk velocity component:
 
@@ -870,36 +762,10 @@ class CartesianFlow:
             params.phys.driving != "constant_bulk_velocity"
             and not params.phys.block_mean_spanwise_velocity
         ):
-            self.h_bulk_response = jnp.zeros(
-                Ny,
-                dtype=sharding.float_type,
-                out_sharding=sharding.no_shard,
-            )
-            self.H_bulk_inv = jnp.zeros((), dtype=sharding.float_type)
+            self.h_bulk_response, self.H_bulk_inv = no_force_response(Ny)
             return
-
-        # Unit uniform RHS at the mean mode only (``mean_mask``;
-        # all other modes, padding included, get zero RHS), zero
-        # wall BCs.  Solver-internal layout (Nkz, Nkx, Ny).
-        ones_vec = (
-            jnp.ones(Ny, dtype=sharding.float_type)
-            .at[0]
-            .set(0.0)
-            .at[-1]
-            .set(0.0)
-        )
-        rhs = jnp.where(fourier_.mean_mask[0, ..., None], ones_vec, 0.0)
-
-        # Mode-outer setup RHS; wrap the mode-inner ``.solve`` (run once;
-        # see ``_derive_imm_homogeneous_data``).
-        h_full = self.Hk_op.solve(rhs.transpose(2, 0, 1)).transpose(1, 2, 0)
-
-        # ``reshard`` (not ``device_put``): this method also runs
-        # inside the jitted ``set_dt`` rebuild, where placing a
-        # traced value is expressed as a resharding.
-        self.h_bulk_response = jax.sharding.reshard(
-            extract_mean_mode(h_full.transpose(2, 0, 1)[None])[0],
-            sharding.no_shard,
+        self.h_bulk_response = mean_force_response(
+            self.Hk_op, fourier_.mean_mask, Ny, walls=(0, -1)
         )
         H_bulk = jnp.dot(self.y_weights, self.h_bulk_response) / 2
         self.H_bulk_inv = 1.0 / H_bulk
@@ -1004,26 +870,11 @@ def _build_dt_leaves(
 ) -> dict[str, object]:
     r"""Rebuild every ``dt``-dependent flow leaf at the traced *dt*.
 
-    The pure counterpart of the ``__post_init__`` operator/IMM setup,
-    jitted by the builder's ``set_dt``: assemble the `$H_k$` band(s)
-    at *dt*, factor them **unchecked**
-    (:func:`solvers._factor_pallas_operator` -- the checked build ran
-    at setup, and under ``step.adaptive`` additionally at ``dt_max``,
-    the dominance-weakest point), then re-run the unmodified IMM
-    derivation on a trace-local shallow copy of *flow_* and collect
-    the refreshed leaves (:func:`_imm_leaves`, which the setup runs
-    too).  `$L_k$` is ``dt``-independent and shared.
-    The returned leaves match the stored ones in
-    shape/dtype/sharding, so swapping them onto the flow singleton
-    retraces nothing.
+    :func:`._base.rebuild_dt_leaves`, for this geometry's `$H_k$`.
     """
-    new = copy.copy(flow_)
-    new.dt = dt
-    if params.solver.backend == "pallas":
-        new.Hk_op = _factor_pallas_operator(_hk_bands(dt, fourier_, new))
-    else:
-        new.Hk_op = _hk_dense_op(dt, fourier_, new)
-    return {"dt": new.dt, "Hk_op": new.Hk_op, **_imm_leaves(fourier_, new)}
+    return rebuild_dt_leaves(
+        dt, fourier_, flow_, _hk_bands, _hk_dense_op, _imm_leaves
+    )
 
 
 # The leaves the influence-matrix setup assigns; ``q1``/``q2`` are

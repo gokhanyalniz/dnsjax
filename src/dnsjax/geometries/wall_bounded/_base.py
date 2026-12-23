@@ -432,7 +432,7 @@ takes 1.02 to 1.03 times the rotational coupling's (as measured above).
 """
 
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import jax
@@ -441,11 +441,22 @@ from jax import Array, lax, shard_map
 from jax import numpy as jnp
 from jax.sharding import PartitionSpec as P
 
-from ...fd import positive_quadrature, stencil_decomposition
+from ...fd import (
+    local_grid_spacing,
+    positive_quadrature,
+    stencil_decomposition,
+)
 from ...flows.registry import total_field_systems
-from ...operators import phys_to_spec_2d, spec_to_phys_2d
+from ...operators import (
+    complex_harmonics,
+    pad_harmonics,
+    phys_to_spec_2d,
+    real_harmonics,
+    spec_to_phys_2d,
+)
 from ...parameters import derived_params, params
 from ...sharding import register_dataclass_pytree, sharding
+from ...solvers import _build_pallas_operator, _factor_pallas_operator
 from ...timestep import make_stepper
 
 # ── Spectral transform aliases ──────────────────────────────────
@@ -1408,6 +1419,287 @@ def get_pert_enstrophy(
     dy_state = apply_y_matrix(D1, state)
     wall_normal = get_norm2(dy_state, k_metric, y_weights)
     return horiz + wall_normal
+
+
+def curvilinear_enstrophy(
+    dr_state: Array,
+    state: Array,
+    inv_r: Array,
+    m: Array,
+    kz2: Array,
+    k_metric: Array,
+    y_weights: Array,
+) -> Array:
+    r"""`$\langle |\nabla \mathbf{u}|^2 \rangle$` in `$(u_z, u_r, u_\theta)$`.
+
+    The radial derivative *dr_state* `$= \partial_r \mathbf{u}$` comes
+    from the caller, whose geometry decides how it is taken.  To its
+    norm this adds the axial term `$k_z^2 |\mathbf{u}|^2$` and the
+    covariant azimuthal gradient,
+
+    .. math::
+        \frac{|im\,u_z|^2 + |im\,u_r - u_\theta|^2
+        + |im\,u_\theta + u_r|^2}{r^2},
+
+    pointwise equal to the `$m_{\mathrm{eff}}$`-diagonal form of the
+    solver-interior decoupled basis
+    (`$|m u_z|^2 + \tfrac{1}{2}|(m{+}1)u_+|^2 +
+    \tfrac{1}{2}|(m{-}1)u_-|^2$`).
+
+    Parameters
+    ----------
+    dr_state, state:
+        Shape ``(3, Nr, Nm, Nkz)``.
+    inv_r:
+        `$1/r$` on the radial grid.
+    m:
+        Azimuthal mode number, shape ``(1, Nm, 1)``.
+    kz2:
+        `$k_z^2$`, shape ``(1, 1, Nkz)``.
+    k_metric:
+        Hermitian-symmetry weight for the real FFT axis.
+    y_weights:
+        Radial integration weights `$w_j r_j$`.
+    """
+    inv_r_3d = inv_r[:, None, None]
+    im = 1j * m
+    dtheta_state = jnp.stack(
+        [
+            im * inv_r_3d * state[0],
+            inv_r_3d * (im * state[1] - state[2]),
+            inv_r_3d * (im * state[2] + state[1]),
+        ]
+    )
+    return (
+        get_norm2(dr_state, k_metric, y_weights)
+        + get_norm2(dtheta_state, k_metric, y_weights)
+        + get_norm2(state, kz2 * k_metric, y_weights)
+    )
+
+
+# ── Set-up shared by the three geometries ───────────────────────
+
+
+def wavenumber_axes() -> tuple[Array, Array, Array, Array]:
+    r"""The wall-parallel spectral axes in the field layout.
+
+    Returns
+    -------
+    kx:
+        `$2\pi n/l_x$` along the real-FFT axis (streamwise, or axial),
+        ``(1, 1, Nkx)``, replicated on the mesh.
+    n_z:
+        The integer harmonics of the complex-FFT axis (spanwise, or
+        azimuthal), ``(1, Nkz, 1)``, replicated on the mesh: the caller
+        scales them.
+    k_metric:
+        1 at ``kx = 0`` and 2 elsewhere, on the mesh.
+    mean_mask:
+        One-hot at the mean mode, on the mesh.  The true modes precede
+        the padding, so that mode is the global index ``(0, 0)``.
+
+    The padding slots of both axes hold the nonzero placeholders of
+    :func:`~dnsjax.operators.pad_harmonics`.
+    """
+    a0, a1 = sharding.a0, sharding.a1
+    res = params.res
+    n_x = pad_harmonics(
+        real_harmonics(res.nx), res.nx, sharding.nx_spec_pad
+    ).reshape(1, 1, -1)
+    n_z = pad_harmonics(
+        complex_harmonics(res.nz), res.nz, sharding.nz_spec_pad
+    ).reshape(1, -1, 1)
+    kx = (n_x * 2 * np.pi / params.geo.lx).astype(sharding.float_type)
+    mean = np.zeros((1, n_z.shape[1], n_x.shape[2]), dtype=bool)
+    mean[0, 0, 0] = True
+    # Built in NumPy, so placed by ``distribute``; the wavenumbers are
+    # JAX arrays on the mesh already, for the caller to ``device_put``.
+    k_metric = sharding.distribute(
+        np.where(kx == 0, 1, 2).astype(sharding.float_type), P(None, None, a1)
+    )
+    return kx, n_z, k_metric, sharding.distribute(mean, P(None, a0, a1))
+
+
+def cfl_inverse_spacing(
+    nodes: Array, inv_metric: np.ndarray | float = 1.0
+) -> Array:
+    r"""Inverse local advection lengths, ``(3, Ny_padded, 1, 1)``.
+
+    For :func:`dnsjax.measurements.get_cfl`, per component in the order
+    (streamwise or axial, wall-normal, spanwise or azimuthal) and zero
+    in the ``ny_y_pad`` rows.  *inv_metric* is `$1/r$` on a curved
+    geometry, whose azimuthal length is the arc
+    `$r\,\Delta\theta$`, with `$\Delta\theta = l_z/n_z$` also on a wedge.
+    Uniform directions use the spectral-resolution spacing
+    `$\Delta = L/n$`; ``padded_res.nx_padded`` / ``nz_padded`` in its
+    place would give the dealiased-grid convention.
+    """
+    ny = params.res.ny
+    inv_sp = np.zeros((3, ny + sharding.ny_y_pad), dtype=sharding.float_type)
+    inv_sp[0, :ny] = params.res.nx / params.geo.lx
+    inv_sp[1, :ny] = 1.0 / local_grid_spacing(np.asarray(nodes))
+    inv_sp[2, :ny] = inv_metric * params.res.nz / params.geo.lz
+    return sharding.distribute(inv_sp[:, :, None, None], sharding.no_shard)
+
+
+def build_helmholtz_operator(
+    bands: Callable[[float, object, object], list[Array]],
+    fourier: object,
+    flow: object,
+) -> object:
+    """Factor the banded Helmholtz group ``bands(dt, fourier, flow)``.
+
+    Under ``step.adaptive`` the no-pivot LU is first verified at
+    ``step.dt_max``, where the Helmholtz diagonal is least dominant:
+    the rebuilds at ``dt <= dt_max`` then skip the check
+    (:func:`dnsjax.solvers._factor_pallas_operator`).
+    """
+    if params.step.adaptive:
+        _build_pallas_operator(
+            bands(params.step.dt_max, fourier, flow), "Hk(dt_max)"
+        )
+    return _build_pallas_operator(bands(params.step.dt, fourier, flow), "Hk")
+
+
+def rebuild_dt_leaves(
+    dt: Array,
+    fourier: object,
+    flow: object,
+    bands: Callable[[Array, object, object], list[Array]],
+    dense: Callable[[Array, object, object], object],
+    imm_leaves: Callable[[object, object], dict[str, object]],
+) -> dict[str, object]:
+    r"""Rebuild every ``dt``-dependent flow leaf at the traced *dt*.
+
+    The pure counterpart of the ``__post_init__`` operator/IMM setup,
+    jitted by the builder's ``set_dt``: assemble the geometry's
+    `$H_k$` group at *dt* (*bands*, or *dense* on the dense backend),
+    factor it **unchecked** (:func:`dnsjax.solvers._factor_pallas_operator`
+    -- the checked build ran at setup, and under ``step.adaptive``
+    additionally at ``dt_max``, the dominance-weakest point), then re-run
+    the unmodified IMM derivation, *imm_leaves*, on a trace-local shallow
+    copy of *flow*.  The returned leaves match the stored ones in
+    shape/dtype/sharding, so swapping them onto the flow singleton
+    retraces nothing.  ``Lk_op`` is ``dt``-independent under every
+    scheme and deliberately absent.
+    """
+    new = copy.copy(flow)
+    new.dt = dt
+    if params.solver.backend == "pallas":
+        new.Hk_op = _factor_pallas_operator(bands(dt, fourier, new))
+    else:
+        new.Hk_op = dense(dt, fourier, new)
+    return {"dt": new.dt, "Hk_op": new.Hk_op, **imm_leaves(fourier, new)}
+
+
+def no_force_response(ny: int) -> tuple[Array, Array]:
+    """``(h_bulk_response, H_bulk_inv)`` of a run that holds no bulk."""
+    return (
+        jnp.zeros(
+            ny, dtype=sharding.float_type, out_sharding=sharding.no_shard
+        ),
+        jnp.zeros((), dtype=sharding.float_type),
+    )
+
+
+def mean_force_response(
+    helmholtz: object,
+    mean_mask: Array,
+    ny: int,
+    walls: tuple[int, ...],
+    slot: tuple[int, int] | None = None,
+) -> Array:
+    r"""The mean mode's response `$h$` to a unit uniform body force.
+
+    Solves `$H_k\,h = \mathbf{1}$` at the `$(0, 0)$` mode, zero on the
+    *walls* rows: the velocity profile that force produces over one
+    implicit step.  `$H_k = I/\Delta t - c\nu L$` takes accelerations on
+    its right-hand side, so a force `$G$` that adds `$G\,h$` to the mean
+    velocity is `$-\partial p/\partial s = -\Pi$`, not `$+\Pi$`: the
+    sign the driving columns of ``stats.dat`` report.
+
+    *slot* is ``(index, count)`` when *helmholtz* stacks several
+    operators: the one that acts on the mean velocity component.
+    Returns shape ``(ny,)``, replicated.
+    """
+    unit = jnp.ones(ny, dtype=sharding.float_type)
+    for row in walls:
+        unit = unit.at[row].set(0.0)
+    # The mean mode only (``mean_mask``): all other modes, padding
+    # included, get a zero right-hand side.
+    rhs = jnp.where(mean_mask, unit[:, None, None], 0.0)
+    if slot is None:
+        response = helmholtz.solve(rhs)[None]
+    else:
+        index, count = slot
+        zeros = jnp.zeros_like(rhs)
+        stack = [rhs if i == index else zeros for i in range(count)]
+        response = helmholtz.solve(jnp.stack(stack))[index][None]
+    # ``reshard`` (not ``device_put``): this also runs inside the jitted
+    # ``set_dt`` rebuild, where placing a traced value is expressed as a
+    # resharding.
+    return jax.sharding.reshard(
+        extract_mean_mode(response)[0], sharding.no_shard
+    )
+
+
+def wall_unit_column(n0: int, n1: int, ny: int, row: int) -> Array:
+    """1 at wall row *row*, 0 elsewhere, for every mode: ``(n0, n1, ny)``.
+
+    The set-up's mode-outer layout, sharded over the modes.
+    """
+    return (
+        jnp.zeros(
+            (n0, n1, ny),
+            dtype=sharding.float_type,
+            out_sharding=sharding.spec_imm_corr_shard,
+        )
+        .at[..., row]
+        .set(1.0)
+    )
+
+
+def influence_inverse(
+    D1_bnd: Array, columns: Sequence[Array], is_mean: Array
+) -> Array:
+    r"""Closed-form inverse of the two-wall influence matrix, per mode.
+
+    `$M_{jb} = D_{1,\mathrm{wall}_j} \cdot v_b$` for the wall-normal
+    velocity responses `$v_b$` (*columns*, mode-outer ``(n0, n1, Ny)``)
+    to a unit datum at wall `$b$`; *D1_bnd* holds the two wall rows of
+    `$D_1$`.  Returns ``(n0, n1, 2, 2)``, zero at the mean mode, whose
+    wall-normal velocity vanishes by continuity and needs no correction.
+    """
+    (M00, M01), (M10, M11) = (
+        [jnp.einsum("j, abj -> ab", row, v) for v in columns]
+        for row in (D1_bnd[0], D1_bnd[-1])
+    )
+    det = M00 * M11 - M01 * M10
+    safe_det = jnp.where(is_mean, 1.0, det)
+    inverse = [[M11, -M01], [-M10, M00]]
+    return jnp.stack(
+        [
+            jnp.stack(
+                [jnp.where(is_mean, 0.0, m / safe_det) for m in row], axis=-1
+            )
+            for row in inverse
+        ],
+        axis=-2,
+    )
+
+
+def influence_reciprocal(
+    D1_wall: Array, column: Array, is_mean: Array
+) -> Array:
+    r"""The one-wall case of :func:`influence_inverse`, per mode.
+
+    `$1 / (D_{1,\mathrm{wall}} \cdot v)$` for the response `$v$`
+    (*column*, mode-outer ``(n0, n1, Ny)``) to a unit wall datum;
+    *D1_wall* is the wall row of `$D_1$`.  Returns ``(n0, n1)``, zero at
+    the mean mode.
+    """
+    M = jnp.einsum("j, abj -> ab", D1_wall, column)
+    return jnp.where(is_mean, 0.0, 1.0 / jnp.where(is_mean, 1.0, M))
 
 
 # ── Flow state initialization ───────────────────────────────────

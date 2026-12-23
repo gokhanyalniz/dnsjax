@@ -26,11 +26,11 @@ agree while the divergence, also printed, is at rounding), and with
 corrector applies, ``-dPds'`` (`$-\Pi$`), and estimates `$\Pi$` from
 the wall shear for its ``I`` column,
 `$I = 4/(3Re) + \tfrac{2}{3}(-\Pi_{ws})$`, so the gap is
-`$\Pi - \Pi_{ws}$` (the :mod:`dnsjax.flows.wall_bounded.plane_poiseuille`
-``get_stats`` docstring).  The row read is the one nearest the
-snapshot's time, within half a step (a ``.dat`` ``t`` carries
-``outs.stats_precision`` digits, far finer than a step).  The
-self-advection's mean mode is the same under either base-flow
+`$\Pi - \Pi_{ws}$` (the docstring of ``energy_rates`` in
+:mod:`dnsjax.flows.wall_bounded.plane_poiseuille`).  The row read is
+the one nearest the snapshot's time, within half a step (a ``.dat``
+``t`` carries ``outs.stats_precision`` digits, far finer than a step).
+The self-advection's mean mode is the same under either base-flow
 coupling; the coupling changes the fields it is formed from.
 
 Needs a Cartesian flow on the CGL grid (the weights are that grid's)

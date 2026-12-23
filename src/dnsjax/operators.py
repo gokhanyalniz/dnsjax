@@ -24,9 +24,11 @@ all-to-all, 6 transpose and 2 FFT either way).  What the fold saves is
 the per-component ``vmap`` dispatch: on CPU, 12.3 against 14.1 ms on
 one device (x1.15) and 8.03 against 8.32 ms on a 1x4 mesh (x1.04); the
 grid of that measurement was not recorded.  At ``np0 > 1``, where ``y``
-is sharded, the merged reshape would be ambiguous, so those wrappers
-``vmap``.
+is sharded, the merged reshape would be ambiguous, so the wrappers
+``vmap`` there.
 """
+
+from collections.abc import Callable
 
 from jax import Array, jit, vmap
 from jax import numpy as jnp
@@ -99,22 +101,11 @@ def pad_harmonics(harmonics: Array, n: int, pad: int) -> Array:
 @jit
 @vmap
 def phys_to_spec(velocity_phys: Array) -> Array:
-    """Forward 3D real FFT, vmapped over velocity components.
+    """Forward FFT in all three directions, over the components.
 
-    Used for triply-periodic flows, where all three directions are
-    Fourier-expanded.
-
-    Parameters
-    ----------
-    velocity_phys:
-        Physical field of shape ``(3, ny_padded, nz_padded, nx_padded)``,
-        sharded on the z axis.
-
-    Returns
-    -------
-    :
-        Spectral field of shape ``(3, ny-1, nz_spec, nx_spec)`` in
-        ``[ky, kz, kx]`` layout, sharded on the kx axis.
+    ``(C, ny_padded, nz_padded, nx_padded)`` to
+    ``(C, ny - 1, nz_spec, nx_spec)`` in ``[ky, kz, kx]`` layout, for the
+    triply-periodic flows (the stages: :mod:`dnsjax.fft`).
     """
     return _rfft3d(velocity_phys)
 
@@ -122,122 +113,35 @@ def phys_to_spec(velocity_phys: Array) -> Array:
 @jit
 @vmap
 def spec_to_phys(velocity_spec: Array) -> Array:
-    """Inverse 3D real FFT, vmapped over velocity components.
-
-    Used for triply-periodic flows.
-
-    Parameters
-    ----------
-    velocity_spec:
-        Spectral field of shape ``(3, ny-1, nz_spec, nx_spec)`` in
-        ``[ky, kz, kx]`` layout, sharded on the kx axis.
-
-    Returns
-    -------
-    :
-        Physical field of shape ``(3, ny_padded, nz_padded, nx_padded)``,
-        sharded on the z axis.
-    """
+    """The inverse of :func:`phys_to_spec`."""
     return _irfft3d(velocity_spec)
 
 
-if sharding.np0 > 1:
-    # y is sharded by np0, so merging the component axis into it is an
-    # ambiguous reshape: vmap over the components instead.
-    @jit
-    def phys_to_spec_2d(velocity_phys: Array) -> Array:
-        r"""Forward 2D real FFT in `$(x, z)$`, vmapped over components.
+def _over_components(transform: Callable, fields: Array) -> Array:
+    """Apply a 2D transform to every component of *fields* (axis 0).
 
-        Parameters
-        ----------
-        velocity_phys:
-            Physical field of shape
-            ``(C, ny + ny_y_pad, nz_padded, nx_padded)``
-            in ``[y, z, x]`` layout.
+    By ``vmap`` where y is sharded; otherwise once, with the components
+    folded into y (Design notes, "Folding the components into y").
+    """
+    if sharding.np0 > 1:
+        return vmap(transform)(fields)
+    n_comp, ny = fields.shape[:2]
+    out = transform(fields.reshape(n_comp * ny, *fields.shape[2:]))
+    return out.reshape(n_comp, ny, *out.shape[1:])
 
-        Returns
-        -------
-        :
-            Spectral field of shape
-            ``(C, ny, nz_spec, nx_spec)`` in
-            ``[y, kz, kx]`` layout.
-        """
-        return vmap(_rfft2d)(velocity_phys)
 
-    @jit
-    def spec_to_phys_2d(velocity_spec: Array) -> Array:
-        r"""Inverse 2D real FFT in `$(x, z)$`, vmapped over components.
+@jit
+def phys_to_spec_2d(velocity_phys: Array) -> Array:
+    """Forward FFT in x and z, over the components.
 
-        Parameters
-        ----------
-        velocity_spec:
-            Spectral field of shape
-            ``(C, ny, nz_spec, nx_spec)`` in
-            ``[y, kz, kx]`` layout.
+    ``(C, ny + ny_y_pad, nz_padded, nx_padded)`` in ``[y, z, x]`` layout
+    to ``(C, ny, nz_spec, nx_spec)`` in ``[y, kz, kx]``, for the
+    wall-bounded flows (the stages: :mod:`dnsjax.fft`).
+    """
+    return _over_components(_rfft2d, velocity_phys)
 
-        Returns
-        -------
-        :
-            Physical field of shape
-            ``(C, ny + ny_y_pad, nz_padded, nx_padded)``
-            in ``[y, z, x]`` layout.
-        """
-        return vmap(_irfft2d)(velocity_spec)
 
-else:
-    # np0 == 1: y is replicated, so the component axis folds into it
-    # and the transform runs once on the flattened batch (Design notes:
-    # "Folding the components into y").
-    @jit
-    def phys_to_spec_2d(velocity_phys: Array) -> Array:
-        r"""Forward 2D real FFT in `$(x, z)$`, batched over components.
-
-        The component axis is folded into y for the transform and
-        unfolded afterwards
-        (Design notes: "Folding the components into y at ``np0 = 1``").
-
-        Parameters
-        ----------
-        velocity_phys:
-            Physical field of shape
-            ``(C, ny, nz_padded, nx_padded)`` in
-            ``[y, z, x]`` layout.
-
-        Returns
-        -------
-        :
-            Spectral field of shape
-            ``(C, ny, nz_spec, nx_spec)`` in
-            ``[y, kz, kx]`` layout.
-        """
-        C, ny = velocity_phys.shape[0], velocity_phys.shape[1]
-        flat = velocity_phys.reshape(C * ny, *velocity_phys.shape[2:])
-        spec_flat = _rfft2d(flat)
-        return spec_flat.reshape(C, ny, *spec_flat.shape[1:])
-
-    @jit
-    def spec_to_phys_2d(velocity_spec: Array) -> Array:
-        r"""Inverse 2D real FFT in `$(x, z)$`, batched over components.
-
-        The component axis is folded into y for the transform and
-        unfolded afterwards
-        (Design notes: "Folding the components into y at ``np0 = 1``").
-
-        Parameters
-        ----------
-        velocity_spec:
-            Spectral field of shape
-            ``(C, ny, nz_spec, nx_spec)`` in
-            ``[y, kz, kx]`` layout.
-
-        Returns
-        -------
-        :
-            Physical field of shape
-            ``(C, ny, nz_padded, nx_padded)`` in
-            ``[y, z, x]`` layout.
-        """
-        C, ny = velocity_spec.shape[0], velocity_spec.shape[1]
-        flat = velocity_spec.reshape(C * ny, *velocity_spec.shape[2:])
-        phys_flat = _irfft2d(flat)
-        return phys_flat.reshape(C, ny, *phys_flat.shape[1:])
+@jit
+def spec_to_phys_2d(velocity_spec: Array) -> Array:
+    """The inverse of :func:`phys_to_spec_2d`."""
+    return _over_components(_irfft2d, velocity_spec)

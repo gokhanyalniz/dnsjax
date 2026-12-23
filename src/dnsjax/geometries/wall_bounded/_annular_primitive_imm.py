@@ -28,14 +28,14 @@ three-family `$H_k$` group `$(+, -, z)$` this scheme needs
 two-family spin pair instead), the matrix-free applies
 (:func:`_abase_matvec`, :func:`_lk_matvec`), the homogeneous-column /
 influence-matrix derivation (:func:`derive_homogeneous_data`), and the
-step itself (:func:`_imm_iteration_vp`).
+step itself (:func:`_imm_iteration_vp`).  The terms it has in common
+with the pipe's legacy pass: :mod:`._curvilinear_primitive_imm`.
 """
 
 from jax import Array
 from jax import numpy as jnp
 
 from ...parameters import derived_params, params
-from ...sharding import sharding
 from ...solvers import (
     DenseJAXSolver,
     _assemble_banded_operator,
@@ -43,7 +43,15 @@ from ...solvers import (
     _banded_from_dense,
     _banded_wall_row,
 )
-from ._base import apply_y_matrix
+from ._base import apply_y_matrix, influence_inverse, wall_unit_column
+from ._curvilinear_primitive_imm import (
+    helmholtz_stage,
+    remove_mean_radial,
+    spin_divergence,
+    spin_meff2,
+    wall_pressure_response,
+    zero_walls,
+)
 from .annular import (
     AnnularFlow,
     Fourier,
@@ -51,6 +59,9 @@ from .annular import (
     _build_Hk_band_gpu,
     _build_Hk_dense_gpu,
 )
+
+#: The two Dirichlet wall rows.
+_WALLS = (0, -1)
 
 # ── Pressure Poisson operator (Neumann BCs) ─────────────────
 
@@ -127,7 +138,6 @@ def _hk_bands(
     half-width read back from the factored `$L_k$` (``L`` factor
     ``(Nr, p, Nm, Nkz)``) -- for the legacy group; Pallas backend only.
     """
-    m_s = fourier_.m[0, ..., None]
     kz2_s = fourier_.kz2[0, ..., None]
     # The (solvent) viscosity ``derived_params.nu``: 1/re unless the
     # flow's spec derives another (``FlowSpec.viscosity``).
@@ -142,7 +152,7 @@ def _hk_bands(
             derived_params.nu,
             flow_.Lk_op.L.shape[1],
         )
-        for meff2 in ((m_s + 1) ** 2, (m_s - 1) ** 2, m_s**2)
+        for meff2 in spin_meff2(fourier_.m[0, ..., None])
     ]
 
 
@@ -152,25 +162,18 @@ def _hk_dense_op(
     flow_: AnnularFlow,
 ) -> DenseJAXSolver:
     r"""Factored dense stacked `$H_k$` (+, -, z) at *dt* (dense backend)."""
-    m_s = fourier_.m[0, ..., None]
     kz2_s = fourier_.kz2[0, ..., None]
-    ops = [
-        DenseJAXSolver(
-            _build_Hk_dense_gpu(
-                flow_.A_base.dense,
-                meff2,
-                flow_.inv_r2,
-                kz2_s,
-                dt,
-                params.step.implicitness,
-                derived_params.nu,
-            )
+    return DenseJAXSolver.stacked(
+        _build_Hk_dense_gpu(
+            flow_.A_base.dense,
+            meff2,
+            flow_.inv_r2,
+            kz2_s,
+            dt,
+            params.step.implicitness,
+            derived_params.nu,
         )
-        for meff2 in ((m_s + 1) ** 2, (m_s - 1) ** 2, m_s**2)
-    ]
-    return DenseJAXSolver.from_factors(
-        lu=jnp.stack([o.lu for o in ops]),
-        perm=jnp.stack([o.perm for o in ops]),
+        for meff2 in spin_meff2(fourier_.m[0, ..., None])
     )
 
 
@@ -235,73 +238,29 @@ def derive_homogeneous_data(
     # ``.solve`` is wrapped by transposes, and the results go to field
     # layout (Nr, Nm, Nkz) at the end (run once; why:
     # ``CartesianFlow._derive_imm_homogeneous_data``).
-    e_inner = (
-        jnp.zeros(
-            (Nm, Nkz, Nr),
-            dtype=sharding.float_type,
-            out_sharding=sharding.spec_imm_corr_shard,
-        )
-        .at[..., 0]
-        .set(1.0)
+    p1_s, p2_s = (
+        flow_.Lk_op.solve(
+            wall_unit_column(Nm, Nkz, Nr, row).transpose(2, 0, 1)
+        ).transpose(1, 2, 0)
+        for row in _WALLS
     )
-    e_outer = (
-        jnp.zeros(
-            (Nm, Nkz, Nr),
-            dtype=sharding.float_type,
-            out_sharding=sharding.spec_imm_corr_shard,
+    (vp1, vm1, qz1), (vp2, vm2, qz2) = (
+        wall_pressure_response(
+            p_s,
+            jnp.einsum("ij, mzj -> mzi", flow_.D1.dense, p_s),
+            flow_,
+            fourier_,
+            _WALLS,
         )
-        .at[..., -1]
-        .set(1.0)
+        for p_s in (p1_s, p2_s)
     )
-    p1_s = flow_.Lk_op.solve(e_inner.transpose(2, 0, 1)).transpose(1, 2, 0)
-    p2_s = flow_.Lk_op.solve(e_outer.transpose(2, 0, 1)).transpose(1, 2, 0)
 
-    m_s = fourier_.m[0, ..., None]  # (Nm, 1, 1)
-    m_over_r_s = m_s * flow_.inv_r  # (Nm, 1, Nr)
-    mean_s = fourier_.mean_mask[0, ..., None]  # (Nm, Nkz, 1)
-
-    def _helm_responses(p_s: Array) -> tuple[Array, Array, Array]:
-        D1_p = jnp.einsum("ij, mzj -> mzi", flow_.D1.dense, p_s)
-        rhs_v_plus = -(D1_p - m_over_r_s * p_s)
-        rhs_v_minus = -(D1_p + m_over_r_s * p_s)
-        rhs_v_plus = rhs_v_plus.at[..., 0].set(0.0).at[..., -1].set(0.0)
-        rhs_v_minus = rhs_v_minus.at[..., 0].set(0.0).at[..., -1].set(0.0)
-        q_rhs = p_s.at[..., 0].set(0.0).at[..., -1].set(0.0)
-        stacked = jnp.stack([rhs_v_plus, rhs_v_minus, q_rhs])
-        res = flow_.Hk_op.solve(stacked.transpose(0, 3, 1, 2)).transpose(
-            0, 2, 3, 1
-        )
-        vp, vm = res[0], res[1]
-        # Zero the u_r part at the mean mode, preserving u_theta.
-        vr = jnp.where(mean_s, (vp + vm) / 2, 0.0)
-        return vp - vr, vm - vr, res[2]
-
-    vp1, vm1, qz1 = _helm_responses(p1_s)
-    vp2, vm2, qz2 = _helm_responses(p2_s)
-
-    # 2x2 influence matrix M[j, i] = D1_bnd[j] . u_r^(i).
-    ur1 = (vp1 + vm1) / 2
-    ur2 = (vp2 + vm2) / 2
-    M00 = jnp.einsum("j, mzj -> mz", flow_.D1_bnd[0], ur1)
-    M01 = jnp.einsum("j, mzj -> mz", flow_.D1_bnd[0], ur2)
-    M10 = jnp.einsum("j, mzj -> mz", flow_.D1_bnd[1], ur1)
-    M11 = jnp.einsum("j, mzj -> mz", flow_.D1_bnd[1], ur2)
-
-    is_mean = fourier_.mean_mask[0]  # (Nm, Nkz)
-    det = M00 * M11 - M01 * M10
-    safe_det = jnp.where(is_mean, 1.0, det)
-    # Mean mode: u_r is zeroed and d_wall = 0 there, so the
-    # correction vanishes; M_inv = 0 keeps it NaN-free.
-    inv_00 = jnp.where(is_mean, 0.0, M11 / safe_det)
-    inv_01 = jnp.where(is_mean, 0.0, -M01 / safe_det)
-    inv_10 = jnp.where(is_mean, 0.0, -M10 / safe_det)
-    inv_11 = jnp.where(is_mean, 0.0, M00 / safe_det)
-    flow_.M_inv = jnp.stack(
-        [
-            jnp.stack([inv_00, inv_01], axis=-1),
-            jnp.stack([inv_10, inv_11], axis=-1),
-        ],
-        axis=-2,
+    # M_{jb} = D1_wall_j . u_r of response b, zero at the mean mode
+    # (where d_wall = 0 too).
+    flow_.M_inv = influence_inverse(
+        flow_.D1_bnd,
+        ((vp1 + vm1) / 2, (vp2 + vm2) / 2),
+        fourier_.mean_mask[0],
     )
 
     # Transpose to field layout (Nr, Nm, Nkz).
@@ -334,14 +293,13 @@ def _imm_iteration_vp(
     structure with the Cartesian two-wall `$2 \times 2$` influence
     matrix.  Stages (plus mean-mode projections):
 
-    1. **Poisson RHS** from the cylindrical divergence
-       `$(D_1 u_+ + (m{+}1)/r\,u_+)/2 + (D_1 u_- + (1{-}m)/r\,u_-)/2
-       + ik_z u_z$`.
+    1. **Poisson RHS** from the divergence in spin components
+       (:func:`._curvilinear_primitive_imm.spin_divergence`).
     2. **Particular pressure** `$L_k p_P = \hat f_P$` (both Neumann wall
        rows zeroed).
-    3. **Helmholtz solves** for `$u_{+,-,z}$` against
-       `$(\nabla p)_\pm = D_1 p \mp (m/r) p$`, `$(\nabla p)_z = ik_z p$`
-       (both Dirichlet wall rows zeroed; mean-mode `$u_r$` removed).
+    3. **Helmholtz solves** for `$u_{+,-,z}$` against `$\nabla p_P$`
+       (:func:`._curvilinear_primitive_imm.helmholtz_stage`; both
+       Dirichlet wall rows zeroed, mean-mode `$u_r$` removed).
     4. **Wall divergence residual** (2-vector) `$d_{\mathrm{wall}} =
        D_{1,\mathrm{bnd}} \cdot (u_{+,arb} + u_{-,arb})/2$`.
     5. **Influence matrix** `$\boldsymbol\alpha = -M^{-1}
@@ -354,21 +312,14 @@ def _imm_iteration_vp(
        mean-mode perturbation bulk axial velocity `$u_z$`.
     """
     c = params.step.implicitness
-    dt = flow_.dt
     nu = derived_params.nu  # solvent viscosity (update_parameters)
 
     uz_n, up_n, um_n = velocity_n[0], velocity_n[1], velocity_n[2]
-    NLz_n, NLp_n, NLm_n = nonlin_n[0], nonlin_n[1], nonlin_n[2]
-    NLz_j, NLp_j, NLm_j = nonlin_j[0], nonlin_j[1], nonlin_j[2]
+    NLp_n, NLm_n = nonlin_n[1], nonlin_n[2]
+    NLp_j, NLm_j = nonlin_j[1], nonlin_j[2]
 
-    ikz = 1j * fourier_.kz
     inv_r = flow_.inv_r[:, None, None]
-    m = fourier_.m
     mean_mask = fourier_.mean_mask
-
-    m_plus_1_sq = (m + 1) ** 2
-    m_minus_1_sq = (m - 1) ** 2
-    m_sq = fourier_.m2
 
     # Batch the D1 derivatives for the divergence and the explicit
     # Hk^- matvec (u_z included) into a single GEMM, stacked y-leading
@@ -378,88 +329,46 @@ def _imm_iteration_vp(
     all_v = jnp.stack([up_n, um_n, uz_n, NLp_j, NLp_n, NLm_j, NLm_n], axis=1)
     dy_all = apply_y_matrix(flow_.D1, all_v, component_axis=1)
 
-    # ``dnsjax.analysis`` mirrors this operator in physical
-    # components; changing it here means changing
-    # ``snapshot_ops.divergence`` and the transcription in
-    # ``tests/_snapshot_export.py`` (``solver_divergence``),
-    # which pins the two together.
-    div_n = (
-        (dy_all[:, 0] + (m + 1) * inv_r * up_n) / 2
-        + (dy_all[:, 1] + (1 - m) * inv_r * um_n) / 2
-        + ikz * uz_n
+    div_n = spin_divergence(
+        dy_all[:, 0], dy_all[:, 1], velocity_n, fourier_, inv_r
     )
-    div_NLj = (
-        (dy_all[:, 3] + (m + 1) * inv_r * NLp_j) / 2
-        + (dy_all[:, 5] + (1 - m) * inv_r * NLm_j) / 2
-        + ikz * NLz_j
+    div_NLj = spin_divergence(
+        dy_all[:, 3], dy_all[:, 5], nonlin_j, fourier_, inv_r
     )
-    div_NLn = (
-        (dy_all[:, 4] + (m + 1) * inv_r * NLp_n) / 2
-        + (dy_all[:, 6] + (1 - m) * inv_r * NLm_n) / 2
-        + ikz * NLz_n
+    div_NLn = spin_divergence(
+        dy_all[:, 4], dy_all[:, 6], nonlin_n, fourier_, inv_r
     )
 
     Lk_d = _lk_matvec(div_n, flow_, fourier_)
-    f_hat = div_n / dt + c * div_NLj + (1 - c) * div_NLn + (1 - c) * nu * Lk_d
+    f_hat = (
+        div_n / flow_.dt
+        + c * div_NLj
+        + (1 - c) * div_NLn
+        + (1 - c) * nu * Lk_d
+    )
 
     # Stage 2: particular pressure (both Neumann wall rows zeroed).
-    f_hat_P = f_hat.at[0].set(0.0).at[-1].set(0.0)
-    pP = flow_.Lk_op.solve(f_hat_P)
+    pP = flow_.Lk_op.solve(zero_walls(f_hat, _WALLS))
 
-    # Stage 3: pressure gradient and explicit Hk^- matvec, D1 of the
-    # velocity (u_+, u_-, u_z) reused from dy_all[:3].  y-leading
-    # (N_r, 3, ...) Hk construction: the D2 GEMM and the reused D1_vel
-    # stay transpose-free (component axis 1); the solve takes this
-    # layout (component_axis=1).  inv_r/inv_r2 get a trailing axis to
-    # broadcast over C; kz2/mean_mask are trailing-mode broadcasts
-    # (layout-invariant).
+    # Stage 3: the Helmholtz solves.  `$A_{\mathrm{base}} u$` is kept as
+    # `$D_2 + (1/r) D_1$` rather than the fused ``flow_.A_base`` the
+    # other three sites use: here `$D_1$` of `$u_\pm$` is **shared** with
+    # the divergence above, so fusing would add a 3-wide
+    # `$A_{\mathrm{base}}$` GEMM to save a 3-wide `$D_2$` one and shrink
+    # the shared batch by one -- 10 field-GEMMs to 9, against halving it
+    # where `$D_1$` has no other consumer.
     vel_n_stack = jnp.stack([up_n, um_n, uz_n], axis=1)  # (N_r, 3, ...)
-    D1_pP = apply_y_matrix(flow_.D1, pP)
-    D1_vel = dy_all[:, :3]
-    m_over_r = m * inv_r
-
-    grad_pP_plus = D1_pP - m_over_r * pP
-    grad_pP_minus = D1_pP + m_over_r * pP
-    grad_pP_z = ikz * pP
-
-    inv_r_y = inv_r[..., None]  # (N_r, 1, 1, 1) over the C axis
-    # Kept as `$D_2 + (1/r) D_1$` rather than the fused
-    # ``flow_.A_base`` the other three sites use: here `$D_1$` of
-    # `$u_\pm$` is **shared** with the divergence above, so fusing
-    # would add a 3-wide `$A_{\mathrm{base}}$` GEMM to save a 3-wide
-    # `$D_2$` one and shrink the shared batch by one -- 10 field-GEMMs
-    # to 9, against halving it where `$D_1$` has no other consumer.
     D2_all = apply_y_matrix(flow_.D2, vel_n_stack, component_axis=1)
-    Abase_stack = D2_all + inv_r_y * D1_vel
-    meff2_stack = jnp.stack([m_plus_1_sq, m_minus_1_sq, m_sq], axis=1)
-    inv_r2 = flow_.inv_r2[:, None, None, None]  # (N_r, 1, 1, 1)
-    lapl_stack = (
-        Abase_stack - (meff2_stack * inv_r2 + fourier_.kz2) * vel_n_stack
-    )
-    Hk_minus_stack = (1.0 / dt) * vel_n_stack + (1.0 - c) * nu * lapl_stack
-    # Identity wall rows at both walls.
-    Hk_minus_stack = Hk_minus_stack.at[0].set(vel_n_stack[0])
-    Hk_minus_stack = Hk_minus_stack.at[-1].set(vel_n_stack[-1])
-
-    R_stack = (
-        Hk_minus_stack
-        - jnp.stack([grad_pP_plus, grad_pP_minus, grad_pP_z], axis=1)
-        + c * jnp.stack([NLp_j, NLm_j, NLz_j], axis=1)
-        + (1 - c) * jnp.stack([NLp_n, NLm_n, NLz_n], axis=1)
-    )
-    # Zero Dirichlet wall rows (both walls).
-    R_stack = R_stack.at[0].set(0.0).at[-1].set(0.0)
-
-    # Mean mode: zero the u_r part of the +/- RHS so u_r = 0 there.
-    Rr_corr = jnp.where(mean_mask, (R_stack[:, 0] + R_stack[:, 1]) / 2, 0.0)
-    R_stack = R_stack.at[:, 0].add(-Rr_corr)
-    R_stack = R_stack.at[:, 1].add(-Rr_corr)
-
-    arb_stack = flow_.Hk_op.solve(R_stack, component_axis=1)
-    up_arb, um_arb, uz_arb = (
-        arb_stack[:, 0],
-        arb_stack[:, 1],
-        arb_stack[:, 2],
+    up_arb, um_arb, uz_arb = helmholtz_stage(
+        vel_n_stack,
+        D2_all + inv_r[..., None] * dy_all[:, :3],
+        pP,
+        apply_y_matrix(flow_.D1, pP),
+        nonlin_n,
+        nonlin_j,
+        flow_,
+        fourier_,
+        _WALLS,
     )
 
     # Stage 4: wall divergence residual (inner, outer).
@@ -478,16 +387,14 @@ def _imm_iteration_vp(
     q_corr = alpha1 * flow_.q_z_1 + alpha2 * flow_.q_z_2
 
     # Stage 7: zero mean-mode u_r, preserving u_theta.
-    ur_corr = jnp.where(mean_mask, (up_new + um_new) / 2, 0.0)
-    up_new = up_new - ur_corr
-    um_new = um_new - ur_corr
+    up_new, um_new = remove_mean_radial(up_new, um_new, mean_mask)
 
     # Axial bulk blocking, shared with the default scheme
     # (:func:`.annular._apply_bulk_correction` and its uz_src / uz_new
     # split): at the mean mode alpha = 0 and ikz = 0, so ``uz_arb``
     # already equals the uncorrected uz.
     uz_new, aux = _apply_bulk_correction(
-        uz_arb - ikz * q_corr, uz_arb, mean_mask, flow_
+        uz_arb - 1j * fourier_.kz * q_corr, uz_arb, mean_mask, flow_
     )
 
     velocity_new = jnp.array([uz_new, up_new, um_new])

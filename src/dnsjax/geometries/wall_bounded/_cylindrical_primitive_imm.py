@@ -28,20 +28,29 @@ three-family `$H_k$` group `$(+, -, z)$` this scheme needs
 two-family spin pair instead), the matrix-free applies
 (:func:`_abase_matvec`, :func:`_lk_matvec`), the homogeneous-column /
 influence-matrix derivation (:func:`derive_homogeneous_data`), and the
-step itself (:func:`_imm_iteration_vp`).
+step itself (:func:`_imm_iteration_vp`).  The terms it has in common
+with the annulus's legacy pass: :mod:`._curvilinear_primitive_imm`.
 """
 
 from jax import Array
 from jax import numpy as jnp
 
 from ...parameters import derived_params, params
-from ...sharding import sharding
 from ...solvers import (
     DenseJAXSolver,
     _assemble_banded_operator,
     _banded_diag_column,
     _banded_from_dense,
     _banded_wall_row,
+)
+from ._base import influence_reciprocal, wall_unit_column
+from ._curvilinear_primitive_imm import (
+    helmholtz_stage,
+    remove_mean_radial,
+    spin_divergence,
+    spin_meff2,
+    wall_pressure_response,
+    zero_walls,
 )
 from .cylindrical import (
     CylindricalFlow,
@@ -51,6 +60,9 @@ from .cylindrical import (
     _build_Hk_dense_gpu,
     _parity_y_matvec,
 )
+
+#: The one Dirichlet wall row, `$r = 1$`.
+_WALLS = (-1,)
 
 # ── Pressure Poisson operator (Neumann BC) ──────────────────
 
@@ -145,6 +157,19 @@ def _build_Lk_dense_gpu(
 # ── Three-family Helmholtz group (+, -, z) ───────────────────
 
 
+def _hk_groups(fourier_: Fourier) -> list[tuple[Array, Array]]:
+    r"""`$(\text{parity}, m_{\mathrm{eff}}^2)$` of the group (+, -, z).
+
+    `$u_\pm$` carry the parity `$(-1)^{m+1}$`, `$u_z$` carries
+    `$(-1)^m$`.
+    """
+    m_is_even = fourier_.m_is_even[0, ..., None]
+    parities = (1.0 - m_is_even, 1.0 - m_is_even, m_is_even)
+    return list(
+        zip(parities, spin_meff2(fourier_.m[0, ..., None]), strict=True)
+    )
+
+
 def _hk_bands(
     dt: float | Array,
     fourier_: Fourier,
@@ -162,18 +187,9 @@ def _hk_bands(
     recovery operator, so no shipped configuration widens the band.
     """
     p_band = flow_.Lk_op.L.shape[1]
-    m_s = fourier_.m[0, ..., None]
     kz2_s = fourier_.kz2[0, ..., None]
-    m_is_even_s = fourier_.m_is_even[0, ..., None]
-    # u_+/u_- carry parity (-1)^{m+1}; u_z carries (-1)^m.
-    m_is_even_v = 1.0 - m_is_even_s
     band_even = _banded_from_dense(flow_.A_base_even, p_band)
     band_odd = _banded_from_dense(flow_.A_base_odd, p_band)
-    groups = (
-        (m_is_even_v, (m_s + 1) ** 2),
-        (m_is_even_v, (m_s - 1) ** 2),
-        (m_is_even_s, m_s**2),
-    )
     return [
         _build_Hk_band_gpu(
             band_even,
@@ -187,7 +203,7 @@ def _hk_bands(
             derived_params.nu,
             p_band,
         )
-        for parity, meff2 in groups
+        for parity, meff2 in _hk_groups(fourier_)
     ]
 
 
@@ -197,34 +213,20 @@ def _hk_dense_op(
     flow_: CylindricalFlow,
 ) -> DenseJAXSolver:
     r"""Factored dense stacked `$H_k$` (+, -, z) at *dt* (dense backend)."""
-    m_s = fourier_.m[0, ..., None]
     kz2_s = fourier_.kz2[0, ..., None]
-    m_is_even_s = fourier_.m_is_even[0, ..., None]
-    m_is_even_v = 1.0 - m_is_even_s
-    groups = (
-        (m_is_even_v, (m_s + 1) ** 2),
-        (m_is_even_v, (m_s - 1) ** 2),
-        (m_is_even_s, m_s**2),
-    )
-    ops = [
-        DenseJAXSolver(
-            _build_Hk_dense_gpu(
-                flow_.A_base_even,
-                flow_.A_base_odd,
-                parity,
-                meff2,
-                flow_.inv_r2,
-                kz2_s,
-                dt,
-                params.step.implicitness,
-                derived_params.nu,
-            )
+    return DenseJAXSolver.stacked(
+        _build_Hk_dense_gpu(
+            flow_.A_base_even,
+            flow_.A_base_odd,
+            parity,
+            meff2,
+            flow_.inv_r2,
+            kz2_s,
+            dt,
+            params.step.implicitness,
+            derived_params.nu,
         )
-        for parity, meff2 in groups
-    ]
-    return DenseJAXSolver.from_factors(
-        lu=jnp.stack([o.lu for o in ops]),
-        perm=jnp.stack([o.perm for o in ops]),
+        for parity, meff2 in _hk_groups(fourier_)
     )
 
 
@@ -322,57 +324,24 @@ def derive_homogeneous_data(
     # ``.solve`` is wrapped by transposes, and the results go to field
     # layout (Nr, Nm, Nkz) at the end (run once; why:
     # ``CartesianFlow._derive_imm_homogeneous_data``).
-    e_wall = (
-        jnp.zeros(
-            (Nm, Nkz, Nr),
-            dtype=sharding.float_type,
-            out_sharding=sharding.spec_imm_corr_shard,
-        )
-        .at[..., -1]
-        .set(1.0)
-    )
+    e_wall = wall_unit_column(Nm, Nkz, Nr, -1)
     p1_s = flow_.Lk_op.solve(e_wall.transpose(2, 0, 1)).transpose(1, 2, 0)
 
-    # Pressure gradient components for the +/- equations.
-    # The ghost matrix holds only its nonzero (g, c) corner: it reads
-    # the first c radial entries and lands in the first g.
+    # `$D_1 p_1$` with the pressure's parity.  The ghost matrix holds
+    # only its nonzero (g, c) corner: it reads the first c radial
+    # entries and lands in the first g.
     parity_sign_p_s = fourier_.m_is_even[0, ..., None] * 2 - 1
     g, gc = flow_.D1_ghost.shape
     ghost_p1 = jnp.einsum("ij, mzj -> mzi", flow_.D1_ghost, p1_s[..., :gc])
     D1_p1 = jnp.einsum("ij, mzj -> mzi", flow_.D1_pos.dense, p1_s)
     D1_p1 = D1_p1.at[..., :g].add(parity_sign_p_s * ghost_p1)
-    m_s = fourier_.m[0, ..., None]  # (Nm, 1, 1)
-    m_over_r_s = m_s * flow_.inv_r  # (Nm, 1, Nr)
 
-    rhs_v_plus = -(D1_p1 - m_over_r_s * p1_s)
-    rhs_v_minus = -(D1_p1 + m_over_r_s * p1_s)
-    rhs_v_plus = rhs_v_plus.at[..., -1].set(0.0)
-    rhs_v_minus = rhs_v_minus.at[..., -1].set(0.0)
-    q_rhs = p1_s.at[..., -1].set(0.0)
-
-    # Batched solve: component order (plus, minus, z).
-    rhs_stack = jnp.stack([rhs_v_plus, rhs_v_minus, q_rhs])
-    result_stack = flow_.Hk_op.solve(
-        rhs_stack.transpose(0, 3, 1, 2)
-    ).transpose(0, 2, 3, 1)
-    vp1_s = result_stack[0]
-    vm1_s = result_stack[1]
-    qz1_s = result_stack[2]
-
-    # Zero the u_r part at the mean mode, preserving u_theta.
-    mean_s = fourier_.mean_mask[0, ..., None]  # (Nm, Nkz, 1)
-    vr_corr = jnp.where(mean_s, (vp1_s + vm1_s) / 2, 0.0)
-    vp1_s = vp1_s - vr_corr
-    vm1_s = vm1_s - vr_corr
-
-    # 1x1 influence matrix.
-    D1_wall_row = flow_.D1_wall.ravel()  # (Nr,)
-    ur_1 = (vp1_s + vm1_s) / 2
-    M = jnp.einsum("j, mzj -> mz", D1_wall_row, ur_1)
-
-    is_mean = fourier_.mean_mask[0]  # (Nm, Nkz)
-    safe_M = jnp.where(is_mean, 1.0, M)
-    flow_.M_inv = jnp.where(is_mean, 0.0, 1.0 / safe_M)
+    vp1_s, vm1_s, qz1_s = wall_pressure_response(
+        p1_s, D1_p1, flow_, fourier_, _WALLS
+    )
+    flow_.M_inv = influence_reciprocal(
+        flow_.D1_wall.ravel(), (vp1_s + vm1_s) / 2, fourier_.mean_mask[0]
+    )
 
     # Transpose to field layout (Nr, Nm, Nkz).
     flow_.v_plus_1 = vp1_s.transpose(2, 0, 1)
@@ -404,25 +373,15 @@ def _imm_iteration_vp(
 
     Six stages (plus mean-mode projections):
 
-    1. **Poisson RHS**: cylindrical divergence of momentum in
-       `$(u_z, u_+, u_-)$` components:
-
-       .. math::
-           \nabla\!\cdot\!\mathbf{u}
-           = \frac{D_1 u_+ + (m+1)/r\;u_+}{2}
-           + \frac{D_1 u_- + (1-m)/r\;u_-}{2}
-           + ik_z\,u_z
+    1. **Poisson RHS**: the divergence of the momentum equation in
+       `$(u_z, u_+, u_-)$` components
+       (:func:`._curvilinear_primitive_imm.spin_divergence`).
 
     2. **Particular pressure**: `$L_k p_P = \hat{f}_P$` with
        zero Neumann wall row.
     3. **Helmholtz solves**: three separate solves with
-       `$H_{k,+}$`, `$H_{k,-}$`, `$H_{k,z}$`.  Pressure
-       gradient in `$(+, -, z)$`:
-
-       .. math::
-           (\nabla p)_+ = D_1 p - (m/r)\,p, \quad
-           (\nabla p)_- = D_1 p + (m/r)\,p, \quad
-           (\nabla p)_z = ik_z\,p
+       `$H_{k,+}$`, `$H_{k,-}$`, `$H_{k,z}$` against `$\nabla p_P$`
+       (:func:`._curvilinear_primitive_imm.helmholtz_stage`).
 
     4. **Wall divergence residual**:
        `$d_{\mathrm{wall}} = D_{1,\mathrm{wall}}
@@ -432,33 +391,23 @@ def _imm_iteration_vp(
        `$u_+ = u_{+,arb} + \alpha\,v_{+,1}$`,
        `$u_- = u_{-,arb} + \alpha\,v_{-,1}$`,
        `$u_z = u_{z,arb} - ik_z\,\alpha\,q_{z,1}$`.
-    7. **Zero mean-mode** `$u_r$`: continuity
-       `$(1/r)\,\partial(r u_r)/\partial r = 0$` plus
-       no-slip at `$r = 1$` forces `$u_r \equiv 0$` at the
-       mean mode.  The `$u_\theta$` part of `$u_\pm$` is
-       preserved.
+    7. **Zero mean-mode** `$u_r$`, the `$u_\theta$` part preserved
+       (:func:`._curvilinear_primitive_imm.remove_mean_radial`).
     8. *(optional)* If ``constant_bulk_velocity``, zero the
        mean-mode perturbation bulk `$u_z$`.
     """
     c = params.step.implicitness
-    dt = flow_.dt
     nu = derived_params.nu
 
     uz_n, up_n, um_n = velocity_n[0], velocity_n[1], velocity_n[2]
-    NLz_n, NLp_n, NLm_n = nonlin_n[0], nonlin_n[1], nonlin_n[2]
-    NLz_j, NLp_j, NLm_j = nonlin_j[0], nonlin_j[1], nonlin_j[2]
+    NLp_n, NLm_n = nonlin_n[1], nonlin_n[2]
+    NLp_j, NLm_j = nonlin_j[1], nonlin_j[2]
 
-    ikz = 1j * fourier_.kz
     inv_r = flow_.inv_r[:, None, None]
-    m = fourier_.m
 
     # Parity signs for each component type.
     parity_sign_p = fourier_.m_is_even * 2 - 1  # (-1)^m
     parity_sign_v = -parity_sign_p  # (-1)^{m+1}
-
-    m_plus_1_sq = (m + 1) ** 2
-    m_minus_1_sq = (m - 1) ** 2
-    m_sq = fourier_.m2
 
     # Batch all D1 y-derivatives with (-1)^{m+1} parity into one
     # parity-reduced matvec, stacked y-leading (N_r, 6, ...) so it runs
@@ -473,107 +422,58 @@ def _imm_iteration_vp(
         component_axis=1,
     )
 
-    # Cylindrical divergence at time n.  ``dnsjax.analysis`` mirrors
-    # this operator in physical components; changing it here means
-    # changing ``snapshot_ops.divergence`` and the transcription in
-    # ``tests/_snapshot_export.py`` (``solver_divergence``),
-    # which pins the two together.
-    div_n = (
-        (dy_all[:, 0] + (m + 1) * inv_r * up_n) / 2
-        + (dy_all[:, 1] + (1 - m) * inv_r * um_n) / 2
-        + ikz * uz_n
+    # Divergence of the velocity at time n and of the nonlinear terms at
+    # times j and n.
+    div_n = spin_divergence(
+        dy_all[:, 0], dy_all[:, 1], velocity_n, fourier_, inv_r
     )
-
-    # Divergence of nonlinear terms at times n and j.
-    div_NLj = (
-        (dy_all[:, 2] + (m + 1) * inv_r * NLp_j) / 2
-        + (dy_all[:, 4] + (1 - m) * inv_r * NLm_j) / 2
-        + ikz * NLz_j
+    div_NLj = spin_divergence(
+        dy_all[:, 2], dy_all[:, 4], nonlin_j, fourier_, inv_r
     )
-    div_NLn = (
-        (dy_all[:, 3] + (m + 1) * inv_r * NLp_n) / 2
-        + (dy_all[:, 5] + (1 - m) * inv_r * NLm_n) / 2
-        + ikz * NLz_n
+    div_NLn = spin_divergence(
+        dy_all[:, 3], dy_all[:, 5], nonlin_n, fourier_, inv_r
     )
 
     Lk_d = _lk_matvec(div_n, flow_, fourier_)
 
-    f_hat = div_n / dt + c * div_NLj + (1 - c) * div_NLn + (1 - c) * nu * Lk_d
+    f_hat = (
+        div_n / flow_.dt
+        + c * div_NLj
+        + (1 - c) * div_NLn
+        + (1 - c) * nu * Lk_d
+    )
 
     # Stage 2: particular pressure.
-    f_hat_P = f_hat.at[-1].set(0.0)
-    pP = flow_.Lk_op.solve(f_hat_P)
+    pP = flow_.Lk_op.solve(zero_walls(f_hat, _WALLS))
 
-    # Stage 3: Helmholtz solves for each component.  The Hk construction
-    # is built **y-leading** ``(N_r, C, ...)`` so the batched matvec
-    # contracts the leading wall-normal axis transpose-free (component
-    # axis 1); the solve takes that layout directly
-    # (``component_axis=1``).  ``inv_r``/``inv_r2`` get a trailing axis
-    # to broadcast over the C axis; ``kz2``/``mean_mask`` are
-    # trailing-mode broadcasts (layout-invariant).
+    # Stage 3: the Helmholtz solves.  The pressure needs a bare `$D_1$`
+    # (for its gradient); the three velocity components need only
+    # `$A_{\mathrm{base}} = D_2 + (1/r) D_1$`, which is precomputed in
+    # the parity-reduced ``pos``/``ghost`` pair.  So they do not share
+    # one `$D_1$` batch: applying `$A_{\mathrm{base}}$` to the velocity
+    # stack directly drops the separate `$D_2$` matvec and the
+    # field-sized `$1/r$` multiply-add, taking the stage from a 4-wide
+    # `$D_1$` plus a 3-wide `$D_2$` to a 3-wide `$A_{\mathrm{base}}$`
+    # plus a 1-wide `$D_1$`.
     vel_n_stack = jnp.stack([up_n, um_n, uz_n], axis=1)  # (N_r, 3, ...)
-
-    # The pressure needs a bare `$D_1$` (for its gradient); the three
-    # velocity components need only `$A_{\mathrm{base}} = D_2 +
-    # (1/r) D_1$`, which is precomputed in the parity-reduced
-    # ``pos``/``ghost`` pair.  So they do not share one `$D_1$` batch:
-    # applying `$A_{\mathrm{base}}$` to the velocity stack directly
-    # drops the separate `$D_2$` matvec and the field-sized `$1/r$`
-    # multiply-add, taking the stage from a 4-wide `$D_1$` plus a
-    # 3-wide `$D_2$` to a 3-wide `$A_{\mathrm{base}}$` plus a 1-wide
-    # `$D_1$`.
-    D1_pP = _parity_y_matvec(flow_.D1_pos, flow_.D1_ghost, pP, parity_sign_p)
-    m_over_r = m * inv_r  # (1, Nm, 1) * (Nr, 1, 1) → (Nr, Nm, 1)
-
-    grad_pP_plus = D1_pP - m_over_r * pP
-    grad_pP_minus = D1_pP + m_over_r * pP
-    grad_pP_z = ikz * pP
-
-    # Batched `$H_k^-$` matvec for all three components (y-leading).
-    parity_hk = jnp.stack(
-        [parity_sign_v, parity_sign_v, parity_sign_p], axis=1
-    )
     Abase_stack = _parity_y_matvec(
         flow_.A_base_pos,
         flow_.A_base_ghost,
         vel_n_stack,
-        parity_hk,
+        jnp.stack([parity_sign_v, parity_sign_v, parity_sign_p], axis=1),
         component_axis=1,
     )
-    meff2_stack = jnp.stack([m_plus_1_sq, m_minus_1_sq, m_sq], axis=1)
-    inv_r2 = flow_.inv_r2[:, None, None, None]  # (N_r, 1, 1, 1)
-    lapl_stack = (
-        Abase_stack - (meff2_stack * inv_r2 + fourier_.kz2) * vel_n_stack
-    )
-    Hk_minus_stack = (1.0 / dt) * vel_n_stack + (1.0 - c) * nu * lapl_stack
-    Hk_minus_stack = Hk_minus_stack.at[-1].set(vel_n_stack[-1])
-
-    R_stack = (
-        Hk_minus_stack
-        - jnp.stack([grad_pP_plus, grad_pP_minus, grad_pP_z], axis=1)
-        + c * jnp.stack([NLp_j, NLm_j, NLz_j], axis=1)
-        + (1 - c) * jnp.stack([NLp_n, NLm_n, NLz_n], axis=1)
-    )
-
-    # Zero wall BC (Dirichlet no-slip).
-    R_stack = R_stack.at[-1].set(0.0)
-
-    # Zero the u_r part of the +/- RHS at the mean mode so
-    # the Helmholtz solves produce u_r = 0 there.  At m=0,
-    # Hk_plus and Hk_minus are identical (m_eff^2 = 1, same
-    # parity), so the antisymmetric RHS gives up = -um.
-    Rr_corr = jnp.where(
-        fourier_.mean_mask, (R_stack[:, 0] + R_stack[:, 1]) / 2, 0.0
-    )
-    R_stack = R_stack.at[:, 0].add(-Rr_corr)
-    R_stack = R_stack.at[:, 1].add(-Rr_corr)
-
-    # Batched Helmholtz solve (y-leading, component axis 1).
-    arb_stack = flow_.Hk_op.solve(R_stack, component_axis=1)
-    up_arb, um_arb, uz_arb = (
-        arb_stack[:, 0],
-        arb_stack[:, 1],
-        arb_stack[:, 2],
+    D1_pP = _parity_y_matvec(flow_.D1_pos, flow_.D1_ghost, pP, parity_sign_p)
+    up_arb, um_arb, uz_arb = helmholtz_stage(
+        vel_n_stack,
+        Abase_stack,
+        pP,
+        D1_pP,
+        nonlin_n,
+        nonlin_j,
+        flow_,
+        fourier_,
+        _WALLS,
     )
 
     # Stage 4: wall divergence residual.
@@ -592,16 +492,17 @@ def _imm_iteration_vp(
     qz_corr = alpha * flow_.q_z_1
 
     # Stage 7: zero mean-mode u_r, preserving u_theta.
-    ur_corr = jnp.where(fourier_.mean_mask, (up_new + um_new) / 2, 0.0)
-    up_new = up_new - ur_corr
-    um_new = um_new - ur_corr
+    up_new, um_new = remove_mean_radial(up_new, um_new, fourier_.mean_mask)
 
     # Constant-bulk-velocity enforcement, shared with the default scheme
     # (:func:`.cylindrical._apply_bulk_correction`, which says why
     # source and target differ): at the mean mode alpha = 0 and
     # ikz = 0, so ``uz_arb`` already equals the uncorrected ``uz_new``.
     uz_new, aux = _apply_bulk_correction(
-        uz_arb - ikz * qz_corr, uz_arb, fourier_.mean_mask, flow_
+        uz_arb - 1j * fourier_.kz * qz_corr,
+        uz_arb,
+        fourier_.mean_mask,
+        flow_,
     )
 
     velocity_new = jnp.array([uz_new, up_new, um_new])

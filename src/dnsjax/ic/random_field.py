@@ -197,6 +197,7 @@ partitions one stream across devices directly.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from math import pi
 from typing import TYPE_CHECKING
 
@@ -485,7 +486,7 @@ def generate_cartesian(
     amplitude: float,
     smoothness: float,
     wall_smoothness: float,
-    wall_confinement: float | None,
+    wall_confinement: float,
     seed: int,
     mean_flow: bool,
 ) -> Array:
@@ -601,14 +602,88 @@ def generate_cartesian(
     return state * (amplitude / norm)
 
 
-# ── Cylindrical generation ───────────────────────────────────────
+# ── Cylindrical and annular generation ───────────────────────────
+
+
+def _polar_filler(
+    nodes: np.ndarray,
+    inv_r: np.ndarray,
+    y_weights: np.ndarray,
+    derivative: Callable[[int], np.ndarray],
+    window_base: np.ndarray,
+    wn_filter: np.ndarray,
+    smoothness: float,
+    wall_confinement: float,
+    seed: int,
+    envelope: Callable[[np.ndarray, int], None] | None = None,
+) -> Callable[[np.ndarray, int, int, int, int], None]:
+    r"""The per-device filler of a `$(u_z, u_r, u_\theta)$` random field.
+
+    Each mode is drawn, filtered (*wn_filter*) and windowed (`$u_z$` by
+    *window_base* narrowed to the mode, `$u_r$` and `$u_\theta$` by its
+    square, whose derivative vanishes at the wall too), then given its
+    *envelope* in place, if any.  Continuity is closed last, against the
+    cylindrical divergence
+
+    .. math::
+        D_1 u_r + u_r/r + (im/r)\,u_\theta + i k_z u_z ,
+
+    with *derivative* giving the `$D_1$` of `$u_r$` at a mode number
+    `$m$`.  It keeps `$u_r$` and solves for `$u_z$` or, at `$k_z = 0$`,
+    for `$u_\theta$`: both enter with an `$r$`-diagonal coefficient, so
+    the solve is exact discretely (`$(1/r)\,r = 1$` at every node).  The
+    mean mode stays zero (``init.random_mean_flow`` is Cartesian-only;
+    module docstring).
+    """
+    ny, nz = params.res.ny, params.res.nz
+    kz_np = real_harmonics(params.res.nx) * (2 * pi / params.geo.lx)  # axial
+    # Physical azimuthal wavenumbers m = m0 * harmonic over the wedge
+    # (m0 = 1 full circle): the continuity relation and the pipe's axis
+    # parity need the physical m; the decay then weights by |m| directly.
+    m_np = params.geo.m0 * complex_harmonics(nz)
+    decay = 1.0 - smoothness
+
+    def fill_local(buf, m_start, n_m, kz_start, n_kz):
+        for li in range(n_m):
+            g2 = m_start + li  # global m index (axis 2)
+            m_val = int(m_np[g2])
+            D1_v = derivative(m_val)
+            for lj in range(n_kz):
+                g3 = kz_start + lj  # global k_z index (axis 3, real)
+                if g2 == 0 and g3 == 0:
+                    continue
+                kz_val = kz_np[g3]
+                window = scaled_wall_window(
+                    window_base, np.hypot(kz_val, m_val), wall_confinement
+                )
+                if g3 == 0:
+                    col = hermitian_column(seed, g2, nz, ny)
+                else:
+                    col = column_draw(seed, g2, g3, ny)
+                col = real_product(col, wn_filter.T)
+                col[0] *= window
+                col[1:] *= window**2
+                if envelope is not None:
+                    envelope(col, m_val)
+                div_r = real_product(col[1], D1_v.T) + inv_r * col[1]
+                if kz_val != 0:
+                    div_perp = div_r + 1j * m_val * inv_r * col[2]
+                    col[0] = -div_perp / (1j * kz_val)
+                else:
+                    col[2] = 1j * nodes * div_r / m_val
+                # Energy = envelope^2 (no continuity 1/k low-k inflation).
+                buf[:, :, li, lj] = normalize_mode(
+                    col, y_weights, decay ** (abs(kz_val) + abs(m_val))
+                )
+
+    return fill_local
 
 
 def generate_cylindrical(
     amplitude: float,
     smoothness: float,
     wall_smoothness: float,
-    wall_confinement: float | None,
+    wall_confinement: float,
     seed: int,
 ) -> Array:
     r"""Generate a random perturbation for pipe flow.
@@ -654,12 +729,8 @@ def generate_cylindrical(
     )
     from ..snapshot import assemble_local_shards
 
-    nx = params.res.nx
-    Nr = params.res.ny
-    nz = params.res.nz
-
     rs, D1_even, D1_odd, _, y_weights, _, inv_r = build_cylindrical_grid(
-        Nr,
+        params.res.ny,
         params.res.fd_order,
         params.geo.wall_grid,
         params.geo.grid_type,
@@ -668,101 +739,44 @@ def generate_cylindrical(
     derived_params.wall_normal_grid = [float(v) for v in np.asarray(rs)]
 
     rs_np = np.asarray(rs)
-    inv_r_np = np.asarray(inv_r)
     D1_even_np = np.asarray(D1_even)
     D1_odd_np = np.asarray(D1_odd)
-    yw_np = np.asarray(y_weights)
-    kz_np = real_harmonics(nx) * (2 * pi / params.geo.lx)  # axial
-    # Physical azimuthal wavenumbers m = m0 * harmonic over the wedge
-    # (m0 = 1 full circle): the continuity relation and axis parity need
-    # the physical m; the decay envelope then weights by |m| directly.
-    m_np = params.geo.m0 * complex_harmonics(nz)
 
-    decay = 1.0 - smoothness
-    # Filter in x = r^2: an axis-regular field is analytic in it, so the
-    # filtered draw is even in r and the r^|m_eff| envelope below
-    # supplies the parity.
-    wn_filter = wall_normal_filter(rs_np**2, 1.0 - wall_smoothness)
-    # Base wall window, peak 1 at the axis; narrowed per mode below.
-    window_base = 1.0 - rs_np  # u_z: f(1) = 0
+    def envelope(col: np.ndarray, m: int) -> None:
+        # It replaces, not supplements, a parity-only window.
+        cp = (col[1] + 1j * col[2]) * rs_np ** abs(m + 1)
+        cm = (col[1] - 1j * col[2]) * rs_np ** abs(m - 1)
+        col[1] = (cp + cm) / 2
+        col[2] = (cp - cm) / 2j
+        col[0] *= rs_np ** abs(m)
 
-    def fill_local(buf, m_start, n_m, kz_start, n_kz):
-        for li in range(n_m):
-            g2 = m_start + li  # global m index (axis 2)
-            m_val = int(m_np[g2])
-            # u_r/u_theta parity (-1)^{m+1}: even D1 when m odd, else
-            # odd D1.
-            D1_v = D1_even_np if (m_val + 1) % 2 == 0 else D1_odd_np
-            for lj in range(n_kz):
-                g3 = kz_start + lj  # global k_z index (axis 3, real)
-                if g2 == 0 and g3 == 0:
-                    # Mean mode: left at zero (``init.random_mean_flow``
-                    # is Cartesian-only; module docstring).
-                    continue
-                kz_val = kz_np[g3]
-                window_wall = scaled_wall_window(
-                    window_base, np.hypot(kz_val, m_val), wall_confinement
-                )
-                window_wn = window_wall**2  # value + derivative zero
-                if g3 == 0:
-                    col = hermitian_column(seed, g2, nz, Nr)
-                else:
-                    col = column_draw(seed, g2, g3, Nr)
-                col = real_product(col, wn_filter.T)
-                col[0] *= window_wall
-                col[1] *= window_wn
-                col[2] *= window_wn
-                # Axis-regularity envelope at r = 0, in the u_pm basis
-                # (the docstring): u_z ~ r^|m|, u_pm ~ r^|m +- 1|; it
-                # replaces, not supplements, a parity-only window.
-                cp = (col[1] + 1j * col[2]) * rs_np ** abs(m_val + 1)
-                cm = (col[1] - 1j * col[2]) * rs_np ** abs(m_val - 1)
-                col[1] = (cp + cm) / 2
-                col[2] = (cp - cm) / 2j
-                col[0] *= rs_np ** abs(m_val)
-                # Close continuity per mode against the cylindrical
-                # divergence D1 u_r + u_r/r + (im/r) u_theta + i k_z u_z,
-                # keeping u_r's filtered/windowed/enveloped draw.  Both
-                # u_z (k_z != 0) and u_theta (k_z = 0, m != 0) enter with
-                # an r-diagonal coefficient, so solving for one of them is
-                # exact discretely ((1/r).r = I elementwise).
-                if kz_val != 0:
-                    div_perp = (
-                        real_product(col[1], D1_v.T)
-                        + inv_r_np * col[1]
-                        + 1j * m_val * inv_r_np * col[2]
-                    )
-                    col[0] = -div_perp / (1j * kz_val)
-                else:
-                    # k_z = 0 (so m != 0): u_z drops out; close through
-                    # u_theta.
-                    col[2] = (
-                        1j
-                        * rs_np
-                        * (real_product(col[1], D1_v.T) + inv_r_np * col[1])
-                        / m_val
-                    )
-                # Energy = envelope^2 (no continuity 1/k low-k inflation).
-                col = normalize_mode(
-                    col,
-                    yw_np,
-                    decay ** (abs(kz_val) + abs(m_val)),
-                )
-                buf[:, :, li, lj] = col
-
+    fill_local = _polar_filler(
+        rs_np,
+        np.asarray(inv_r),
+        np.asarray(y_weights),
+        # u_r's parity is (-1)^(m+1): the even D1 when m is odd.
+        lambda m: D1_even_np if m % 2 else D1_odd_np,
+        # Zero at the wall, peak 1 at the axis.
+        1.0 - rs_np,
+        # Filter in x = r^2: an axis-regular field is analytic in it, so
+        # the filtered draw is even in r and the envelope supplies the
+        # parity.
+        wall_normal_filter(rs_np**2, 1.0 - wall_smoothness),
+        smoothness,
+        wall_confinement,
+        seed,
+        envelope,
+    )
     state = assemble_local_shards(fill_local)
     norm2 = get_norm2_cyl(state, fourier.k_metric, y_weights)
     return state * (amplitude / norm2**0.5)
-
-
-# ── Annular generation ───────────────────────────────────────────
 
 
 def generate_annular(
     amplitude: float,
     smoothness: float,
     wall_smoothness: float,
-    wall_confinement: float | None,
+    wall_confinement: float,
     seed: int,
 ) -> Array:
     r"""Generate a random perturbation for Taylor-Couette flow.
@@ -785,14 +799,10 @@ def generate_annular(
     )
     from ..snapshot import assemble_local_shards
 
-    nx = params.res.nx
-    Nr = params.res.ny
-    nz = params.res.nz
-
     r1 = derived_params.r_inner
     r2 = derived_params.r_outer
     rs, D1, _, y_weights, inv_r = build_annular_grid(
-        Nr,
+        params.res.ny,
         params.res.fd_order,
         params.geo.wall_grid,
         params.geo.grid_type,
@@ -803,71 +813,20 @@ def generate_annular(
     derived_params.wall_normal_grid = [float(v) for v in np.asarray(rs)]
 
     rs_np = np.asarray(rs)
-    inv_r_np = np.asarray(inv_r)
     D1_np = np.asarray(D1)
-    yw_np = np.asarray(y_weights)
-    kz_np = real_harmonics(nx) * (2 * pi / params.geo.lx)  # axial
-    # Physical azimuthal wavenumbers m = m0 * harmonic over the wedge
-    # (m0 = 1 full circle): the continuity relation needs the physical m;
-    # the decay envelope then weights by |m| directly.
-    m_np = params.geo.m0 * complex_harmonics(nz)
-
-    decay = 1.0 - smoothness
-    wn_filter = wall_normal_filter(rs_np, 1.0 - wall_smoothness)
-    # No-slip window: zero at both walls, peak 1 at mid-gap; narrowed
-    # towards the walls per mode below (``scaled_wall_window``).
+    # Zero at both walls, peak 1 at mid-gap.
     window_base = (rs_np - r1) * (r2 - rs_np)
-    window_base = window_base / np.max(window_base)
-
-    def fill_local(buf, m_start, n_m, kz_start, n_kz):
-        for li in range(n_m):
-            g2 = m_start + li  # global m index (axis 2)
-            m_val = int(m_np[g2])
-            for lj in range(n_kz):
-                g3 = kz_start + lj  # global k_z index (axis 3, real)
-                if g2 == 0 and g3 == 0:
-                    # Mean mode: left at zero (``init.random_mean_flow``
-                    # is Cartesian-only; module docstring).
-                    continue
-                kz_val = kz_np[g3]
-                window_lin = scaled_wall_window(
-                    window_base, np.hypot(kz_val, m_val), wall_confinement
-                )
-                window_wn = window_lin**2  # value + derivative zero
-                if g3 == 0:
-                    col = hermitian_column(seed, g2, nz, Nr)
-                else:
-                    col = column_draw(seed, g2, g3, Nr)
-                col = real_product(col, wn_filter.T)
-                col[0] *= window_lin
-                col[1] *= window_wn
-                col[2] *= window_wn
-                # Close continuity as ``generate_cylindrical`` does (the
-                # same divergence, an r-diagonal solve).
-                if kz_val != 0:
-                    div_perp = (
-                        real_product(col[1], D1_np.T)
-                        + inv_r_np * col[1]
-                        + 1j * m_val * inv_r_np * col[2]
-                    )
-                    col[0] = -div_perp / (1j * kz_val)
-                else:
-                    # k_z = 0 (so m != 0): u_z drops out; close through
-                    # u_theta.
-                    col[2] = (
-                        1j
-                        * rs_np
-                        * (real_product(col[1], D1_np.T) + inv_r_np * col[1])
-                        / m_val
-                    )
-                # Energy = envelope^2 (no continuity 1/k low-k inflation).
-                col = normalize_mode(
-                    col,
-                    yw_np,
-                    decay ** (abs(kz_val) + abs(m_val)),
-                )
-                buf[:, :, li, lj] = col
-
+    fill_local = _polar_filler(
+        rs_np,
+        np.asarray(inv_r),
+        np.asarray(y_weights),
+        lambda m: D1_np,
+        window_base / np.max(window_base),
+        wall_normal_filter(rs_np, 1.0 - wall_smoothness),
+        smoothness,
+        wall_confinement,
+        seed,
+    )
     state = assemble_local_shards(fill_local)
     norm2 = get_norm2_annular(state, fourier.k_metric, y_weights)
     return state * (amplitude / norm2**0.5)
@@ -943,7 +902,7 @@ def generate_random_state(
     amplitude: float,
     smoothness: float,
     wall_smoothness: float,
-    wall_confinement: float | None,
+    wall_confinement: float,
     seed: int,
     mean_flow: bool = False,
 ) -> Array:

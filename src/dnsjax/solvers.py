@@ -31,7 +31,7 @@ Differentiability
 -----------------
 The Pallas sweep is opaque to reverse mode, so
 :func:`_pallas_banded_solve_core` carries a :func:`jax.custom_vjp`
-whose backward pass is :func:`_pallas_banded_solve_t` -- the mirrored
+whose backward pass runs :func:`_banded_kernel_call_t` -- the mirrored
 sweep on the *same stored factors*, with no un-inversion and no second
 factorization.  The rule is complete (cotangents for ``L`` and ``U``
 as well as the right-hand side), and it is derived in that function's
@@ -385,6 +385,7 @@ six shorter pipe pairs gave x0.92 (0.75-1.06).
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -519,6 +520,19 @@ class DenseJAXSolver:
         obj.lu = lu
         obj.perm = perm
         return obj
+
+    @classmethod
+    def stacked(cls, matrices: Iterable[Array]) -> DenseJAXSolver:
+        """The batched-operator solver of ``(Nkz, Nkx, Ny, Ny)`` *matrices*.
+
+        Factored one after the other, so a generator holds one
+        unfactored operator at a time.
+        """
+        ops = [cls(matrix) for matrix in matrices]
+        return cls.from_factors(
+            lu=jnp.stack([op.lu for op in ops]),
+            perm=jnp.stack([op.perm for op in ops]),
+        )
 
     def solve(self, rhs: Array, component_axis: int = 0) -> Array:
         """Batched LU solve.
@@ -945,11 +959,11 @@ def _assemble_banded_jit(
     return band
 
 
-# Test-only override: run the Pallas kernels in interpret mode wherever
-# they are reached (read at trace time; ``False`` leaves every
-# production trace untouched).  With :data:`_force_kernel_path` it lets
-# a machine without a GPU *execute* the whole ``.solve`` composition,
-# the one way to check that the adjoint composes
+# Never set by a run: run the Pallas kernels in interpret mode wherever
+# they are reached (read at trace time).  With
+# :data:`_force_kernel_path` it lets a machine without a GPU *execute*
+# the whole ``.solve`` composition, the one way to check that the
+# adjoint composes
 # (``test_pallas_adjoint_composes_in_solve`` says why lowering cannot).
 _force_interpret: bool = False
 
@@ -1055,7 +1069,7 @@ def _pallas_banded_solve(
     function minus the pad and crop, where all three arrays share one
     whole-tile plane -- carries the :func:`jax.custom_vjp` (module
     docstring, "Differentiability"; the rule's derivation:
-    :func:`_pallas_banded_solve_t`).  The pad and crop stay outside it
+    :func:`_banded_kernel_call_t`).  The pad and crop stay outside it
     as ordinary differentiable ops, which transpose to each other, so
     the rule needs no shape bookkeeping.
 
@@ -1171,12 +1185,66 @@ def _banded_kernel_call(
 def _banded_kernel_call_t(
     L: Array, U: Array, xbar: Array, p: int, interpret: bool
 ) -> tuple[Array, Array]:
-    r"""The transposed Pallas sweep, at one shared whole-tile plane.
+    r"""The transposed Pallas sweep, at one shared whole-tile mode plane.
 
-    The kernel of :func:`_pallas_banded_solve_t`, which owns the
-    explanation.  Returns ``(bbar, z)``: the solution of
-    `$A^T \bar b = \bar x$` and the intermediate `$z = U^{-T}\bar x$`,
-    which the adjoint rule needs as well.
+    The transposed twin of :func:`_banded_kernel_call`: solves
+    `$A^T \bar b = \bar x$` for every Fourier mode **on the stored
+    factors**, with no un-inversion and no second factorization:
+    `$A = LU$` with no pivoting, so
+    `$A^T = U^T L^T$` -- forward-substitute with `$U^T$` (lower, its
+    diagonal the same reciprocated `$1/U_{ii}$` slot, so a multiply),
+    then back-substitute with `$L^T$` (upper, unit diagonal, no
+    division anywhere).  Returns ``(bbar, z)`` with
+    `$z = U^{-T}\bar x$`, which the backward rule (:func:`_core_bwd`)
+    needs as well.
+
+    **Scatter, not gather.**  Written the obvious way this sweep would
+    read the band off *other* rows: `$(U^T)_{i, i-d} = U_{i-d, i}$` is
+    ``u_ref[i - d, d]`` and `$(L^T)_{i, i+d} = L_{i+d, i}$` is
+    ``l_ref[i + d, p - d]``.  Both are row-shifted, so they would need
+    a clamped index plus a mask at the ends -- the masked-load shape
+    observed to miscompile on GPU.  Instead each pass carries a
+    ``p``-deep window of **accumulators for the rows ahead** and
+    scatters into it as soon as a value is known, which reads every
+    coefficient at the current row and mirrors the forward kernel's
+    window of solved values exactly:
+
+    .. math::
+
+        z_i = R_i\,(\bar x_i + w_0), \quad
+        w'_t = w_{t+1} - U[i, t{+}1]\,z_i, \quad
+        w'_{p-1} = -\,U[i, p]\,z_i
+
+    ascending for `$U^T$`, and
+
+    .. math::
+
+        \bar b_m = z_m + w_0, \quad
+        w'_t = w_{t+1} - L[m, p{-}1{-}t]\,\bar b_m, \quad
+        w'_{p-1} = -\,L[m, 0]\,\bar b_m
+
+    descending for `$L^T$`.  Same tiling, same whole-tile plane
+    padding, same NaN-safety: a padded mode has zero ``L``, ``U`` and
+    reciprocal, so both sweeps produce clean zeros.
+
+    **The adjoint rule this serves.**  With `$y = L^{-1}b$`,
+    `$x = U^{-1}y$` and a cotangent `$\bar x$`:
+    `$\bar b = A^{-T}\bar x$` (this function), and differentiating
+    `$Ly = b$`, `$Ux = y$` gives the *dense* cotangents
+    `$\bar L_{ij} = -\bar b_i y_j$` and `$\bar U_{ij} = -z_i x_j$`,
+    restricted to the stored band and summed over the `$k$` right-hand
+    columns (one factor pair serves them all).  The diagonal slot
+    stores `$R_i = 1/U_{ii}$` rather than `$U_{ii}$`, so it carries the
+    reciprocal's chain rule and flips sign:
+    `$\bar R_i = -\bar U_{ii}/R_i^2 = z_i x_i / R_i^2$`.  Deriving that
+    slot directly off the kernel recursion is where a factor `$R_i$`
+    goes missing -- `$z_i$` itself depends on `$R_i$` -- so it is
+    checked numerically against a finite difference in
+    ``tests/test_banded_solver.py``
+    (``test_pallas_adjoint_matches_portable_sweep``), not trusted.
+
+    Only ever differentiated once (it *is* a backward pass), so it
+    carries no rule of its own.
     """
     from jax.experimental import pallas as pl
     from jax.experimental.pallas import triton as pltriton
@@ -1248,75 +1316,6 @@ def _banded_kernel_call_t(
     )(L, U, xbar)
 
 
-def _pallas_banded_solve_t(
-    L: Array, U: Array, xbar: Array, p: int, interpret: bool = False
-) -> tuple[Array, Array]:
-    r"""Transposed twin of :func:`_pallas_banded_solve`.
-
-    Solves `$A^T \bar b = \bar x$` for every Fourier mode **on the
-    stored factors**, with no un-inversion and no second
-    factorization: `$A = LU$` with no pivoting, so
-    `$A^T = U^T L^T$` -- forward-substitute with `$U^T$` (lower, its
-    diagonal the same reciprocated `$1/U_{ii}$` slot, so a multiply),
-    then back-substitute with `$L^T$` (upper, unit diagonal, no
-    division anywhere).  Returns ``(bbar, z)`` with
-    `$z = U^{-T}\bar x$`, which :func:`_pallas_banded_solve_core`'s
-    backward rule needs.
-
-    **Scatter, not gather.**  Written the obvious way this sweep would
-    read the band off *other* rows: `$(U^T)_{i, i-d} = U_{i-d, i}$` is
-    ``u_ref[i - d, d]`` and `$(L^T)_{i, i+d} = L_{i+d, i}$` is
-    ``l_ref[i + d, p - d]``.  Both are row-shifted, so they would need
-    a clamped index plus a mask at the ends -- the masked-load shape
-    observed to miscompile on GPU.  Instead each pass carries a
-    ``p``-deep window of **accumulators for the rows ahead** and
-    scatters into it as soon as a value is known, which reads every
-    coefficient at the current row and mirrors the forward kernel's
-    window of solved values exactly:
-
-    .. math::
-
-        z_i = R_i\,(\bar x_i + w_0), \quad
-        w'_t = w_{t+1} - U[i, t{+}1]\,z_i, \quad
-        w'_{p-1} = -\,U[i, p]\,z_i
-
-    ascending for `$U^T$`, and
-
-    .. math::
-
-        \bar b_m = z_m + w_0, \quad
-        w'_t = w_{t+1} - L[m, p{-}1{-}t]\,\bar b_m, \quad
-        w'_{p-1} = -\,L[m, 0]\,\bar b_m
-
-    descending for `$L^T$`.  Same tiling, same whole-tile plane
-    padding, same NaN-safety: a padded mode has zero ``L``, ``U`` and
-    reciprocal, so both sweeps produce clean zeros.
-
-    **The adjoint rule this serves.**  With `$y = L^{-1}b$`,
-    `$x = U^{-1}y$` and a cotangent `$\bar x$`:
-    `$\bar b = A^{-T}\bar x$` (this function), and differentiating
-    `$Ly = b$`, `$Ux = y$` gives the *dense* cotangents
-    `$\bar L_{ij} = -\bar b_i y_j$` and `$\bar U_{ij} = -z_i x_j$`,
-    restricted to the stored band and summed over the `$k$` right-hand
-    columns (one factor pair serves them all).  The diagonal slot
-    stores `$R_i = 1/U_{ii}$` rather than `$U_{ii}$`, so it carries the
-    reciprocal's chain rule and flips sign:
-    `$\bar R_i = -\bar U_{ii}/R_i^2 = z_i x_i / R_i^2$`.  Deriving that
-    slot directly off the kernel recursion is where a factor `$R_i$`
-    goes missing -- `$z_i$` itself depends on `$R_i$` -- so it is
-    checked numerically against a finite difference in
-    ``tests/test_banded_solver.py``
-    (``test_pallas_adjoint_matches_portable_sweep``), not trusted.
-
-    Only ever differentiated once (it *is* a backward pass), so it
-    carries no rule of its own.
-    """
-    interpret = interpret or _force_interpret
-    L, U, xbar, Nkz, Nkx = _tile_pad_planes(L, U, xbar)
-    bbar, z = _banded_kernel_call_t(L, U, xbar, p, interpret)
-    return bbar[:, :, :Nkz, :Nkx], z[:, :, :Nkz, :Nkx]
-
-
 def _banded_upper_matvec(U: Array, x: Array, p: int) -> Array:
     r"""`$y = Ux$` from the reciprocated-diagonal banded ``U``.
 
@@ -1349,7 +1348,7 @@ def _pallas_banded_solve_core(
     :func:`_pallas_banded_solve` minus its pad and crop, so all three
     arrays share one whole-tile mode plane and the ``custom_vjp`` rule
     needs no shape bookkeeping.  The rule is derived in
-    :func:`_pallas_banded_solve_t`.
+    :func:`_banded_kernel_call_t`.
     """
     return _banded_kernel_call(L, U, b, p, interpret)
 
@@ -1373,7 +1372,7 @@ def _core_bwd(
     res: tuple[Array, Array, Array],
     xbar: Array,
 ) -> tuple[Array, Array, Array]:
-    """Backward pass: the rule derived in :func:`_pallas_banded_solve_t`."""
+    """Backward pass: the rule derived in :func:`_banded_kernel_call_t`."""
     L, U, x = res
     N = x.shape[0]
     bbar, z = _banded_kernel_call_t(L, U, xbar, p, interpret)
@@ -1408,10 +1407,11 @@ def _core_bwd(
 _pallas_banded_solve_core.defvjp(_core_fwd, _core_bwd)
 
 
-# Test-only override: force :func:`_banded_mode_solve` onto the Pallas
+# Never set by a run: force :func:`_banded_mode_solve` onto the Pallas
 # kernel branch while tracing on a machine without a GPU (the branch
-# condition is trace-time Python).  Lets the CPU test suite *lower* the
-# ``shard_map(pallas_call)`` composition for cuda -- the composition
+# condition is trace-time Python).  Lets the tests, and an offline
+# memory measurement, *lower* the ``shard_map(pallas_call)``
+# composition for cuda -- the composition
 # whose trace-time failures (e.g. the ``check_vma`` out-shape rule) are
 # otherwise reachable only on a real GPU, because the CPU branch never
 # calls ``pallas_call``.  See ``test_pallas_cuda_lowering_sharded_solve``.
@@ -1429,7 +1429,7 @@ def _kernel_path() -> bool:
 
     Three inputs, in order:
 
-    1. :data:`_force_kernel_path`, the **trace-only** test override
+    1. :data:`_force_kernel_path`, the **trace-only** override
        (its comment): *lowering* the ``shard_map(pallas_call)``
        composition for cuda is a different job from choosing a sweep,
        so it stays first and stays out of the parameter surface.

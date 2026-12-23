@@ -98,7 +98,8 @@ from jax.sharding import reshard
 from .parameters import padded_res, params
 from .sharding import sharding
 
-norm: str = "forward"
+#: The FFT normalization (the module docstring, "Normalization").
+NORM = "forward"
 
 
 # ── Batched-transform chunking ──────────────────────────────
@@ -329,39 +330,23 @@ def truncate_rfft(a: Array, n: int, pad: int = 0, out_shard=None) -> Array:
     return jnp.concatenate([kept, tail], axis=2)
 
 
-# ── 2D FFT (wall-bounded) ───────────────────────────────────
+# ── The x and z part, shared by both geometries ─────────────
 
 
-def _rfft2d(x: Array) -> Array:
-    r"""Forward 2D real FFT in x and z (wall-bounded):
-    physical -> spectral.
+def _forward_xz(x: Array) -> Array:
+    r"""Real FFT in x, complex FFT in z: ``phys`` -> ``spec`` stage.
 
-    Pipeline: x-FFT `$\to$` [reshard #1: `$z \leftrightarrow
-    k_x$`] `$\to$` z-FFT `$\to$` [reshard #2:
-    `$y \leftrightarrow k_z$`].
-
-    Parameters
-    ----------
-    x:
-        Real-valued scalar field of shape
-        ``(ny + ny_y_pad, nz_padded, nx_padded)``, with
-        ``P(a0, a1, None)`` sharding.
-
-    Returns
-    -------
-    :
-        Complex spectral coefficients of shape
-        ``(ny, nz_spec, nx_spec)`` with
-        ``P(None, a0, a1)`` sharding.
+    x-FFT `$\to$` [reshard #1: `$z \leftrightarrow k_x$`] `$\to$` z-FFT
+    `$\to$` [reshard #2: `$y \leftrightarrow k_z$`], each FFT followed by
+    its dealiasing truncation.  Axis 0 passes through untransformed.
     """
     phys = sharding._fft_phys_scalar_shard
     mid = sharding._fft_mid_scalar_shard
     spec = sharding._fft_spec_scalar_shard
 
-    # ---- Step 1: real FFT in x (y sharded by np0, z by np1) --
     y = truncate_rfft(
         shard_map(
-            lambda a: jnp.fft.rfft(a, axis=2, norm="forward"),
+            lambda a: jnp.fft.rfft(a, axis=2, norm=NORM),
             mesh=sharding.mesh,
             in_specs=phys,
             out_specs=phys,
@@ -371,14 +356,13 @@ def _rfft2d(x: Array) -> Array:
         out_shard=phys,
     )
 
-    # ---- Reshard #1: z <-> kx (np1-way, skipped when np1==1) --
+    # Reshard #1, skipped when np1 == 1.
     if sharding.a1 is not None:
         y = reshard(y, mid)
 
-    # ---- Step 2: complex FFT in z, then truncate aliased modes
     y = truncate_fft(
         shard_map(
-            lambda a: jnp.fft.fft(a, axis=1, norm="forward"),
+            lambda a: jnp.fft.fft(a, axis=1, norm=NORM),
             mesh=sharding.mesh,
             in_specs=mid,
             out_specs=mid,
@@ -389,224 +373,104 @@ def _rfft2d(x: Array) -> Array:
         out_shard=mid,
     )
 
-    # ---- Reshard #2: y <-> kz (np0-way, skipped when np0==1) --
+    # Reshard #2, skipped when np0 == 1.
     if sharding.a0 is not None:
         y = reshard(y, spec)
-
-    # Strip y-padding (appended zeros for np0 divisibility).
-    if sharding.ny_y_pad:
-        y = _strip_y(y)
-
     return y
 
 
-def _irfft2d(x: Array) -> Array:
-    r"""Inverse 2D real FFT in x and z (wall-bounded):
-    spectral -> physical.
+def _inverse_zx(x: Array) -> Array:
+    """The inverse of :func:`_forward_xz`: ``spec`` -> ``phys`` stage.
 
-    Reverse pipeline: [reshard #2: `$k_z \leftrightarrow y$`]
-    `$\to$` z-IFFT `$\to$` [reshard #1:
-    `$k_x \leftrightarrow z$`] `$\to$` x-IFFT.
-
-    Parameters
-    ----------
-    x:
-        Complex spectral coefficients of shape
-        ``(ny, nz_spec, nx_spec)`` with
-        ``P(None, a0, a1)`` sharding.
-
-    Returns
-    -------
-    :
-        Real-valued scalar field of shape
-        ``(ny + ny_y_pad, nz_padded, nx_padded)`` with
-        ``P(a0, a1, None)`` sharding.
+    The same steps in reverse, each FFT preceded by its zero-pad.
     """
     phys = sharding._fft_phys_scalar_shard
     mid = sharding._fft_mid_scalar_shard
-    spec = sharding._fft_spec_scalar_shard
 
-    # Pad y for np0 divisibility (stripped after forward reshard).
-    if sharding.ny_y_pad:
-        x = _pad_y(x, spec)
-
-    # ---- Reshard #2 reverse: kz <-> y (skipped when np0==1) --
+    # Reshard #2, skipped when np0 == 1.
     if sharding.a0 is not None:
         x = reshard(x, mid)
 
-    # ---- Step 1: zero-pad z then inverse FFT in z ------------
     y = zeropad_fft(
         x, padded_res.nz_padded, 1, mid, strip=sharding.nz_spec_pad
     )
     y = shard_map(
-        lambda a: jnp.fft.ifft(a, axis=1, norm="forward"),
+        lambda a: jnp.fft.ifft(a, axis=1, norm=NORM),
         mesh=sharding.mesh,
         in_specs=mid,
         out_specs=mid,
     )(y)
 
-    # ---- Reshard #1 reverse: kx <-> z (skipped when np1==1) --
+    # Reshard #1, skipped when np1 == 1.
     if sharding.a1 is not None:
         y = reshard(y, phys)
 
-    # ---- Step 2: zero-pad kx then inverse real FFT in x ------
     y = zeropad_rfft(
         y,
         padded_res.nx_padded // 2 + 1,
         phys,
         strip=sharding.nx_spec_pad,
     )
-    y = shard_map(
-        lambda a: jnp.fft.irfft(a, n=padded_res.nx_padded, axis=2, norm=norm),
+    return shard_map(
+        lambda a: jnp.fft.irfft(a, n=padded_res.nx_padded, axis=2, norm=NORM),
         mesh=sharding.mesh,
         in_specs=phys,
         out_specs=phys,
     )(y)
 
-    return y
+
+# ── 2D FFT (wall-bounded) ───────────────────────────────────
+
+
+def _rfft2d(x: Array) -> Array:
+    """Real field to its spectrum in x and z, y left in physical space.
+
+    ``(ny + ny_y_pad, nz_padded, nx_padded)`` in the ``phys`` stage to
+    ``(ny, nz_spec, nx_spec)`` in the ``spec`` stage; the rows that make
+    y divisible by ``np0`` are dropped at the end.
+    """
+    y = _forward_xz(x)
+    return _strip_y(y) if sharding.ny_y_pad else y
+
+
+def _irfft2d(x: Array) -> Array:
+    """The inverse of :func:`_rfft2d`, y padded for ``np0`` first."""
+    if sharding.ny_y_pad:
+        x = _pad_y(x, sharding._fft_spec_scalar_shard)
+    return _inverse_zx(x)
 
 
 # ── 3D FFT (triply-periodic) ────────────────────────────────
 
 
 def _rfft3d(x: Array) -> Array:
-    r"""Forward 3D real FFT: physical space -> spectral space.
+    """Real field to its spectrum in x, z and, last, y.
 
-    Pipeline: x-FFT `$\to$` [reshard #1] `$\to$` z-FFT
-    `$\to$` [reshard #2] `$\to$` y-FFT.
-
-    Parameters
-    ----------
-    x:
-        Real-valued scalar field of shape
-        ``(ny_padded, nz_padded, nx_padded)`` with
-        ``P(a0, a1, None)`` sharding.
-
-    Returns
-    -------
-    :
-        Complex spectral coefficients of shape
-        ``(ny-1, nz_spec, nx_spec)`` with
-        ``P(None, a0, a1)`` sharding.
+    ``(ny_padded, nz_padded, nx_padded)`` in the ``phys`` stage to
+    ``(ny - 1, nz_spec, nx_spec)`` in the ``spec`` stage, where y is
+    stored whole.
     """
-    phys = sharding._fft_phys_scalar_shard
-    mid = sharding._fft_mid_scalar_shard
     spec = sharding._fft_spec_scalar_shard
-
-    # ---- Step 1: real FFT in x --------------------------------
-    y = truncate_rfft(
+    return truncate_fft(
         shard_map(
-            lambda a: jnp.fft.rfft(a, axis=2, norm="forward"),
-            mesh=sharding.mesh,
-            in_specs=phys,
-            out_specs=phys,
-        )(x),
-        params.res.nx // 2,
-        pad=sharding.nx_spec_pad,
-        out_shard=phys,
-    )
-
-    # ---- Reshard #1: z <-> kx (skipped when np1==1) -----------
-    if sharding.a1 is not None:
-        y = reshard(y, mid)
-
-    # ---- Step 2: complex FFT in z, then truncate ---------------
-    y = truncate_fft(
-        shard_map(
-            lambda a: jnp.fft.fft(a, axis=1, norm="forward"),
-            mesh=sharding.mesh,
-            in_specs=mid,
-            out_specs=mid,
-        )(y),
-        params.res.nz,
-        1,
-        pad=sharding.nz_spec_pad,
-        out_shard=mid,
-    )
-
-    # ---- Reshard #2: y <-> kz (skipped when np0==1) -----------
-    if sharding.a0 is not None:
-        y = reshard(y, spec)
-
-    # ---- Step 3: complex FFT in y, then truncate ---------------
-    y = truncate_fft(
-        shard_map(
-            lambda a: jnp.fft.fft(a, axis=0, norm="forward"),
+            lambda a: jnp.fft.fft(a, axis=0, norm=NORM),
             mesh=sharding.mesh,
             in_specs=spec,
             out_specs=spec,
-        )(y),
+        )(_forward_xz(x)),
         params.res.ny,
         0,
     )
 
-    return y
-
 
 def _irfft3d(x: Array) -> Array:
-    r"""Inverse 3D real FFT: spectral space -> physical space.
-
-    Reverse pipeline: y-IFFT `$\to$` [reshard #2] `$\to$`
-    z-IFFT `$\to$` [reshard #1] `$\to$` x-IFFT.
-
-    Parameters
-    ----------
-    x:
-        Complex spectral coefficients of shape
-        ``(ny-1, nz_spec, nx_spec)`` with
-        ``P(None, a0, a1)`` sharding.
-
-    Returns
-    -------
-    :
-        Real-valued scalar field of shape
-        ``(ny_padded, nz_padded, nx_padded)`` with
-        ``P(a0, a1, None)`` sharding.
-    """
-    phys = sharding._fft_phys_scalar_shard
-    mid = sharding._fft_mid_scalar_shard
+    """The inverse of :func:`_rfft3d`, y first."""
     spec = sharding._fft_spec_scalar_shard
-
-    # ---- Step 1: zero-pad y then inverse FFT in y -------------
     y = zeropad_fft(x, padded_res.ny_padded, 0, spec)
     y = shard_map(
-        lambda a: jnp.fft.ifft(a, axis=0, norm="forward"),
+        lambda a: jnp.fft.ifft(a, axis=0, norm=NORM),
         mesh=sharding.mesh,
         in_specs=spec,
         out_specs=spec,
     )(y)
-
-    # ---- Reshard #2 reverse: kz <-> y (skipped when np0==1) ---
-    if sharding.a0 is not None:
-        y = reshard(y, mid)
-
-    # ---- Step 2: zero-pad z then inverse FFT in z -------------
-    y = zeropad_fft(
-        y, padded_res.nz_padded, 1, mid, strip=sharding.nz_spec_pad
-    )
-    y = shard_map(
-        lambda a: jnp.fft.ifft(a, axis=1, norm="forward"),
-        mesh=sharding.mesh,
-        in_specs=mid,
-        out_specs=mid,
-    )(y)
-
-    # ---- Reshard #1 reverse: kx <-> z (skipped when np1==1) ---
-    if sharding.a1 is not None:
-        y = reshard(y, phys)
-
-    # ---- Step 3: zero-pad kx then inverse real FFT in x -------
-    y = zeropad_rfft(
-        y,
-        padded_res.nx_padded // 2 + 1,
-        phys,
-        strip=sharding.nx_spec_pad,
-    )
-    y = shard_map(
-        lambda a: jnp.fft.irfft(a, n=padded_res.nx_padded, axis=2, norm=norm),
-        mesh=sharding.mesh,
-        in_specs=phys,
-        out_specs=phys,
-    )(y)
-
-    return y
+    return _inverse_zx(y)

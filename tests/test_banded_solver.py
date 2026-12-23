@@ -103,14 +103,15 @@ from dnsjax.solvers import (  # noqa: E402
     PerModeBandedPallasOperator,
     _banded_factor,
     _banded_from_dense,
+    _banded_kernel_call_t,
     _banded_solve_batched,
     _banded_solve_mode_inner,
     _build_pallas_operator,
     _factor_checked,
     _pallas_banded_solve,
-    _pallas_banded_solve_t,
     _probe_residual,
     _stack_pallas_operators,
+    _tile_pad_planes,
 )
 
 # ── helpers ──────────────────────────────────────────────────────────
@@ -158,6 +159,13 @@ def _mode_inner_factors(Lo: jnp.ndarray, Uo: jnp.ndarray):
     Li = jnp.moveaxis(Lo, (-2, -1), (0, 1))
     Ui = jnp.moveaxis(Uo, (-2, -1), (0, 1))
     return Li, Ui.at[:, 0].set(1.0 / Ui[:, 0])
+
+
+def _transposed_solve(L, U, xbar, p: int, interpret: bool) -> jnp.ndarray:
+    r"""`$A^{-T}\bar x$` through the transposed kernel, padded for it."""
+    L, U, xbar, Nkz, Nkx = _tile_pad_planes(L, U, xbar)
+    bbar, _z = _banded_kernel_call_t(L, U, xbar, p, interpret)
+    return bbar[:, :, :Nkz, :Nkx]
 
 
 # ── cuda lowering without a GPU ────────────────────────────────────────
@@ -393,7 +401,7 @@ def test_pallas_transpose_identity() -> None:
             c = jnp.asarray(rng.standard_normal((Ny, k, Nkz, Nkx)))
 
             x = _pallas_banded_solve(Li, Ui, b, p, interpret=True)
-            bt, _z = _pallas_banded_solve_t(Li, Ui, c, p, interpret=True)
+            bt = _transposed_solve(Li, Ui, c, p, interpret=True)
             assert_allclose(
                 float(jnp.sum(x * c)), float(jnp.sum(b * bt)), rtol=1e-12
             )
@@ -546,7 +554,7 @@ def test_pallas_cuda_lowering() -> None:
                 return _pallas_banded_solve(L, U, b, p, interpret=False)
 
             def solve_t(L: jnp.ndarray, U: jnp.ndarray, c: jnp.ndarray, p=p):
-                return _pallas_banded_solve_t(L, U, c, p, interpret=False)
+                return _transposed_solve(L, U, c, p, interpret=False)
 
             for name, fn in (("fwd", solve), ("transposed", solve_t)):
                 with jax.sharding.use_abstract_mesh(

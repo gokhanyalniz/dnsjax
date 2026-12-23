@@ -35,7 +35,7 @@ Usage::
 The default is CPU in double precision.  ``--dist.platform cuda`` needs
 a GPU: it exercises the real Triton lowering of the transposed banded
 sweep that backs the kernel's ``custom_vjp``
-(``solvers._pallas_banded_solve_t``), which interpret mode and a CUDA
+(``solvers._banded_kernel_call_t``), which interpret mode and a CUDA
 lowering check between them do not cover -- the same footing the
 forward kernel shipped on.
 """

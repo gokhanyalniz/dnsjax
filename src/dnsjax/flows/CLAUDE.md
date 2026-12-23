@@ -35,6 +35,8 @@ Adding a flow `X` (the human recipe: `docs/extending.md`):
   the jitted diagnostics as an argument.
 - `taylor-couette` and the lab's `quasi-keplerian` bind the same
   `wall_bounded/_circular_couette.py` and differ only in their
-  parameterization, so a change there reaches both suites.
+  parameterization, so a change there reaches both suites. The plane
+  flows share `_plane_shear.PlaneShearFlow` and differ in profile,
+  laminar constants and energy rates.
 - The registry's geometry and total-field axes overlap: read the
   comment in `registry.py` before writing an ordered branch.

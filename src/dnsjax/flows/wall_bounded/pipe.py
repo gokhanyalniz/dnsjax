@@ -339,7 +339,7 @@ def init_random_state(
     amplitude: float,
     smoothness: float,
     wall_smoothness: float,
-    wall_confinement: float | None,
+    wall_confinement: float,
     seed: int,
     mean_flow: bool = False,
 ) -> Array:

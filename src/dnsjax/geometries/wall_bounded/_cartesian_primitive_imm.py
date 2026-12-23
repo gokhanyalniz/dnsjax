@@ -43,7 +43,7 @@ from ...solvers import (
     _banded_from_dense,
     _banded_wall_row,
 )
-from ._base import apply_y_matrix
+from ._base import apply_y_matrix, influence_inverse
 from .cartesian import (
     CartesianFlow,
     Fourier,
@@ -182,21 +182,12 @@ def derive_homogeneous_data(
     needed only within this derivation (the IMM never assembles the
     pressure), so they are not stored on the dataclass.
 
-    The mean mode (the only `$k^2 = 0$` system) is handled analytically:
-    ``M`` has a zero second column there (`$p_2 \equiv 1$` is a pressure
-    gauge), so the `$2 \times 2$` inverse is replaced by
-    `$[[1/M_{00}, 0], [0, 0]]$`.  The ``jnp.where`` around ``safe_det``
-    keeps the regular branch NaN-free before the selection happens.
-    Padding modes take the regular branch (their placeholder
-    `$k^2 \ne 0$` systems are as well-posed as physical ones); the
-    values are inert, multiplied only by the exactly-zero wall residuals
-    of zero fields.
-
-    After ``M_inv`` is built, ``v1`` and ``v2`` are zeroed at the mean
-    mode so the IMM velocity correction produces zero there (continuity
-    forces `$v \equiv 0$` at `$k^2 = 0$`).  The zeroing must follow the
-    ``M_inv`` computation, which uses the original ``v1`` to evaluate
-    `$1/M_{00}$`.
+    At the mean mode (the only `$k^2 = 0$` system) ``M_inv``, ``v1`` and
+    ``v2`` are zero: continuity forces `$v \equiv 0$` there, and the
+    horizontal corrections carry a factor `$k_x$` or `$k_z$`.  Padding
+    modes are inverted like physical ones (their placeholder
+    `$k^2 \ne 0$` systems are as well-posed); the values are inert,
+    multiplied only by the exactly-zero wall residuals of zero fields.
 
     Parameters
     ----------
@@ -228,25 +219,8 @@ def derive_homogeneous_data(
     q1_s = flow_.Hk_op.solve(q_rhs1.transpose(2, 0, 1)).transpose(1, 2, 0)
     q2_s = flow_.Hk_op.solve(q_rhs2.transpose(2, 0, 1)).transpose(1, 2, 0)
 
-    # Influence matrix `$M_{ji} = (D_1 v_i)|_{\text{wall}_j}$`.
-    M00 = jnp.einsum("j, zxj -> zx", flow_.D1_bnd[0], v1_s)
-    M01 = jnp.einsum("j, zxj -> zx", flow_.D1_bnd[0], v2_s)
-    M10 = jnp.einsum("j, zxj -> zx", flow_.D1_bnd[-1], v1_s)
-    M11 = jnp.einsum("j, zxj -> zx", flow_.D1_bnd[-1], v2_s)
-
-    is_mean = fourier_.mean_mask[0]
-    det = M00 * M11 - M01 * M10
-    safe_det = jnp.where(is_mean, 1.0, det)
-    inv_00 = jnp.where(is_mean, 1.0 / M00, M11 / safe_det)
-    inv_01 = jnp.where(is_mean, 0.0, -M01 / safe_det)
-    inv_10 = jnp.where(is_mean, 0.0, -M10 / safe_det)
-    inv_11 = jnp.where(is_mean, 0.0, M00 / safe_det)
-    flow_.M_inv = jnp.stack(
-        [
-            jnp.stack([inv_00, inv_01], axis=-1),
-            jnp.stack([inv_10, inv_11], axis=-1),
-        ],
-        axis=-2,
+    flow_.M_inv = influence_inverse(
+        flow_.D1_bnd, (v1_s, v2_s), fourier_.mean_mask[0]
     )
 
     # Transpose to field layout (Ny, Nkz, Nkx).

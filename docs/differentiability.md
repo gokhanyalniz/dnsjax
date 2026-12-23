@@ -55,7 +55,7 @@ no un-inversion, no second factorization and no extra storage. The rule
 is complete: it returns cotangents for the factors as well as the
 right-hand side, all $O(N_y p)$. The transposed sweep and the
 derivation, including why the reciprocated diagonal slot carries an
-extra factor that is easy to lose, are in `_pallas_banded_solve_t` in
+extra factor that is easy to lose, are in `_banded_kernel_call_t` in
 `src/dnsjax/solvers.py`.
 
 ## Running the probe

@@ -103,7 +103,7 @@ CONFIGS = [
     ("pipe default", "pipe", [*_ROLLS, "--res.consistent_imm", "True"]),
     ("pipe legacy", "pipe", [*_ROLLS, "--res.consistent_imm", "False"]),
     # Plane-Poiseuille's ``I`` branches (module docstring) are
-    # ``plane_poiseuille.py``'s ``I_cpg`` / ``I_cbv``.  The plain flow
+    # those of ``PlanePoiseuilleFlow.energy_rates``.  The plain flow
     # keeps the default/legacy pairing; the three driving variants do
     # not, because ``_apply_bulk_corrections`` is called by *both* IMM
     # paths (``cartesian._imm_iteration_vw`` and
@@ -375,7 +375,7 @@ def _check_applied_vs_inferred() -> str | None:
 
     ``get_stats`` is a function of the *state* alone, so under
     ``constant_bulk_velocity`` it can only infer `$\Pi$` from the wall
-    shear (``plane_poiseuille._get_stats_jit``'s ``dpds_pert``),
+    shear (``PlanePoiseuilleFlow.energy_rates``'s ``dpds_pert``),
     dropping `$\mathrm{bulk}(\bar N_s)$`, the mean-mode bulk of the
     discrete nonlinear term (zero continuously, a truncation residual
     discretely).  The corrector's **applied** value is exact,

@@ -136,14 +136,8 @@ from ...fd import (
     build_diff_matrices,
     cgl_radial_quadrature_weights,
     load_wall_grid,
-    local_grid_spacing,
     matrix_half_bandwidth,
     tanh_one_sided_grid,
-)
-from ...operators import (
-    complex_harmonics,
-    pad_harmonics,
-    real_harmonics,
 )
 from ...parameters import derived_params, params
 from ...sharding import register_dataclass_pytree, sharding
@@ -154,21 +148,29 @@ from ...solvers import (
     _banded_diag_column,
     _banded_from_dense,
     _build_pallas_operator,
-    _factor_pallas_operator,
 )
 from ._base import (
     YMatrix,
+    build_helmholtz_operator,
+    cfl_inverse_spacing,
+    curvilinear_enstrophy,
     extract_mean_mode,
     from_pm_basis,
     frozen_profile_flow,  # noqa: F401 — re-exported
     get_inprod,  # noqa: F401 — re-exported
     get_norm,  # noqa: F401 — re-exported
     get_norm2,
+    influence_reciprocal,
     integrate_scalar,  # noqa: F401 — re-exported
+    mean_force_response,
+    no_force_response,
     pad_base_flow,  # noqa: F401 — re-exported
     phys_to_spec,  # noqa: F401 — re-exported
     quadrature_weights,
+    rebuild_dt_leaves,
     spec_to_phys,  # noqa: F401 — re-exported
+    wall_unit_column,
+    wavenumber_axes,
 )
 from ._cylindrical_stepping import (
     CARRIED_FIELDS,  # noqa: F401 — re-exported
@@ -294,59 +296,23 @@ class Fourier:
     mean_mask: Array = field(init=False)
 
     def __post_init__(self) -> None:
-        # Placement as in ``cartesian.Fourier``: ``device_put`` for the
-        # mesh-replicated wrapper arrays, ``distribute`` for NumPy ones.
-        a0, a1 = sharding.a0, sharding.a1
-        kz = (
-            (
-                pad_harmonics(
-                    real_harmonics(params.res.nx),
-                    params.res.nx,
-                    sharding.nx_spec_pad,
-                )
-                * 2
-                * np.pi
-                / params.geo.lx
-            )
-            .reshape(1, 1, -1)
-            .astype(sharding.float_type)
-        )
-
+        kz, n_theta, self.k_metric, self.mean_mask = wavenumber_axes()
         # Azimuthal wavenumbers m = m0 * harmonic over the wedge
         # l_z = 2*pi/m0 (m0 = 1 is the full circle).  The integer
         # multiply is exact and keeps the padding placeholders nonzero;
         # ``m_is_even`` below then tracks the parity of the *physical* m,
         # i.e. the correct r = 0 axis-regularity condition per mode.
-        m = (
-            (
-                pad_harmonics(
-                    complex_harmonics(params.res.nz),
-                    params.res.nz,
-                    sharding.nz_spec_pad,
-                )
-                * params.geo.m0
-            )
-            .reshape(1, -1, 1)
-            .astype(sharding.float_type)
-        )
+        m = (n_theta * params.geo.m0).astype(sharding.float_type)
 
-        # One-hot at the mean mode (m, kz) = (0, 0): the true
-        # modes precede the padding, so it is global index (0, 0).
-        mean = np.zeros((1, m.shape[1], kz.shape[2]), dtype=bool)
-        mean[0, 0, 0] = True
-
+        # ``device_put``: as in ``cartesian.Fourier``.
+        a0, a1 = sharding.a0, sharding.a1
         self.kz = jax.device_put(kz, P(None, None, a1))
         self.m = jax.device_put(m, P(None, a0, None))
-        self.k_metric = sharding.distribute(
-            np.where(kz == 0, 1, 2).astype(sharding.float_type),
-            P(None, None, a1),
-        )
         self.kz2 = jax.device_put(kz**2, P(None, None, a1))
         self.m2 = jax.device_put(m**2, P(None, a0, None))
         self.m_is_even = jax.device_put(
             (m % 2 == 0).astype(sharding.float_type), P(None, a0, None)
         )
-        self.mean_mask = sharding.distribute(mean, P(None, a0, a1))
 
 
 fourier: Fourier = Fourier()
@@ -368,20 +334,8 @@ def get_pert_enstrophy_cyl(
 ) -> Array:
     r"""Perturbation enstrophy for the cylindrical geometry.
 
-    Uses the identity
-    `$\Omega' = \langle |\nabla \mathbf{u}'|^2 \rangle$`, split into
-    radial-derivative, azimuthal, and axial terms.  The azimuthal term
-    is the covariant azimuthal gradient in `$(u_z, u_r, u_\theta)$`
-    components,
-
-    .. math::
-        \frac{|im\,u_z|^2 + |im\,u_r - u_\theta|^2
-        + |im\,u_\theta + u_r|^2}{r^2},
-
-    pointwise equal to the `$m_{\mathrm{eff}}$`-diagonal form of the
-    solver-interior decoupled basis
-    (`$|m u_z|^2 + \tfrac{1}{2}|(m{+}1)u_+|^2 +
-    \tfrac{1}{2}|(m{-}1)u_-|^2$`).
+    `$\Omega' = \langle |\nabla \mathbf{u}'|^2 \rangle$`, the sum of
+    :func:`._base.curvilinear_enstrophy`.
     The radial derivative uses parity-dependent FD matrices:
     `$D_1 = D_{1,\mathrm{pos}} + (-1)^{m_{\mathrm{eff}}}
     D_{1,\mathrm{ghost}}$` (with `$u_r$`, `$u_\theta$` sharing the
@@ -421,24 +375,9 @@ def get_pert_enstrophy_cyl(
         D1_pos, D1_ghost, state, jnp.stack([p_sign_z, p_sign_v, p_sign_v])
     )
 
-    enstrophy_D1 = get_norm2_cyl(dy_state, k_metric, y_weights)
-
-    # Azimuthal term: covariant azimuthal gradient over r.
-    inv_r_3d = inv_r[:, None, None]
-    im = 1j * m
-    state_m = jnp.stack(
-        [
-            im * inv_r_3d * state[0],
-            inv_r_3d * (im * state[1] - state[2]),
-            inv_r_3d * (im * state[2] + state[1]),
-        ]
+    return curvilinear_enstrophy(
+        dy_state, state, inv_r, m, kz2, k_metric, y_weights
     )
-    enstrophy_m = get_norm2_cyl(state_m, k_metric, y_weights)
-
-    # Axial term: kz^2 |u|^2.
-    enstrophy_kz = get_norm2_cyl(state, kz2 * k_metric, y_weights)
-
-    return enstrophy_D1 + enstrophy_m + enstrophy_kz
 
 
 def get_norm2_cyl(state: Array, k_metric: Array, y_weights: Array) -> Array:
@@ -1147,20 +1086,8 @@ class CylindricalFlow:
             float(v) for v in np.asarray(self.rs)
         ]
 
-        # Inverse local advection length scales for the CFL diagnostic,
-        # as in ``CartesianFlow.__post_init__``, per component (u_z,
-        # u_r, u_theta).  The azimuthal scale is the arc length
-        # `$r \Delta\theta$` with `$\Delta\theta = l_z/n_z$` (theta
-        # period `$l_z = 2\pi/m_0$` over the wedge; ``geo.lz`` carries
-        # this).
-        inv_sp = np.zeros(
-            (3, Nr + sharding.ny_y_pad), dtype=sharding.float_type
-        )
-        inv_sp[0, :Nr] = params.res.nx / params.geo.lx
-        inv_sp[1, :Nr] = 1.0 / local_grid_spacing(np.asarray(self.rs))
-        inv_sp[2, :Nr] = np.asarray(self.inv_r) * params.res.nz / params.geo.lz
-        self.cfl_inv_spacing = sharding.distribute(
-            inv_sp[:, :, None, None], sharding.no_shard
+        self.cfl_inv_spacing = cfl_inverse_spacing(
+            self.rs, np.asarray(self.inv_r)
         )
 
         # Full parity-reduced matrices (D2 needed for operators).
@@ -1314,19 +1241,7 @@ class CylindricalFlow:
                 from . import _cylindrical_primitive_imm as prim
 
                 hk_bands_fn = prim._hk_bands
-            if params.step.adaptive:
-                # Verify the no-pivot LU where the Helmholtz
-                # diagonal is least dominant; adaptive rebuilds at
-                # dt <= dt_max then skip the check
-                # (solvers._factor_pallas_operator).
-                _build_pallas_operator(
-                    hk_bands_fn(params.step.dt_max, fourier, self),
-                    "Hk(dt_max)",
-                )
-            self.Hk_op = _build_pallas_operator(
-                hk_bands_fn(dt, fourier, self), "Hk"
-            )
-
+            self.Hk_op = build_helmholtz_operator(hk_bands_fn, fourier, self)
         else:
             # Dense backend: full matrices are built, LU-factored
             # (donated, so the factors reuse their buffers), then
@@ -1433,15 +1348,7 @@ class CylindricalFlow:
         need no column.  ``M_inv`` and the column are zeroed at the
         mean mode (packed planes; no influence there).
         """
-        e_wall = (
-            jnp.zeros(
-                (Nm, Nkz, Nr),
-                dtype=sharding.float_type,
-                out_sharding=sharding.spec_imm_corr_shard,
-            )
-            .at[..., -1]
-            .set(1.0)
-        )
+        e_wall = wall_unit_column(Nm, Nkz, Nr, -1)
         # One two-component batch against the stacked spin pair: the
         # same unit wall datum through L_{s+} and L_{s-}.
         stacked = jnp.stack([e_wall, e_wall])  # (2, Nm, Nkz, Nr)
@@ -1462,8 +1369,7 @@ class CylindricalFlow:
         # Its sum half, wall value 1 kept: the carried slots' response
         # to a reset wall datum.
         phi_1_sum = jnp.where(is_mean[..., None], 0.0, phi_1_sum)
-        M = jnp.einsum("j, mzj -> mz", self.D1_wall.ravel(), ur_1)
-        self.M_inv = jnp.where(is_mean, 0.0, 1.0 / jnp.where(is_mean, 1.0, M))
+        self.M_inv = influence_reciprocal(self.D1_wall.ravel(), ur_1, is_mean)
 
         # Field layout (Nr, Nm, Nkz); the pressure-scheme columns are
         # static aux-data by default.
@@ -1477,14 +1383,10 @@ class CylindricalFlow:
     ) -> None:
         r"""Precompute the mean-mode response that holds the bulk velocity.
 
-        Solves `$H_{k,z}\,h = \mathbf{1}$` (unit uniform RHS,
-        zero wall BC) at the mean mode `$(m, k_z) = (0, 0)$`.
-        The response `$h(r)$` is the velocity profile produced
-        by a unit uniform **body force** over one implicit time
-        step (`$H_{k,z} = I/\Delta t - c\nu L$` carries
-        accelerations on its RHS), so the scaling `$G$` below is
-        `$-\partial p/\partial z = -\Pi_z$` -- the sign the
-        ``-dPdz'`` diagnostic reports.  Its bulk
+        The axial response `$h(r)$` of :func:`._base.mean_force_response`
+        at `$(m, k_z) = (0, 0)$`, zero at the wall, where the scaling
+        `$G$` below is `$-\partial p/\partial z = -\Pi_z$` -- the sign
+        the ``-dPdz'`` diagnostic reports.  Its bulk
         `$H = 2 \int_0^1 h\,r\,dr$` gives the scaling needed to zero
         the perturbation bulk velocity:
 
@@ -1496,39 +1398,18 @@ class CylindricalFlow:
         to the mean-mode `$u_z$` Helmholtz RHS before solving.
         """
         if params.phys.driving != "constant_bulk_velocity":
-            self.h_bulk_response = jnp.zeros(
-                Nr,
-                dtype=sharding.float_type,
-                out_sharding=sharding.no_shard,
-            )
-            self.H_bulk_inv = jnp.zeros((), dtype=sharding.float_type)
+            self.h_bulk_response, self.H_bulk_inv = no_force_response(Nr)
             return
-
-        # Unit uniform RHS at the mean mode only (``mean_mask``;
-        # all other modes, padding included, get zero RHS), zero
-        # wall BC.  Solver-internal layout (Nm, Nkz, Nr).
-        ones_vec = jnp.ones(Nr, dtype=sharding.float_type).at[-1].set(0.0)
-        rhs = jnp.where(fourier_.mean_mask[0, ..., None], ones_vec, 0.0)
-
         # The mean-mode axial Helmholtz: by default the mean plane of
         # the minus slot (spliced there by the packing,
         # :func:`_vw_spin_groups`), on the legacy path the z slot of
         # the (+, -, z) group -- the same operator.
-        zeros = jnp.zeros_like(rhs)
-        if params.res.consistent_imm:
-            stack, comp = [zeros, rhs], 1
-        else:
-            stack, comp = [zeros, zeros, rhs], 2
-        h_full = self.Hk_op.solve(
-            jnp.stack(stack).transpose(0, 3, 1, 2)
-        ).transpose(0, 2, 3, 1)[comp]
-
-        # ``reshard`` (not ``device_put``): this method also runs
-        # inside the jitted ``set_dt`` rebuild, where placing a
-        # traced value is expressed as a resharding.
-        self.h_bulk_response = jax.sharding.reshard(
-            extract_mean_mode(h_full.transpose(2, 0, 1)[None])[0],
-            sharding.no_shard,
+        self.h_bulk_response = mean_force_response(
+            self.Hk_op,
+            fourier_.mean_mask,
+            Nr,
+            walls=(-1,),
+            slot=(1, 2) if params.res.consistent_imm else (2, 3),
         )
         self.H_bulk_inv = 1.0 / self.bulk_of_mean_profile(self.h_bulk_response)
 
@@ -1764,11 +1645,7 @@ def _hk_vw_dense_op(
     flow_: CylindricalFlow,
 ) -> DenseJAXSolver:
     r"""Factored dense spin pair `$(L_{s+}, L_{s-})$` at *dt* (dense)."""
-    ops = [DenseJAXSolver(M) for M in _hk_vw_dense_mats(dt, fourier_, flow_)]
-    return DenseJAXSolver.from_factors(
-        lu=jnp.stack([o.lu for o in ops]),
-        perm=jnp.stack([o.perm for o in ops]),
-    )
+    return DenseJAXSolver.stacked(_hk_vw_dense_mats(dt, fourier_, flow_))
 
 
 def _build_dt_leaves(
@@ -1778,26 +1655,16 @@ def _build_dt_leaves(
 ) -> dict[str, object]:
     r"""Rebuild every ``dt``-dependent flow leaf at the traced *dt*.
 
-    As :func:`.cartesian._build_dt_leaves`, for the `$H_k$` group of the
+    :func:`._base.rebuild_dt_leaves`, for the `$H_k$` group of the
     active ``res.consistent_imm`` scheme.
     """
-    new = copy.copy(flow_)
-    new.dt = dt
     if params.res.consistent_imm:
-        hk_bands_fn, hk_dense_fn = _hk_vw_bands, _hk_vw_dense_op
+        bands, dense = _hk_vw_bands, _hk_vw_dense_op
     else:
         from . import _cylindrical_primitive_imm as prim
 
-        hk_bands_fn, hk_dense_fn = prim._hk_bands, prim._hk_dense_op
-    if params.solver.backend == "pallas":
-        new.Hk_op = _factor_pallas_operator(hk_bands_fn(dt, fourier_, new))
-    else:
-        new.Hk_op = hk_dense_fn(dt, fourier_, new)
-    # Lk_op (= the dt-free recovery under the vw scheme) is deliberately
-    # absent -- see the leaf tables of ``tests/_adaptive.py``.
-    leaves = {"dt": new.dt, "Hk_op": new.Hk_op}
-    leaves |= _imm_leaves(fourier_, new)
-    return leaves
+        bands, dense = prim._hk_bands, prim._hk_dense_op
+    return rebuild_dt_leaves(dt, fourier_, flow_, bands, dense, _imm_leaves)
 
 
 # The leaves the influence-matrix setup assigns: the vw scheme's u_r

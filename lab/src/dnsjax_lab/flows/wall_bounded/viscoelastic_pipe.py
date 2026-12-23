@@ -446,7 +446,7 @@ def generate_viscoelastic_pipe(
     conf_amplitude: float,
     smoothness: float,
     wall_smoothness: float,
-    wall_confinement: float | None,
+    wall_confinement: float,
     seed: int,
 ) -> Array:
     r"""Random 9-component IC for viscoelastic (sPTT) pipe flow.
@@ -621,7 +621,7 @@ def init_random_state(
     amplitude: float,
     smoothness: float,
     wall_smoothness: float,
-    wall_confinement: float | None,
+    wall_confinement: float,
     seed: int,
     mean_flow: bool = False,
 ) -> Array:
