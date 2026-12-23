@@ -15,10 +15,11 @@ has no sample at that time.  :func:`read_twin_spectra_ref` returns the
 reference on its own times.
 
 The readers tolerate a truncated trailing record (a kill mid-write)
-and drop exact-duplicate timestamps (resume seams), like the probe
-reader.  Each takes ``read_cap``, in MB/s, to read by ``pread`` at most
-that fast (:mod:`dnsjax_lab.analysis.streamio`); unset, the process's
-cap applies, full speed unless one is set.
+and drop the rows a resume repeats
+(:func:`dnsjax_lab.analysis.twin.series.kept_rows`).  Each takes
+``read_cap``, in MB/s, to read by ``pread`` at most that fast
+(:mod:`dnsjax_lab.analysis.streamio`); unset, the process's cap
+applies, full speed unless one is set.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from pathlib import Path
 import numpy as np
 
 from dnsjax_lab.analysis import streamio
+from dnsjax_lab.analysis.twin.series import kept_rows
 
 #: Oldest ``twin_spectra.json`` schema this reader understands
 #: (``dnsjax_lab.twin.spectra.FORMAT_VERSION`` is the writer's).
@@ -86,10 +88,11 @@ def read_stream(
 ) -> tuple[np.ndarray, np.ndarray, dict, np.ndarray, np.ndarray]:
     """``(records, t, meta, kz, kx)`` of one twin stream.
 
-    The first record of each time: a resumed member repeats its seam.
-    Refused below the format version *floor*.  *layout* gives the record
-    dtype from the sidecar, *counts* the sidecar keys of the two
-    wavenumber counts, *limit* is the read's throttle
+    The records of one trajectory
+    (:func:`dnsjax_lab.analysis.twin.series.kept_rows`).  Refused below
+    the format version *floor*.  *layout* gives the record dtype from
+    the sidecar, *counts* the sidecar keys of the two wavenumber counts,
+    *limit* is the read's throttle
     (:func:`dnsjax_lab.analysis.streamio.throttle`).
     """
     bin_path, json_path = streamio.stream_pair(path, stem)
@@ -110,7 +113,7 @@ def read_stream(
     if records.size == 0:
         raise ValueError(f"{bin_path}: no complete records")
     t = records["t"].astype(np.float64)
-    keep = np.sort(np.unique(t, return_index=True)[1])
+    keep = kept_rows(t, str(bin_path))
 
     waves = []
     for axis, count in zip("zx", counts, strict=True):

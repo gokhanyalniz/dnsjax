@@ -2,10 +2,16 @@ r"""Readers for the twin driver's scalar streams (JAX-free).
 
 The ``.dat`` streams are read by **name** with the core's
 :func:`dnsjax.analysis.read_dat`, re-exported here (its docstring has the
-format).  A resumed member's stream duplicates one sample per resume seam (the
-parent segment's final row and the child's ``t0`` row hold the same state at
-the same ``t``); :func:`read_twin` drops the duplicates, keeping the first
-occurrence.
+format).
+
+**Rows a resume repeats.**  A resumed member appends to its streams, from
+the row of the state it started from.  After a clean stop that row alone
+is there twice (the parent segment's final row and the child's ``t0``
+row hold the same state at the same ``t``).  A run that went on past the
+snapshot it is resumed from leaves more: rows of a trajectory that the
+resume went back over.  Every twin reader keeps the **later** run's rows
+there and the first copy of the seam's (:func:`kept_rows`), so a series
+is one trajectory in ascending ``t``; the files keep every row.
 
 **Off-grid rows.**  Two kinds of row do *not* sit on the
 ``twin.it_energy`` sampling grid, and at ``it_energy > 1`` both are
@@ -64,16 +70,38 @@ _DAT_DIGITS: int = Outputs.model_fields["stats_precision"].default
 _SNAP_TOLERANCE: float = 0.25
 
 
-def _drop_seam_duplicates(
-    columns: dict[str, np.ndarray],
-) -> dict[str, np.ndarray]:
-    """Drop later rows whose ``t`` repeats an earlier one exactly."""
-    t = columns["t"]
-    _, keep = np.unique(t, return_index=True)
-    keep.sort()
-    if len(keep) == len(t):
-        return columns
-    return {name: vals[keep] for name, vals in columns.items()}
+def kept_rows(t: np.ndarray, where: str = "") -> np.ndarray:
+    """The rows of a stream that make one trajectory, ascending in *t*.
+
+    *t* is the stream's time (or step) column in file order.  A row with
+    an earlier time anywhere after it was gone back over by a resume and
+    is dropped, also past the time the resume reached; of the rows left,
+    the first of each time is kept (module docstring, "Rows a resume
+    repeats").  A resume's own start row is what marks how far back it
+    went: the driver writes it whatever the cadence.
+
+    With *where*, the stream's name, a line is printed when rows were
+    gone back over; a clean seam prints nothing.
+    """
+    t = np.asarray(t)
+    if t.size == 0:
+        return np.arange(0)
+    current = t <= np.minimum.accumulate(t[::-1])[::-1]
+    if where and not current.all():
+        old = t[~current]
+        print(
+            f"[twin] {where}: {old.size} row(s) from t = {old.min():g} to "
+            f"{old.max():g} dropped, which a later resume went back over."
+        )
+    rows = np.flatnonzero(current)
+    return rows[np.insert(np.diff(t[rows]) > 0, 0, True)]
+
+
+def _one_trajectory(path: Path) -> dict[str, np.ndarray]:
+    """The columns of a ``.dat`` stream, on its :func:`kept_rows`."""
+    columns = read_dat(path)
+    rows = kept_rows(columns["t"], str(path))
+    return {name: values[rows] for name, values in columns.items()}
 
 
 def relative_time(
@@ -161,12 +189,12 @@ def read_twin(directory: str | Path = ".") -> TwinSeries:
     dat = directory / "twin.dat"
     if not dat.is_file():
         raise FileNotFoundError(f"no twin.dat in {directory}")
-    energies = _drop_seam_duplicates(read_dat(dat))
+    energies = _one_trajectory(dat)
 
     budget = None
     budget_path = directory / "twin_budget.dat"
     if budget_path.is_file():
-        budget = _drop_seam_duplicates(read_dat(budget_path))
+        budget = _one_trajectory(budget_path)
 
     meta = None
     meta_path = directory / "twin.json"

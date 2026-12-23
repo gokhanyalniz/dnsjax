@@ -353,7 +353,7 @@ def discover_pairs(directory: Path) -> tuple[list[Pair], list[Path]]:
     pairs.sort(key=lambda p: (p.it, p.t))
     # A resume seam writes the parent segment's final pair and the
     # child's initial pair at the same clock under two isnaps; keep the
-    # first, as the stream readers do (``series._drop_seam_duplicates``).
+    # first, as the stream readers do at a seam (``series.kept_rows``).
     seen: set[tuple[float, int]] = set()
     unique: list[Pair] = []
     for pair in pairs:

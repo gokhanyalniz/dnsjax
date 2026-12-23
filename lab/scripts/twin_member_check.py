@@ -9,8 +9,10 @@ five sections:
   cadence before the last step, counted in steps from the member's
   parent (``twin.json``'s ``parent_it``, as the driver counts them);
   no ``.bin`` stream ends in a partial record; every value is finite.
-  Repeated and off-grid rows (a resume seam, a final row) are
-  reported, not refused.
+  Off-grid rows (a resume seam, a final row) and the rows a resume
+  repeats are reported, not refused; every later section leaves the
+  repeated ones out
+  (:func:`dnsjax_lab.analysis.twin.series.kept_rows`).
 - **Consistency.**  The ``(y, k)`` energy spectra summed over `$y$`
   and `$k$` against ``twin.dat``'s ``E_d`` and ``E_ref``, to that
   file's printed precision (``outs.stats_precision`` significant
@@ -115,7 +117,11 @@ import numpy as np
 from dnsjax_lab.analysis import streamio
 from dnsjax_lab.analysis.twin.cubes import read_cube
 from dnsjax_lab.analysis.twin.ensemble import distinct_instants
-from dnsjax_lab.analysis.twin.series import read_dat, relative_time
+from dnsjax_lab.analysis.twin.series import (
+    kept_rows,
+    read_dat,
+    relative_time,
+)
 from dnsjax_lab.analysis.twin.yspectra import (
     BALANCE_PARTS,
     balance_term,
@@ -205,8 +211,10 @@ class Member:
         return np.rint(rel / self.dt).astype(np.int64)
 
     def stream(self, stem: str):
-        """``(sidecar, records, trailing bytes)`` of a ``.bin`` stream.
+        """``(sidecar, records, kept, trailing bytes)`` of a ``.bin`` stream.
 
+        *kept* holds the indices of the records that no resume repeats
+        (:func:`~dnsjax_lab.analysis.twin.series.kept_rows`).
         The records are memory-mapped, or under ``--read-cap`` read on
         demand at the cap (module docstring, "Usage").
         """
@@ -217,37 +225,42 @@ class Member:
         records = streamio.map_records(
             self.path / f"{stem}.bin", dtype, throttle=streamio.throttle()
         )
-        return sidecar, records, rest
+        kept = kept_rows(np.asarray(records["t"], dtype=np.float64))
+        return sidecar, records, kept, rest
 
     def reference(self):
-        """``(sidecar, records)`` of the reference spectra, either layout."""
+        """``(sidecar, records, kept)`` of the reference spectra."""
         if (self.path / "twin_yspectra_ref.json").is_file():
-            sidecar, records, _ = self.stream("twin_yspectra_ref")
-            return sidecar, records
-        sidecar, records, _ = self.stream("twin_yspectra")
+            return self.stream("twin_yspectra_ref")[:3]
+        sidecar, records, kept, _ = self.stream("twin_yspectra")
         if not sidecar.get("includes_ref"):
             raise SystemExit(f"error: {self.path} has no reference spectra")
-        return sidecar, records
+        return sidecar, records, kept
 
 
 def _grid(
     report: Report, name: str, steps: np.ndarray, cadence: int, last: int
 ) -> None:
-    """Every multiple of *cadence* below *last* present (stream check)."""
-    on = steps[steps % cadence == 0]
+    """Every multiple of *cadence* below *last* present (stream check).
+
+    *steps* are every row's, in file order: what counts as present are
+    the rows that no resume repeats.
+    """
+    kept = steps[kept_rows(steps)]
+    on = kept[kept % cadence == 0]
     missing = np.setdiff1d(np.arange(0, last, cadence), on)
     report.check(
         missing.size == 0,
-        f"{name}: {steps.size} samples, every {cadence} steps from "
-        f"{steps.min()} to {steps.max()}"
+        f"{name}: {kept.size} samples, every {cadence} steps from "
+        f"{kept.min()} to {kept.max()}"
         + (
             f"; {missing.size} missing, the first at step {missing[0]}"
             if missing.size
             else ""
         ),
     )
-    repeated = on.size - np.unique(on).size
-    off = int((steps % cadence != 0).sum())
+    repeated = steps.size - kept.size
+    off = kept.size - on.size
     if repeated or off:
         report.note(f"{repeated} repeated and {off} off-grid sample(s)")
 
@@ -286,7 +299,8 @@ def check_dat(report: Report, member: Member, last: int) -> dict:
         bad = [k for k, v in columns.items() if not np.isfinite(v).all()]
         if bad:
             report.check(False, f"{name}: non-finite in {bad}")
-        streams[name] = (steps, columns)
+        rows = kept_rows(steps)
+        streams[name] = steps[rows], {k: v[rows] for k, v in columns.items()}
     return streams
 
 
@@ -300,7 +314,7 @@ def check_bin(report: Report, member: Member, last: int) -> None:
         if not (member.path / f"{stem}.bin").is_file():
             report.note(f"{stem}.bin: not recorded")
             continue
-        sidecar, records, rest = member.stream(stem)
+        sidecar, records, _, rest = member.stream(stem)
         report.check(rest == 0, f"{stem}.bin: {rest} trailing byte(s)")
         steps = member.steps(records["t"], stem)
         cadence = _cadence(sidecar.get(key), steps)
@@ -412,7 +426,7 @@ def _first_passage(t: np.ndarray, r: np.ndarray, level: float) -> float:
 
 def run_length(member: Member, pool: list[Member], re_tau: float) -> bool:
     """The run-length table and verdict; ``True`` when every cell crossed."""
-    sidecar, records, _ = member.stream("twin_yspectra")
+    sidecar, records, kept, _ = member.stream("twin_yspectra")
     y = np.asarray(sidecar["y"], dtype=np.float64)
     masks = _wall_masks(y)
     bands = (_bands(int(sidecar["n_kx"])), _bands(int(sidecar["n_kz"])))
@@ -421,31 +435,28 @@ def run_length(member: Member, pool: list[Member], re_tau: float) -> bool:
     # The saturation level over the members' distinct reference instants.
     members = [member, *pool]
     references = [m.reference() for m in members]
-    for m, (ref_sidecar, _) in zip(members, references, strict=True):
+    for m, (ref_sidecar, *_) in zip(members, references, strict=True):
         if any(ref_sidecar[k] != sidecar[k] for k in grid_keys):
             raise SystemExit(f"error: {m.path} is not on the member's grid")
     picks, n_instants, _ = distinct_instants(
-        [np.asarray(r["t"], dtype=np.float64) for _, r in references],
+        [np.asarray(r["t"], np.float64)[rows] for _, r, rows in references],
         [m.parent_t for m in members],
         [str(m.path) for m in members],
     )
     total = 0.0
     span = [np.inf, -np.inf]
-    for (ref_sidecar, ref), rows in zip(references, picks, strict=True):
-        for i in rows:
+    for (ref_sidecar, ref, rows), pick in zip(references, picks, strict=True):
+        for i in rows[pick]:
             total = total + _band_energies(
                 ref[i], "r", ref_sidecar, masks, bands
             )
             span = [min(span[0], ref["t"][i]), max(span[1], ref["t"][i])]
     e_sat = 2.0 * total / n_instants
 
-    steps = member.steps(records["t"], "twin_yspectra")
+    steps = member.steps(records["t"], "twin_yspectra")[kept]
     t = steps * member.dt
     energy = np.stack(
-        [
-            _band_energies(records[i], "e", sidecar, masks, bands)
-            for i in range(records.shape[0])
-        ]
+        [_band_energies(records[i], "e", sidecar, masks, bands) for i in kept]
     )
     with np.errstate(invalid="ignore"):
         crossing = np.apply_along_axis(
@@ -521,11 +532,12 @@ def check_consistency(report: Report, member: Member, dat: dict) -> None:
     ):
         if not (member.path / f"{stem}.bin").is_file():
             continue
-        sidecar, records, _ = member.stream(stem)
+        sidecar, records, kept, _ = member.stream(stem)
         w = np.asarray(sidecar["y_weights"], dtype=np.float64)
         steps = member.steps(records["t"], stem)
         worst, worst_marginals, n = 0.0, 0.0, 0
-        for i, s in enumerate(steps):
+        for i in kept:
+            s = steps[i]
             if int(s) not in index:
                 continue
             by_x = np.einsum("cjk,j->", records[f"{prefix}_x"][i], w)
@@ -547,7 +559,7 @@ def check_consistency(report: Report, member: Member, dat: dict) -> None:
 
     if not (member.path / "twin_ybudget.bin").is_file():
         return
-    sidecar, records, _ = member.stream("twin_ybudget")
+    sidecar, records, kept, _ = member.stream("twin_ybudget")
     try:
         terms = [t for t in balance_terms(sidecar) if t not in BALANCE_PARTS]
     except ValueError:
@@ -559,7 +571,9 @@ def check_consistency(report: Report, member: Member, dat: dict) -> None:
     h = int(member.meta["it_energy"])
     energy = twin["E_d"]
     residuals, where = [], []
-    for i, s in enumerate(member.steps(records["t"], "twin_ybudget")):
+    steps = member.steps(records["t"], "twin_ybudget")
+    for i in kept:
+        s = steps[i]
         near = [int(s) + d * h for d in (-2, -1, 1, 2)]
         if not all(k in index for k in near):
             continue
@@ -707,7 +721,7 @@ def _check(args: argparse.Namespace) -> int:
     report.section(f"Streams of {member.path}")
     with streamio.paced(member.path / "twin.dat"):
         twin = read_dat(member.path / "twin.dat")
-    last = int(member.steps(twin["t"], "twin.dat").max())
+    last = int(member.steps(twin["t"], "twin.dat")[-1])
     dat = check_dat(report, member, last)
     check_bin(report, member, last)
     check_tars(report, member, last)

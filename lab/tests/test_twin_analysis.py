@@ -4,8 +4,9 @@ The package is ``dnsjax_lab.analysis.twin``, the orchestration
 ``ensemble_setup.py build-twin``.  Everything runs on synthetic files
 (no solver, no JAX -- asserted):
 
-- the ``.dat``/``twin.json`` readers with resume-seam duplicates, and
-  the per-component budget sums;
+- the ``.dat``/``twin.json`` readers with resume-seam duplicates, the
+  rows of a run that a later resume went back over, and the
+  per-component budget sums;
 - the budget-closure residuals: machine zero on an exactly closing
   stream, a planted imbalance read in its own component alone and
   ``T_tot`` against its largest term, rows off the cadence grid
@@ -83,7 +84,9 @@ Usage::
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import io
 import json
 import sys
 import tempfile
@@ -310,6 +313,70 @@ def test_readers() -> None:
         else:
             raise AssertionError("version floor did not trip")
     print("series readers: OK")
+
+
+def test_rows_a_resume_repeats() -> None:
+    """The later run's rows win where a resume went back over some.
+
+    The rule itself on file orders, then each stream reader on one
+    file: six samples, and a resume from the third that ran on to the
+    seventh.  The seam's row is the first copy's, the ones after it the
+    second run's.
+    """
+    from dnsjax_lab.analysis.twin import kept_rows, read_twin_yspectra
+
+    cases = {
+        "none": ([0, 1, 2], [0, 1, 2]),
+        "empty": ([], []),
+        "seam": ([0, 1, 2, 2, 3], [0, 1, 2, 4]),
+        "rewound": ([0, 1, 2, 3, 4, 2, 3, 4, 5], [0, 1, 2, 6, 7, 8]),
+        # A row past the time the later run reached goes as well.
+        "shorter": ([0, 1, 2, 3, 4, 5, 2, 3], [0, 1, 2, 7]),
+        "twice": ([0, 1, 2, 3, 2, 3, 4, 1, 2], [0, 1, 8]),
+        # A start row off the sampling grid.
+        "off-grid": ([0, 2, 4, 6, 3, 4, 6], [0, 1, 4, 5, 6]),
+    }
+    for name, (t, want) in cases.items():
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            got = kept_rows(np.array(t, dtype=float), f"{name}.dat")
+        assert got.tolist() == want, (name, got)
+        # A line when rows were gone back over, none for a clean seam.
+        gone_over = name not in ("none", "empty", "seam")
+        assert (f"{name}.dat" in printed.getvalue()) == gone_over, name
+
+    rows = np.array([0, 1, 2, 3, 4, 5, 2, 3, 4, 5, 6])
+    want = [0, 1, 2, 7, 8, 9, 10]
+    t = 0.01 * rows
+    rng = np.random.default_rng(11)
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        _write_member(d, parent_t=0.0)
+        columns = _energy_columns(t) | {"E_d": rng.random(t.size)}
+        _write_dat(d / "twin.dat", columns)
+        budget = _budget_columns(t) | {"P_tot": rng.random(t.size)}
+        _write_dat(d / "twin_budget.dat", budget)
+        series = read_twin(d)
+        assert_allclose(series.t, t[want], rtol=0, atol=0)
+        assert_allclose(series.energies["E_d"], columns["E_d"][want], rtol=0)
+        assert_allclose(series.budget["P_tot"], budget["P_tot"][want], rtol=0)
+        assert_allclose(series.t_rel, 0.01 * np.arange(7), atol=1e-15)
+
+        e_delta = rng.random((t.size, 7, 4))
+        _write_spectra(d, t, e_delta, None)
+        data = read_twin_spectra(d)
+        assert np.array_equal(data.t, t[want])
+        assert np.array_equal(data.e_delta, e_delta[want])
+
+        fields, values, sidecar = _yspectra_fixture(
+            ("x", "z", "xz00"), version=2, n_t=t.size
+        )
+        _write_y_stream(d, "twin_yspectra", t, fields, values, sidecar)
+        data = read_twin_yspectra(d)
+        assert np.array_equal(data.t, t[want])
+        for name, _ in fields:
+            assert np.array_equal(data[name], values[name][want]), name
+    print("rows a resume repeats: OK")
 
 
 # ── Budget closure ───────────────────────────────────────────────────
@@ -2007,6 +2074,7 @@ def test_growth_laws() -> None:
 
 if __name__ == "__main__":
     test_readers()
+    test_rows_a_resume_repeats()
     test_closure_residuals()
     test_aggregation()
     test_aggregation_at_driver_precision()

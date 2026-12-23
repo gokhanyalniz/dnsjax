@@ -29,6 +29,7 @@ records alone.
 
 import json
 import os
+import shlex
 from pathlib import Path
 
 import numpy as np
@@ -131,22 +132,36 @@ class BinStream:
             n_bytes = (
                 self.bin_path.stat().st_size if self.bin_path.exists() else 0
             )
-            if n_bytes % self.record_dtype.itemsize != 0:
-                raise SystemExit(
-                    f"[twin] {self.bin_path} size ({n_bytes} B) is not "
-                    f"a whole number of {self.record_dtype.itemsize}-B "
-                    "records; the file is corrupt or from another "
-                    "configuration."
-                )
+            n_records, rest = divmod(n_bytes, self.record_dtype.itemsize)
+            if rest:
+                raise SystemExit(self._incomplete(n_records, rest))
             sharding.print(
-                f"[twin] appending to {self.bin_path} "
-                f"({n_bytes // self.record_dtype.itemsize} records)."
+                f"[twin] appending to {self.bin_path} ({n_records} records)."
             )
         elif sharding.main_device:
             # Atomic: every rank tested ``json_path.exists()`` above,
             # so a path that exists must already be complete
             # (:func:`~dnsjax.snapshot_meta.write_sidecar_json`).
             write_sidecar_json(self.json_path, self._sidecar)
+
+    def _incomplete(self, n_records: int, rest: int) -> str:
+        """The refusal of a stream that ends inside a record.
+
+        The sidecar matched, so the record size is this run's, and a run
+        killed during an append leaves such a file.  Appending to it
+        would misplace every later record; cutting data is left to the
+        user, with the command that does it.
+        """
+        size = self.record_dtype.itemsize
+        path = shlex.quote(str(self.bin_path.resolve()))
+        return (
+            f"[twin] {self.bin_path} ends in an incomplete record ({rest} "
+            f"of its {size} B), as a run killed while writing it leaves it. "
+            f"Cut the file to the {n_records} whole record(s) before it, "
+            "then resume again:\n"
+            '  python3 -c "import os, sys; os.truncate(sys.argv[1], '
+            f'{n_records * size})" {path}'
+        )
 
     def record(self, values: dict[str, Array], t: float) -> str | None:
         """Buffer one sample; flush when the buffer fills."""

@@ -932,7 +932,7 @@ def test_open_series() -> None:
         )
 
         # Samples the tolerance cannot separate would chain into one
-        # instant, and an unsorted stream would pair the wrong record.
+        # instant.
         tight = first.copy()
         tight["t"] = 100.0 + 1e-9 * np.arange(tight.size)
         _write_member(root / "tight", "twin_yspectra", meta, tight)
@@ -940,13 +940,12 @@ def test_open_series() -> None:
             lambda: tsm.open_series([root / "tight"], "twin_yspectra"),
             "same instant",
         )
-        backwards = first.copy()
-        backwards["t"] = 100.0 + np.array([0.0, 2.0, 1.0, 3, 4, 5, 6, 7])
-        _write_member(root / "back", "twin_yspectra", meta, backwards)
-        _raises(
-            lambda: tsm.open_series([root / "back"], "twin_yspectra"),
-            "not sorted ascending",
-        )
+        # A resume from an earlier snapshot goes back over rows: the
+        # later run's are the ones mapped.
+        back = np.concatenate([first[:5], first[2:]])
+        _write_member(root / "back", "twin_yspectra", meta, back)
+        member = tsm.open_series([root / "back"], "twin_yspectra").members[0]
+        assert member.rows.tolist() == [0, 1, 2, 6, 7, 8, 9, 10]
 
         # A resume seam repeats a row; its first copy is kept.
         seam = np.concatenate([first, first[-1:]])

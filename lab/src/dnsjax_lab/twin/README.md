@@ -363,6 +363,10 @@ clock the run starts on: to end a member restarted mid-horizon where
 it was meant to, resume it with `--stop.max_sim_time` set to what is
 left.
 
+A run killed while it appends to a `.bin` stream leaves an incomplete
+last record. The readers ignore it; a resume refuses to append after it
+and prints the command that cuts the file back to its whole records.
+
 ## Ensembles
 
 One member = one run directory = one `dnsjax-twin` invocation, varying
@@ -424,6 +428,11 @@ across-member stack — selects one with `series.uniform_grid` on the
 member's step-counted relative times (`TwinSeries.t_rel`); it refuses
 a `.dat` column's absolute `t`, whose printed digits do not resolve the
 grid (the `series` docstring, "Off-grid rows").
+
+A resume appends to the streams, so a member resumed from a snapshot
+that its run had already passed holds some instants twice. The files
+keep every row; the readers, and the scripts built on them, keep those
+of the later run and print which they left out (`series.kept_rows`).
 
 Members recorded under an absolute-step cadence, whose parents sat at
 different `it` residues, carry grids displaced against one another

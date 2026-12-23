@@ -41,6 +41,8 @@ shows at ``np0 > 1`` *and* ``np1 > 1``):
    Design notes quote), and the two are inverse to rtol 1e-14; a
    ``twin.re_tau`` without ``e0``, and a non-positive one, are refused
    (item 3's hook).
+9. A ``.bin`` stream that ends inside a record is not appended to, and
+   the command the refusal prints makes it whole again.
 
 The values of the diagnostics themselves: ``test_twin_dense.py``.
 
@@ -50,7 +52,10 @@ Run as a script via ``uv run python lab/tests/test_twin_unit.py``.
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
+import tempfile
+from pathlib import Path
 
 sys.stdout.reconfigure(line_buffering=True)
 
@@ -90,6 +95,7 @@ configure_jax_platform(platform_from_argv())
 
 import math  # noqa: E402
 
+import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 from dnsjax_lab.twin import diagnostics as td  # noqa: E402
 from dnsjax_lab.twin.driver import twin_params  # noqa: E402
@@ -568,6 +574,53 @@ def test_seed_peak_law() -> None:
     print("seed peak law and its inverse: OK")
 
 
+def test_incomplete_record() -> None:
+    """A stream cut off mid-record: refused, trimmed, appended to."""
+    from dnsjax_lab.twin._binstream import BinStream
+
+    def stream(directory: Path) -> BinStream:
+        return BinStream(
+            fields=(("a", (2, 3)), ("b", ())),
+            sidecar={"format_version": 1},
+            match_keys=("format_version",),
+            bin_path=directory / "s.bin",
+            json_path=directory / "s.json",
+            value_dtype="<f8",
+            nbuffer=2,
+        )
+
+    def sample(i: int) -> dict:
+        return {"a": jnp.full((2, 3), 1.0 + i), "b": jnp.asarray(10.0 + i)}
+
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp) / "a run's directory"
+        directory.mkdir()
+        first = stream(directory)
+        for i in range(3):
+            assert first.record(sample(i), 0.1 * i) is None
+        assert first.flush() is None
+        whole = (directory / "s.bin").read_bytes()
+        assert len(whole) == 3 * first.record_dtype.itemsize
+        (directory / "s.bin").write_bytes(whole + whole[:13])
+        try:
+            stream(directory)
+        except SystemExit as exc:
+            message, command = str(exc).split("\n")
+        else:
+            raise AssertionError("appended after an incomplete record")
+        assert "incomplete record (13 of its 64 B)" in message, message
+        assert "the 3 whole record(s)" in message, message
+        subprocess.run(command, shell=True, check=True)
+        assert (directory / "s.bin").read_bytes() == whole
+        again = stream(directory)
+        assert again.record(sample(3), 0.3) is None
+        assert again.flush() is None
+        rows = np.fromfile(directory / "s.bin", dtype=again.record_dtype)
+        assert rows["b"].tolist() == [10.0, 11.0, 12.0, 13.0]
+        assert (rows["a"] == rows["b"][:, None, None] - 9.0).all()
+    print("incomplete last record: refused, trimmed as printed: OK")
+
+
 if __name__ == "__main__":
     test_e0_convention()
     test_budget_frame_invariance()
@@ -580,4 +633,5 @@ if __name__ == "__main__":
     test_budget_cube_alone()
     test_difference_source()
     test_seed_peak_law()
+    test_incomplete_record()
     print("All twin unit tests passed.")

@@ -337,6 +337,7 @@ def _member_shapes(
     per member (:func:`dnsjax_lab.analysis.twin.yspectra.record_dtype`
     exists for exactly this).
     """
+    from dnsjax_lab.analysis.twin.series import kept_rows
     from dnsjax_lab.analysis.twin.yspectra import (
         mean_free_spectrum,
         mean_mode_name,
@@ -355,15 +356,17 @@ def _member_shapes(
     if sidecar.is_file():
         parent_t = json.loads(sidecar.read_text()).get("parent_t")
     times = np.asarray(records["t"], dtype=np.float64)
+    rows = kept_rows(times, str(directory / "twin_yspectra.bin"))
+    times = times[rows]
     if parent_t is None:
         parent_t = float(times[0])
     t_rel = times - float(parent_t)
 
-    out = np.empty((len(records), int(meta["ny"]), _n_k(meta, marginal)))
-    for i in range(len(records)):
-        field = records[f"e_{marginal}"][i].astype(np.float64).sum(0)
+    out = np.empty((rows.size, int(meta["ny"]), _n_k(meta, marginal)))
+    for i, row in enumerate(rows):
+        field = records[f"e_{marginal}"][row].astype(np.float64).sum(0)
         mean = mean_mode_profile(
-            records[name00][i].astype(np.float64), name00
+            records[name00][row].astype(np.float64), name00
         ).sum(0)
         field = mean_free_spectrum(field, mean)
         out[i] = field / float(np.einsum("j,jk->", weights, field))

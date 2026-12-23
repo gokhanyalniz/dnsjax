@@ -73,8 +73,11 @@ scope, in temporary member directories:
    ``twin.json`` without partner, a stale ``twin.dat``,
    ``stats_twin.dat`` or ``.bin`` sidecar), an odd ``res.nz`` with or
    without a ``(y, k)`` stream, a ``twin.json`` mismatch on resume, a
-   trajectory-defining change on resume, and an inconsistent
-   ``(t, it)`` snapshot pair.
+   trajectory-defining change on resume, an inconsistent
+   ``(t, it)`` snapshot pair, and cubes on a wall-normal grid they
+   cannot fold, refused before anything is written.  A run killed
+   between the two writes of a pair leaves no partner of an earlier
+   run beside the new reference.
 10. The corrector-convergence check judges every step since the
     previous host sync, for both states: the closing ``err =``
     against their first corrector-stream rows.
@@ -267,14 +270,16 @@ def _run_twin(
     expect: int = 0,
     module: str = "dnsjax_lab.twin",
 ):
-    """Launch ``mpirun -np N python -m`` *module* in *workdir*."""
+    """Launch ``mpirun -np N python -m`` *module* in *workdir*.
+
+    A *module* ending in ``.py`` is a script, run by its path.
+    """
     cmd = [
         "mpirun",
         "-np",
         str(np_count),
         sys.executable,
-        "-m",
-        module,
+        *([module] if module.endswith(".py") else ["-m", module]),
         "--dist.platform",
         "cpu",
         "--dist.np0",
@@ -1379,6 +1384,37 @@ def test_guards() -> None:
         )
         result = _run_twin(tmp, resume_args, expect=1)
         _expect_error(result, "the pair is inconsistent")
+
+        # A second run from the first pair, killed between the writes of
+        # the next one (``_twin_kill.py``).
+        again = list(_twin_args(1.02))
+        again[1] = "state00000.tar"
+        killer = str(Path(__file__).resolve().parent / "_twin_kill.py")
+        _run_twin(tmp, again, expect=9, module=killer)
+        assert (Path(tmp) / "state00001.tar").exists()
+        assert not (Path(tmp) / "state00001_twin.tar").exists()
+        result = _run_twin(tmp, resume_args, expect=1)
+        _expect_error(result, "has no partner snapshot")
+
+    # Cubes on a grid without the symmetry their fold needs: refused
+    # before ``twin.json``, so that a corrected launch starts afresh.
+    # The parent runs on that grid too: a recorded ``geo.grid_type``
+    # would refuse the file.
+    with tempfile.TemporaryDirectory() as tmp:
+        grid, member = Path(tmp) / "grid.txt", Path(tmp) / "member"
+        member.mkdir()
+        y = np.cos(np.pi * np.arange(_NY) / (_NY - 1))
+        np.savetxt(grid, y + 0.05 * (1 - y**2))
+        parent = f"--phys.system plane-couette --phys.re 400 --res.nx {_NX} "
+        parent += f"--res.ny {_NY} --res.nz {_NZ} --geo.wall_grid {grid} "
+        parent += f"--stop.max_sim_time {DT / 2}"
+        _run_twin(tmp, parent.split(), module="dnsjax")
+        args = [*_twin_args(1.02), "--twin.it_spectra3d", "1"]
+        args[1] = str(Path(tmp) / "state00000.tar")
+        result = _run_twin(member, args, expect=1)
+        _expect_error(result, "not symmetric about it")
+        # The run status file is all it leaves.
+        assert os.listdir(member) == ["TERMINATED"], os.listdir(member)
     print("driver-level guards: OK")
 
 

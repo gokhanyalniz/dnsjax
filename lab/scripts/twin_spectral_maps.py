@@ -923,8 +923,8 @@ summed over `$k$` as it is read -- so a stream costs megabytes rather
 than the gigabytes the eager reader
 :func:`dnsjax_lab.analysis.twin.yspectra.read_twin_yspectra` would pull
 in.  The record layout and the format-version floors are that
-reader's, imported; its truncation and duplicate-``t`` policies are
-mirrored here.
+reader's, imported, and so is its choice among the rows a resume
+repeats (:func:`~dnsjax_lab.analysis.twin.series.kept_rows`).
 
 ``--read-cap MB/s`` reads the same records by ``pread`` instead, at
 most that many MB/s on average over the run, each read's pages released
@@ -993,7 +993,11 @@ from dnsjax_lab.analysis.twin.moments import (
     log_moments,
     moment_rates,
 )
-from dnsjax_lab.analysis.twin.series import read_twin, uniform_grid
+from dnsjax_lab.analysis.twin.series import (
+    kept_rows,
+    read_twin,
+    uniform_grid,
+)
 from dnsjax_lab.analysis.twin.yspectra import (
     BALANCE_PARTS,
     BALANCE_TERMS,
@@ -1694,19 +1698,16 @@ class _Member:
 
 
 def _check_cadence(path: Path, times: np.ndarray) -> None:
-    """A stream's own samples must be ascending and well separated.
+    """A stream's own samples must be well separated.
 
     Both consumers of these times -- the shared frame grid and the
     reference average -- match them to :data:`_T_ATOL`, and matching
     is transitive, so two samples closer than that would be one
-    instant.  Ascending order is the other assumption: the streams are
-    append-only, and both consumers reach a member's records through
-    ``searchsorted``, which is silent on a key that is not sorted and
-    would pair a frame with the wrong record.  Neither is trusted.
+    instant.  *times* ascend already
+    (:func:`~dnsjax_lab.analysis.twin.series.kept_rows`), which their
+    ``searchsorted`` into a member's records relies on.
     """
     gap = float(np.min(np.diff(times))) if times.size > 1 else np.inf
-    if gap <= 0.0:
-        raise ValueError(f"{path}: sample times are not sorted ascending")
     if gap <= _T_ATOL:
         raise ValueError(
             f"{path}: samples are {gap:g} apart in time, at or below "
@@ -1761,9 +1762,7 @@ def _map_stream(path: Path, stem: str, floor: int):
         bin_path, dtype, throttle=streamio.throttle()
     )
     t = np.asarray(records["t"], dtype=np.float64)
-    # Resume-by-append can repeat a seam row: keep its first copy,
-    # the eager reader's policy.
-    rows = np.sort(np.unique(t, return_index=True)[1])
+    rows = kept_rows(t, str(bin_path))
     t_abs = t[rows]
     _check_cadence(path, t_abs)
     return meta, records, rows, t_abs

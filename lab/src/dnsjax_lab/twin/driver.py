@@ -80,7 +80,7 @@ start mode is decided by two files -- the partner of
   member from it).
 - no partner, ``twin.json`` exists -> error (this directory already
   holds a twin trajectory; resume by pointing ``init.snapshot`` at
-  its latest ``state*.tar``, or clean the directory to restart).
+  its latest complete pair, or clean the directory to restart).
 - neither -> **fresh start** from ``init.snapshot`` (any plain dnsjax
   snapshot): perturb, write ``twin.json``, save the IC pair
   (``outs.snapshot_save_initial``).  Any of :data:`_STREAM_FILES`
@@ -152,7 +152,8 @@ loop run the *identical* jitted program on the two states in every
 iteration: there is no measured/unmeasured split between them.
 
 The corrector convergence guard and the non-finite exit-3 guard watch
-**both** states' errors at the ``outs.it_error_check`` cadence.  Flush
+**both** states' errors at the ``outs.it_error_check`` cadence;
+``stop.check_laminarization`` judges the reference alone.  Flush
 sites, snapshot consistency (one checked flush before each snapshot
 *pair*), SIGTERM/SIGINT flushing, the FATAL / exit-3 semantics, the
 run status files (a stop request ends the member with a final pair;
@@ -939,6 +940,24 @@ def run(
         except SnapshotMismatchError as exc:
             raise SystemExit(f"{_PROG}: error: {exc}") from None
 
+    # The cubes' points, here because the grid may be refused, which has
+    # to happen before a fresh start writes ``twin.json``.
+    sel = None
+    if (
+        twin_params.it_spectra3d is not None
+        or twin_params.it_budget3d is not None
+        or ref_cadence(twin_params, "it_spectra3d") is not None
+    ):
+        try:
+            sel = diagnostics.cube_selection(
+                derived_params.wall_normal_grid,
+                twin_params.n_y3d,
+                twin_params.n_kz3d,
+                twin_params.n_kx3d,
+            )
+        except ValueError as exc:
+            raise SystemExit(f"{_PROG}: error: {exc}") from None
+
     ref_path = Path(params.init.snapshot)
     _validate(ref_path)
     state1, t_snap, it_snap = load_snapshot(ref_path)
@@ -1054,8 +1073,9 @@ def run(
             "trajectory (twin.json exists) but "
             f"{ref_path.name} has no partner snapshot.  Resume by "
             "pointing --init.snapshot at the latest state*.tar "
-            "written here, or clean the directory (twin.json + "
-            "streams) to restart the member from its parent."
+            "written here that has its _twin.tar beside it, or clean "
+            "the directory (twin.json + streams) to restart the "
+            "member from its parent."
         )
     else:
         # Fresh start.  Stale streams without the member record mean a
@@ -1235,6 +1255,12 @@ def run(
         width = params.outs.snapshot_pad_width
         name = f"state{isnap:0{width}d}"
         embed = params.outs.snapshot_embed_stats
+        # A resume from an older pair writes over the pairs after it.
+        # The old partner goes first: at the same ``(t, it)`` it would
+        # pass for the new reference's, were the run killed between the
+        # two writes.
+        if sharding.main_device:
+            Path(f"{name}_twin.tar").unlink(missing_ok=True)
         save_snapshot(
             s1,
             t,
@@ -1313,23 +1339,26 @@ def run(
     last_drive1 = get_driving(state1) if get_driving is not None else {}
     last_drive2 = get_driving(state2) if get_driving is not None else {}
 
+    # The verdicts on the start rows (a push flushes only at
+    # ``nbuffer == 1``) wait for ``_abort_non_finite``.
+    bad_t0: list[str | None] = []
     stats_stream = None
     stats2_stream = None
     if params.outs.it_stats is not None:
         # One column set for the pair (module docstring).
         stats_names = list(stats.keys()) + list(last_drive1.keys())
         stats_stream = DatStream("stats.dat", stats_names)
-        stats_stream.push(_row(stats, last_drive1), t)
+        bad_t0.append(stats_stream.push(_row(stats, last_drive1), t))
         stats2_stream = DatStream("stats_twin.dat", stats_names)
-        stats2_stream.push(_row(stats2, last_drive2), t)
+        bad_t0.append(stats2_stream.push(_row(stats2, last_drive2), t))
 
     twin_stream = DatStream("twin.dat", tvals.keys())
-    twin_stream.push(jnp.stack(list(tvals.values())), t)
+    bad_t0.append(twin_stream.push(jnp.stack(list(tvals.values())), t))
 
     budget_stream = None
     if measure_budget:
         budget_stream = DatStream("twin_budget.dat", bvals.keys())
-        budget_stream.push(jnp.stack(list(bvals.values())), t)
+        bad_t0.append(budget_stream.push(jnp.stack(list(bvals.values())), t))
 
     # --- Spectral outputs ------------------------------------------------
     # The (k_z, k_x) and (y, k) streams, the 3-D cubes and the budget;
@@ -1410,8 +1439,7 @@ def run(
         ybudget_stream = TwinYBudgetStream(twin_params, y_weights)
         bin_streams.append(ybudget_stream)
 
-    sel = None
-    if measure_spectra3d or measure_spectra3d_ref or measure_budget3d:
+    if sel is not None:
         from dnsjax_lab.twin.cubes import (
             BUDGET3D,
             SPECTRA3D,
@@ -1419,15 +1447,6 @@ def run(
             CubeStore,
         )
 
-        try:
-            sel = diagnostics.cube_selection(
-                derived_params.wall_normal_grid,
-                twin_params.n_y3d,
-                twin_params.n_kz3d,
-                twin_params.n_kx3d,
-            )
-        except ValueError as exc:
-            raise SystemExit(f"{_PROG}: error: {exc}") from None
         cube_store = partial(
             CubeStore, sel=sel, twin_values=twin_params, parent_it=sample_it0
         )
@@ -1550,7 +1569,7 @@ def run(
                 keep(budget3d_store.write(vals["cube"], t, it))
         return bad
 
-    spectral_bad_t0 = _record_spectral(state1, state2, t, it, "start")
+    bad_t0 += _record_spectral(state1, state2, t, it, "start")
 
     # --- Reduced-resolution snapshots ------------------------------------
     # The reference state at the solver-wide ``lowres.it_lowres`` into
@@ -1655,14 +1674,13 @@ def run(
 
     # --- Probe stream (reference state) ----------------------------------
     measure_probes: bool = probes_params.modes is not None
-    probe_bad_t0: str | None = None
     if measure_probes:
         from dnsjax_lab.extensions.probes import ProbeStream
 
         probe_stream = ProbeStream(
             state1, probed="reference", parent_it=sample_it0
         )
-        probe_bad_t0 = probe_stream.record(state1, t)
+        bad_t0.append(probe_stream.record(state1, t))
 
     def flush_all_buffers(check: bool = True) -> None:
         """Flush every stream (the ``__main__`` flush contract)."""
@@ -1705,10 +1723,9 @@ def run(
 
     status.on_termination_signal(_flush_on_signal)
 
-    if probe_bad_t0 is not None:
-        _abort_non_finite(probe_bad_t0)
-    for bad in spectral_bad_t0:
-        _abort_non_finite(bad)
+    for bad in bad_t0:
+        if bad is not None:
+            _abort_non_finite(bad)
 
     # The stop poll, here and at the it_error_check cadence, as in
     # ``dnsjax.__main__.run`` (its comment and module docstring).
