@@ -48,7 +48,7 @@ CASES: dict[str, tuple[dict, dict, dict, dict]] = {
         {"system": "plane-poiseuille", "re": 400.0},
         {},
         {"nx": 12, "ny": 17, "nz": 12},
-        {"nx": 8, "ny": 9, "nz": 8},
+        {"nx": 8, "ny": 9, "nz": 8, "pressure": True},
     ),
     "pipe": (
         {"system": "pipe", "re": 400.0},

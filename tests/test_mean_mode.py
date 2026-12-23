@@ -25,14 +25,13 @@ Cartesian perturbation must respect -- at three levels:
    knobs, tilt, both grid types and two ``fd_order``s: a real, wall-
    vanishing `$(0,0)$` column with no wall-normal component, machine-
    level residuals of every row of each tilted direction's case, under
-   **every** driving, and an exactly zero bulk in each direction whose
-   mean is held.  Plus device-count independence over ``(np0, np1)``,
-   and the per-flow deferral for every flow whose laws are not
-   established.
+   **every** driving, an exactly zero bulk in each direction whose
+   mean is held, and a column that projecting again leaves alone.
+   Plus device-count independence over ``(np0, np1)``, and the per-flow
+   deferral for every flow whose laws are not established.
 
-The rolls' own claim -- that their `$(0,0)$` content is a cubic, which
-no compatibility-satisfying profile can be -- is checked here too; the
-guard that they *stay* mean-free is
+The rolls are kept mean-free instead: their `$(0,0)$` content would be
+the cubic `$-4y(1-y^2)$`, which satisfies neither case.  The guard:
 ``tests/test_localized_rolls.py``.
 
 Run directly::
@@ -268,38 +267,6 @@ def test_correction_converges(check) -> None:
             corr[-1] < corr[0] / 100.0,
             f"ny={sizes} -> " + ", ".join(f"{c:.1e}" for c in corr),
         )
-
-
-def test_rolls_cubic_is_inadmissible(check) -> None:
-    """No nonzero cubic satisfies the compatibility conditions.
-
-    The reason ``ic/localized_rolls`` has no admissible mean mode to
-    keep: its `$(0,0)$` content is `$-G'(y)$` with `$G = (1-y^2)^2$`.
-    """
-    from dnsjax.ic.mean_mode import constraint_residuals
-
-    y, D1, D2, w = _grid("cgl", 65, 6)
-    g_prime = -4.0 * y * (1.0 - y**2)
-    check(
-        "the rolls' (0,0) shape is the cubic -4y(1-y^2)",
-        np.max(np.abs(D1 @ (1.0 - y**2) ** 2 - g_prime)) < 1e-12,
-        "",
-    )
-    # Every cubic vanishing at both walls, spanned by y(1-y^2) (odd,
-    # the roll shape) and (1-y^2) (even).
-    worst = np.inf
-    for a in (-1.0, -0.5, 0.0, 0.5, 1.0):
-        for b in (-1.0, -0.5, 0.5, 1.0):
-            d = a * y * (1.0 - y**2) + b * (1.0 - y**2)
-            worst = min(
-                worst,
-                constraint_residuals(d, D1, D2, w, fixed_bulk=False).max(),
-            )
-    check(
-        "no nonzero wall-vanishing cubic satisfies case A",
-        worst >= VIOLATION_FLOOR,
-        f"least residual over 20 cubics = {worst:.2e}",
-    )
 
 
 # ── 2. The projector ─────────────────────────────────────────────
@@ -573,8 +540,14 @@ def _worker_matrix() -> int:
         from dnsjax.geometries.wall_bounded.cartesian import (
             build_cartesian_grid,
         )
-        from dnsjax.ic.mean_mode import constraint_residuals
-        from dnsjax.ic.random_field import generate_random_state
+        from dnsjax.ic.mean_mode import (
+            build_cartesian_projector,
+            constraint_residuals,
+        )
+        from dnsjax.ic.random_field import (
+            generate_random_state,
+            wall_normal_filter,
+        )
 
         state = np.asarray(
             generate_random_state(
@@ -587,10 +560,12 @@ def _worker_matrix() -> int:
             )
         )
         col = state[:, :, 0, 0]
-        _, D1, D2, w = build_cartesian_grid(
-            NY, order, None, kind, params.geo.grid_stretch
+        ys, D1, D2, w = map(
+            np.asarray,
+            build_cartesian_grid(
+                NY, order, None, kind, params.geo.grid_stretch
+            ),
         )
-        D1, D2, w = np.asarray(D1), np.asarray(D2), np.asarray(w)
         c, s = derived_params.cos_tilt, derived_params.sin_tilt
         r = col.real
         tag = (
@@ -636,6 +611,24 @@ def _worker_matrix() -> int:
                     bulk < 1e-14,
                     f"|Ub'| = {bulk:.1e}",
                 )
+
+        # A profile that satisfies the laws is left alone, whatever the
+        # tilt: an identity the residuals above cannot see, since any
+        # projected profile satisfies them.
+        project = build_cartesian_projector(
+            D1,
+            D2,
+            w,
+            1.0 - ys**2,
+            wall_normal_filter(ys, 1.0 - RAND_WALL_SMOOTH),
+        )
+        again = np.stack(project(r[0], r[2]))
+        moved = np.max(np.abs(again - r[[0, 2]])) / np.max(np.abs(r))
+        check(
+            "projecting again changes nothing",
+            moved < EXACT_TOL,
+            f"moved {moved:.1e}",
+        )
     print(f"\n{passed} passed, {failed} failed.")
     return 1 if failed else 0
 
@@ -761,7 +754,6 @@ def main() -> None:
     for fn in (
         test_tolerance_table,
         test_correction_converges,
-        test_rolls_cubic_is_inadmissible,
         test_projector_properties,
         test_per_flow_surface,
     ):

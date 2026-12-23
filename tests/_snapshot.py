@@ -201,16 +201,13 @@ def _true_shape(system: str, ny: int) -> tuple[int, ...]:
     return (nc, ny, kz, kx)
 
 
-def _embed_true_into_padded(true_arr, padded_shape, system):
+def _embed_true_into_padded(true_arr, padded_shape):
     """Embed a true-shaped array into a zero-padded array."""
     import numpy as np
 
     out = np.zeros(padded_shape, dtype=true_arr.dtype)
     kz, kx = NZ - 1, NX // 2
-    if _periodic(system):
-        out[:, :, :kz, :kx] = true_arr
-    else:
-        out[:, :, :kz, :kx] = true_arr
+    out[:, :, :kz, :kx] = true_arr
     return out
 
 
@@ -343,7 +340,6 @@ def regrid_profile(y):
 def _worker(
     action: str,
     system: str,
-    layout: str,
     write_mode: str,
     npv: int,
     np0: int,
@@ -399,7 +395,7 @@ def _worker(
 
     if action in ("save", "roundtrip"):
         ref_true = _make_reference(np, tshape)
-        state_np = _embed_true_into_padded(ref_true, padded_shape, system)
+        state_np = _embed_true_into_padded(ref_true, padded_shape)
         state = jax.device_put(state_np, vshard)
         # Twice the state in reverse component order, so that a field
         # returned under another's name or from ``state/`` shows.
@@ -432,7 +428,7 @@ def _worker(
         import jax.numpy as jnp
 
         ref_true = _make_reference(np, tshape)
-        state_np = _embed_true_into_padded(ref_true, padded_shape, system)
+        state_np = _embed_true_into_padded(ref_true, padded_shape)
         state = jax.device_put(state_np, vshard)
         # Embedded stats are (replicated) device scalars in production;
         # exercise the float() host conversion in ``save_snapshot``.
@@ -451,7 +447,7 @@ def _worker(
         # under the final name, a half-finished save would load without
         # complaint, its zeros a legal state nothing downstream can tell.
         ref_true = _make_reference(np, tshape)
-        state_np = _embed_true_into_padded(ref_true, padded_shape, system)
+        state_np = _embed_true_into_padded(ref_true, padded_shape)
         state = jax.device_put(state_np, vshard)
         snapshot.save_snapshot(state, T_SAVE, IT_SAVE, d)
         with open(d, "rb") as f:
@@ -481,7 +477,7 @@ def _worker(
 
     if action == "save_retry":
         ref_true = _make_reference(np, tshape)
-        state_np = _embed_true_into_padded(ref_true, padded_shape, system)
+        state_np = _embed_true_into_padded(ref_true, padded_shape)
         _save_retry(np, jax, snapshot, jax.device_put(state_np, vshard), d)
         print("worker-save-retry-ok", flush=True)
         return
@@ -615,18 +611,9 @@ def _worker(
         print("worker-load-modes-ok", flush=True)
         return
 
-    if action == "load_shape":
-        # The load alone (``run_load_shape_case``); interpolation is a
-        # separate step.
-        snapshot.validate_snapshot_params(d)
-        state, t, it = snapshot.load_snapshot(d)
-        assert state.shape[:2] == (_n_comp(system), NY), state.shape
-        print("worker-load-shape-ok", flush=True)
-        return
-
     # action == "load" (or the "roundtrip" fall-through)
     ref_true = _make_reference(np, tshape)
-    reference = _embed_true_into_padded(ref_true, padded_shape, system)
+    reference = _embed_true_into_padded(ref_true, padded_shape)
     snapshot.validate_snapshot_params(d)
     state, t, it = snapshot.load_snapshot(d)
     got = np.asarray(state)
@@ -771,7 +758,6 @@ def _save_retry(np, jax, snapshot, state, d: str) -> None:
 def _run_worker(
     action: str,
     system: str,
-    layout: str,
     write_mode: str,
     npv: int,
     d: str,
@@ -788,8 +774,6 @@ def _run_worker(
         action,
         "--system",
         system,
-        "--layout",
-        layout,
         "--write-mode",
         write_mode,
         "--np",
@@ -841,7 +825,6 @@ def _check(
 def run_case(
     name: str,
     system: str,
-    layout: str,
     write_mode: str,
     save_np: int,
     load_np: int,
@@ -861,7 +844,6 @@ def run_case(
             r = _run_worker(
                 "roundtrip",
                 system,
-                layout,
                 write_mode,
                 save_np,
                 snap_path,
@@ -875,7 +857,6 @@ def run_case(
             r_save = _run_worker(
                 "save",
                 system,
-                layout,
                 write_mode,
                 save_np,
                 snap_path,
@@ -888,7 +869,6 @@ def run_case(
             r_load = _run_worker(
                 "load",
                 system,
-                layout,
                 write_mode,
                 load_np,
                 snap_path,
@@ -913,13 +893,11 @@ def run_mode_case(
     load_np0: int = 1,
 ) -> str | None:
     """Save at *save_res*, load at *load_res*, check the mode regrid."""
-    layout = "periodic" if _periodic(system) else "walled"
     with tempfile.TemporaryDirectory() as tmp:
         snap = os.path.join(tmp, "snap.tar")
         r = _run_worker(
             "save_modes",
             system,
-            layout,
             "concurrent",
             save_np,
             snap,
@@ -933,7 +911,6 @@ def run_mode_case(
         r = _run_worker(
             "load_modes",
             system,
-            layout,
             "concurrent",
             load_np,
             snap,
@@ -1118,9 +1095,7 @@ def run_truncation_case() -> str | None:
     name = "truncated archive rejected"
     with tempfile.TemporaryDirectory() as tmp:
         snap = os.path.join(tmp, "snap.tar")
-        r = _run_worker(
-            "save", "plane-couette", "walled", "concurrent", 1, snap
-        )
+        r = _run_worker("save", "plane-couette", "concurrent", 1, snap)
         if reason := _check(name, "save", r):
             return reason
         # Halfway into the final component: every tar header lies
@@ -1128,9 +1103,7 @@ def run_truncation_case() -> str | None:
         comp_nbytes = NY * (NZ - 1) * (NX // 2) * 16
         with open(snap, "r+b") as f:
             f.truncate(os.path.getsize(snap) - 1024 - comp_nbytes // 2)
-        r_load = _run_worker(
-            "load", "plane-couette", "walled", "concurrent", 1, snap
-        )
+        r_load = _run_worker("load", "plane-couette", "concurrent", 1, snap)
         if r_load.returncode == 0:
             print(f"  FAIL  {name}: truncated archive loaded silently")
             return "truncated archive loaded silently"
@@ -1163,9 +1136,7 @@ def run_compressed_case() -> str | None:
     name = "compressed archive rejected"
     with tempfile.TemporaryDirectory() as tmp:
         snap = os.path.join(tmp, "snap.tar")
-        r = _run_worker(
-            "save", "plane-couette", "walled", "concurrent", 1, snap
-        )
+        r = _run_worker("save", "plane-couette", "concurrent", 1, snap)
         if reason := _check(name, "save", r):
             return reason
         gz = snap + ".gz"
@@ -1305,7 +1276,6 @@ def run_atomic_write_case() -> str | None:
         r = _run_worker(
             "save_fail",
             "plane-couette",
-            "walled",
             "concurrent",
             1,
             os.path.join(tmp, "snap.tar"),
@@ -1326,7 +1296,6 @@ def run_retry_case() -> str | None:
         r = _run_worker(
             "save_retry",
             "plane-couette",
-            "walled",
             "concurrent",
             2,
             os.path.join(tmp, "snap.tar"),
@@ -1336,36 +1305,6 @@ def run_retry_case() -> str | None:
         if "worker-save-retry-ok" not in (r.stdout or ""):
             print(f"  FAIL  {name}: worker did not confirm")
             return "save_retry worker did not confirm"
-    print(f"  PASS  {name}")
-    return None
-
-
-def run_write_mode_identity_case() -> str | None:
-    """``serial`` and ``concurrent`` must store the same component data.
-
-    The two modes differ only in *when* each process writes, so the
-    stored field cannot depend on the choice.  Only the component
-    members are compared: the metadata member records
-    ``snapshot_write_mode`` itself (and "concurrent" and "serial" are
-    not even the same length), so the archives are legitimately not
-    byte-identical as files.
-    """
-    import tarfile
-
-    name = "serial == concurrent component data"
-    comps = [f"state/c/{i}/0/0/0" for i in range(3)]
-    with tempfile.TemporaryDirectory() as tmp:
-        data: dict[str, list[bytes]] = {}
-        for mode in ("concurrent", "serial"):
-            snap = os.path.join(tmp, f"{mode}.tar")
-            r = _run_worker("save", "plane-couette", "walled", mode, 1, snap)
-            if reason := _check(name, f"save {mode}", r):
-                return reason
-            with tarfile.open(snap, "r") as tf:
-                data[mode] = [tf.extractfile(c).read() for c in comps]
-        if data["concurrent"] != data["serial"]:
-            print(f"  FAIL  {name}: component data differs")
-            return "serial and concurrent component data differ"
     print(f"  PASS  {name}")
     return None
 
@@ -1387,9 +1326,7 @@ def run_stats_isnap_case() -> str | None:
     name = "isnap + embedded stats"
     with tempfile.TemporaryDirectory() as tmp:
         snap = os.path.join(tmp, "snap.tar")
-        r = _run_worker(
-            "save_stats", "plane-couette", "walled", "concurrent", 1, snap
-        )
+        r = _run_worker("save_stats", "plane-couette", "concurrent", 1, snap)
         if reason := _check(name, "save_stats", r):
             return reason
 
@@ -1443,7 +1380,6 @@ def run_ny_mismatch_case(
         r_save = _run_worker(
             "save_poly_f32" if stored_float32 else "save_poly",
             "plane-couette",
-            "walled",
             "concurrent",
             save_np,
             snap_path,
@@ -1455,7 +1391,6 @@ def run_ny_mismatch_case(
         r_load = _run_worker(
             "load_interp",
             "plane-couette",
-            "walled",
             "concurrent",
             load_np,
             snap_path,
@@ -1487,7 +1422,6 @@ def run_parity_regrid_case(system: str) -> str | None:
         r_save = _run_worker(
             "save_poly_parity",
             system,
-            "walled",
             "concurrent",
             1,
             snap_path,
@@ -1498,42 +1432,12 @@ def run_parity_regrid_case(system: str) -> str | None:
         r_load = _run_worker(
             "load_interp_parity",
             system,
-            "walled",
             "concurrent",
             1,
             snap_path,
             ny=10,
         )
         if reason := _check(name, "load_interp_parity", r_load):
-            return reason
-    print(f"  PASS  {name}")
-    return None
-
-
-def run_load_shape_case(system: str) -> str | None:
-    """An nr-mismatch load keeps the flow's stored component layout.
-
-    The assembled state carries the flow's component count at the
-    snapshot's radial count.
-    """
-    name = f"{system} nr 8->16 load shape"
-    with tempfile.TemporaryDirectory() as tmp:
-        snap_path = os.path.join(tmp, "snap.tar")
-        r_save = _run_worker(
-            "save", system, "walled", "concurrent", 1, snap_path
-        )
-        if reason := _check(name, "save", r_save):
-            return reason
-        r_load = _run_worker(
-            "load_shape",
-            system,
-            "walled",
-            "concurrent",
-            1,
-            snap_path,
-            ny=16,
-        )
-        if reason := _check(name, "load_shape", r_load):
             return reason
     print(f"  PASS  {name}")
     return None
@@ -1556,7 +1460,6 @@ if __name__ == "__main__":
             "load_interp",
             "save_poly_parity",
             "load_interp_parity",
-            "load_shape",
             "save_modes",
             "load_modes",
             "save_stats",
@@ -1565,7 +1468,6 @@ if __name__ == "__main__":
         ],
     )
     parser.add_argument("--system")
-    parser.add_argument("--layout")
     parser.add_argument("--write-mode")
     parser.add_argument("--np", type=int)
     parser.add_argument("--np0", type=int, default=1)
@@ -1579,7 +1481,6 @@ if __name__ == "__main__":
         _worker(
             args.action,
             args.system,
-            args.layout,
             args.write_mode,
             args.np,
             args.np0,

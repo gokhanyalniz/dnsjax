@@ -7,11 +7,9 @@ the exit code is 0, and on CPU the closing ``Peak host memory`` line
 and, where there is a ``/proc``, the ``Resident host memory`` one count
 every rank (their all-gather is a collective each rank must reach).
 
-Row keys this runner reads, beyond ``name`` and ``args``: ``force_np``
-/ ``force_np0`` / ``res`` / ``oversubscribe`` / ``max_sim_time`` /
-``it_stats`` / ``check_laminarization`` (overriding the suite
-defaults), ``force_dt`` and ``slack_dt`` (the step and the end-of-run
-``t`` slack), ``omit_random_flag`` (the default start mode),
+Row keys this runner reads, beyond ``name``, ``args`` and those of
+:func:`_smoke.launch_command`: ``force_dt`` and ``slack_dt`` (the step
+and the end-of-run ``t`` slack), ``omit_random_flag`` (the default start mode),
 ``expect_pattern``, ``expect_nonfinite_abort``, ``check_error_max`` and
 ``lowres``.
 """
@@ -27,79 +25,33 @@ from pathlib import Path
 from _live import run_live
 from _smoke import (
     ERR_PATTERN,
+    base_parser,
     check_run,
-    res_flags,
+    launch_command,
     run_rows,
+    run_to_end,
+    show_output,
 )
 
 
-def _build_command(
-    system: dict, args: argparse.Namespace, dt: float
-) -> list[str]:
-    """Build the ``mpirun ... -m dnsjax`` command for one system.
-
-    The row keys of the module docstring override the suite defaults;
-    ``lowres`` adds the ``[lowres]`` flags (:func:`_check_lowres`).
-    """
-    np_count = system.get("force_np", args.np)
-    np0 = system.get("force_np0", args.np0)
-    res = system.get("res", {})
-    nx = str(res.get("nx", args.res))
-    ny = str(res.get("ny", args.res))
-    nz = str(res.get("nz", args.res))
-    flags = res_flags(system["args"], nx, ny, nz)
-    max_sim_time = system.get("max_sim_time", args.max_sim_time)
-    it_stats = system.get("it_stats", args.it_stats)
-
-    base = ["mpirun"]
-    if system.get("oversubscribe"):
-        base.append("--oversubscribe")
-    base += [
-        "-np",
-        str(np_count),
-        sys.executable,
-        "-m",
-        "dnsjax",
-        "--dist.platform",
-        args.platform,
-        "--dist.np0",
-        str(np0),
-        "--dist.np1",
-        str(np_count // np0),
-    ]
+def _start(system: dict, args: argparse.Namespace) -> list[str]:
+    """The random start of one row, and its ``[lowres]`` flags."""
     # In-process random divergence-free IC (no snapshot file).  The
     # default-IC entry omits this flag to verify that random is the
     # default start mode when nothing else is selected.
+    start = []
     if not system.get("omit_random_flag"):
-        base += ["--init.random_field", "True"]
-    base += [
-        "--init.random_amplitude",
-        str(args.amplitude),
-        "--init.random_smoothness",
-        str(args.smoothness),
-        "--init.random_seed",
-        str(args.seed),
-        *flags,
-        "--step.dt",
-        str(dt),
-        "--stop.max_sim_time",
-        str(max_sim_time),
-        "--outs.it_stats",
-        str(it_stats),
-        # Off unless the entry keeps it on: a decaying transient must
-        # not cut the run short before max_sim_time (why the
-        # multi-process entries keep it: tests/test_random_smoke.py).
-        "--stop.check_laminarization",
-        str(system.get("check_laminarization", False)),
-    ]
+        start = ["--init.random_field", "True"]
+    for option in ("amplitude", "smoothness", "seed"):
+        start += [f"--init.random_{option}", str(getattr(args, option))]
     lowres = system.get("lowres")
     if lowres:
-        base += ["--lowres.it_lowres", str(lowres["it_lowres"])]
+        start += ["--lowres.it_lowres", str(lowres["it_lowres"])]
         for axis, value in lowres["res"].items():
-            base += [f"--lowres.{axis}", str(value)]
+            start += [f"--lowres.{axis}", str(value)]
         if lowres["pressure"]:
-            base += ["--lowres.pressure", "True"]
-    return base + system["args"]
+            start += ["--lowres.pressure", "True"]
+    return start
 
 
 def _check_lowres(
@@ -200,44 +152,33 @@ def run_smoke_test(system: dict, args: argparse.Namespace) -> None:
     # entries start from their own dt; the nan-guard entry needs a dt
     # *larger* than any sensible default).
     dt = system.get("force_dt", args.dt)
-    cmd = _build_command(system, args, dt)
+    cmd = launch_command(system, args, dt, _start(system, args))
 
     with tempfile.TemporaryDirectory(prefix=f"rand_{name}_") as workdir:
-        result = run_live(cmd, timeout=args.timeout, cwd=workdir)
-
-        if system.get("expect_nonfinite_abort"):
+        fatal = system.get("expect_nonfinite_abort")
+        if fatal:
+            result = run_live(cmd, timeout=args.timeout, cwd=workdir)
             # Inverted criteria: the run must have aborted itself via
             # the non-finite guard -- exit code 3 (mpirun -np 1
-            # propagates the child's code) and the FATAL diagnostic.
+            # propagates the child's code) and the FATAL diagnostic,
+            # which starts with this text.
             fatal_lines = [
                 line
                 for line in result.stdout.splitlines()
-                if "FATAL: non-finite" in line
+                if f"FATAL: {fatal}" in line
             ]
             if result.returncode != 3 or not fatal_lines:
-                print(f"  FAIL  {name}: exit code {result.returncode}")
-                print(
-                    result.stdout[-2000:] if result.stdout else "(no stdout)"
-                )
-                print(
-                    result.stderr[-2000:] if result.stderr else "(no stderr)"
-                )
+                show_output(name, result)
                 raise AssertionError(
                     f"{name}: expected the non-finite guard abort (exit 3 "
-                    f"+ 'FATAL: non-finite ...'), got exit "
+                    f"+ 'FATAL: {fatal} ...'), got exit "
                     f"{result.returncode} with {len(fatal_lines)} FATAL "
                     "line(s)"
                 )
             print(f"  PASS  {name}  ({fatal_lines[0].strip()})")
             return
 
-        if result.returncode != 0:
-            print(f"  FAIL  {name}: exit code {result.returncode}")
-            print(result.stdout[-2000:] if result.stdout else "(no stdout)")
-            print(result.stderr[-2000:] if result.stderr else "(no stderr)")
-            raise AssertionError(
-                f"{name} exited with code {result.returncode}"
-            )
+        result = run_to_end(name, cmd, args.timeout, workdir)
 
         # Default-IC entry: confirm the run took the random
         # branch (no snapshot, no explicit mode => random default).
@@ -296,34 +237,7 @@ def run_smoke_test(system: dict, args: argparse.Namespace) -> None:
 
 
 def _parse_args() -> argparse.Namespace:
-    from dnsjax.bootstrap import _VALID_PLATFORMS
-
-    parser = argparse.ArgumentParser(
-        description="Random-IC smoke tests",
-    )
-    parser.add_argument(
-        "--np", type=int, default=1, help="Number of devices (mpirun -np)"
-    )
-    parser.add_argument(
-        "--np0",
-        type=int,
-        default=1,
-        help="np0 mesh axis (wall-normal / kz split)",
-    )
-    parser.add_argument(
-        "--dist.platform",
-        dest="platform",
-        default="cpu",
-        choices=_VALID_PLATFORMS,
-        help="JAX backend forwarded to each `python -m dnsjax` child "
-        "(default cpu).  Use cuda to run the suite on GPU(s).",
-    )
-    parser.add_argument(
-        "--res", type=int, default=32, help="Cubic resolution nx=ny=nz"
-    )
-    parser.add_argument("--max-sim-time", type=float, default=1.0)
-    parser.add_argument("--dt", type=float, default=0.01)
-    parser.add_argument("--amplitude", type=float, default=0.1)
+    parser = base_parser("Random-IC smoke tests", max_sim_time=1.0)
     # The model default, so the smoke test drives the initial
     # condition users get.  The random IC's *wall-normal*
     # shaping (``init.random_wall_smoothness`` /
@@ -333,19 +247,6 @@ def _parse_args() -> argparse.Namespace:
     # every row at once.
     parser.add_argument("--smoothness", type=float, default=0.4)
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--it-stats", type=int, default=10)
-    parser.add_argument(
-        "--systems",
-        nargs="*",
-        default=None,
-        help="Subset of system names to run (default: all)",
-    )
-    parser.add_argument(
-        "--timeout",
-        type=float,
-        default=600.0,
-        help="Per-system subprocess timeout in seconds",
-    )
     return parser.parse_args()
 
 

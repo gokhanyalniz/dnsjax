@@ -39,10 +39,10 @@ jitted steppers capture their configuration at import and trace time::
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 
 from _live import report, run_live
+from _one_device import configure
 
 sys.stdout.reconfigure(line_buffering=True)
 
@@ -60,6 +60,8 @@ N_FIXED = 3
 #: floor is the difference itself: a central difference at
 #: ``eps = 1e-6`` in double precision is good to about 1e-9.
 FD_RTOL = 1e-7
+#: Forward against reverse mode, which share every operation.
+MODES_RTOL = 1e-10
 
 FLOW_MODULES = {
     "kolmogorov": "dnsjax.flows.triply_periodic.monochromatic",
@@ -95,41 +97,23 @@ def _configure(
 
     Must run before importing ``sharding`` or any geometry module.
     """
-    os.environ["XLA_FLAGS"] = "--xla_force_host_platform_device_count=1"
-
-    from dnsjax.bootstrap import configure_jax_platform, platform_from_argv
-    from dnsjax.parameters import (
-        Parameters,
-        padded_res,
-        params,
-        update_parameters,
-        validate_parameters,
-    )
-
     periodic = system == "kolmogorov"
-    update_parameters(
-        Parameters(
-            dist={"np0": 1, "np1": 1},
-            phys={"system": system, "re": 100.0},
-            geo={"lx": LX} if system == "pipe" else {"lx": LX, "lz": LZ},
-            res={
-                "nx": NX,
-                "ny": NY_PERIODIC if periodic else NY,
-                "nz": NZ,
-                "fd_order": 4,
-                "double_precision": True,
-            },
-            step={
-                "scheme": scheme,
-                "dt": 0.005,
-                "corrector_iterations": n_fixed,
-                **({} if tol is None else {"corrector_tolerance": tol}),
-            },
-        )
+    configure(
+        phys={"system": system, "re": 100.0},
+        geo={"lx": LX} if system == "pipe" else {"lx": LX, "lz": LZ},
+        res={
+            "nx": NX,
+            "ny": NY_PERIODIC if periodic else NY,
+            "nz": NZ,
+            "fd_order": 4,
+        },
+        step={
+            "scheme": scheme,
+            "dt": 0.005,
+            "corrector_iterations": n_fixed,
+            **({} if tol is None else {"corrector_tolerance": tol}),
+        },
     )
-    padded_res.set_padded_resolution(params)
-    validate_parameters()
-    configure_jax_platform(platform_from_argv())
 
 
 def _initial_state():
@@ -185,10 +169,6 @@ def _check_grad(system: str, scheme: str) -> None:
     mod = importlib.import_module(FLOW_MODULES[system])
     energy = _energy_after_steps(mod, scheme)
     s0 = _initial_state()
-
-    _, tangent = jax.jvp(energy, (s0,), (jnp.ones_like(s0) * 1e-3,))
-    assert jnp.isfinite(tangent), "jax.jvp produced a non-finite tangent"
-
     g = jax.grad(energy)(s0)
     direction = jax.random.normal(
         jax.random.key(0), s0.shape, dtype=jnp.float64
@@ -200,6 +180,8 @@ def _check_grad(system: str, scheme: str) -> None:
     # conjugate cotangent, so the directional derivative is
     # Re<conj(g), d>.
     ad = float(jnp.real(jnp.sum(jnp.conj(g) * direction)))
+    _, tangent = jax.jvp(energy, (s0,), (direction,))
+    forward = float(tangent)
     rel = abs(fd - ad) / max(abs(fd), 1e-300)
     assert abs(fd) > 1e-12, (
         f"{system}/{scheme}: the finite difference is ~0, so the "
@@ -209,9 +191,15 @@ def _check_grad(system: str, scheme: str) -> None:
         f"{system}/{scheme}: grad {ad:.12e} vs central difference "
         f"{fd:.12e} (rel {rel:.2e})"
     )
+    # Both modes differentiate the same program: they agree to round-off.
+    modes = abs(forward - ad) / abs(ad)
+    assert modes < MODES_RTOL, (
+        f"{system}/{scheme}: forward mode {forward:.12e} vs reverse "
+        f"{ad:.12e} (rel {modes:.2e})"
+    )
     print(
-        f"{system}/{scheme}: jvp ok; grad fd={fd:+.9e} ad={ad:+.9e} "
-        f"(rel {rel:.1e})"
+        f"{system}/{scheme}: grad fd={fd:+.9e} ad={ad:+.9e} "
+        f"(rel {rel:.1e}), forward against reverse {modes:.1e}"
     )
 
 

@@ -195,6 +195,7 @@ def reduce_worker(case: tuple, system: str, ndev: int, out: Path) -> None:
     if not periodic:
         assert len(meta["wall_normal_grid"]) == lo.ny
 
+    assert (writer.pressure is not None) == bool(lowres.get("pressure"))
     if writer.pressure is not None:
         p_full = np.asarray(writer.static_pressure(state))[
             None, :, :nz_true, :nx_true

@@ -525,7 +525,7 @@ def unit_loop_outcome(d: Path) -> None:
         corrector_error=None,
         request="SIGUSR1",
         out_of_time=True,
-        laminarized=False,
+        laminarized=True,
     )
     assert got == rs.Outcome(
         rs.STOPPED, "stop requested (SIGUSR1) at t = 1.000000e+00, it = 10"

@@ -1,6 +1,6 @@
 # Tests
 
-44 standalone scripts for the solver, and 39 more in
+45 standalone scripts for the solver, and 39 more in
 [`lab/tests/`](../lab/tests/) for the repository's lab package. Each one
 is a program with a `__main__` runner, runnable on its own:
 
@@ -87,7 +87,7 @@ variants; the claims the scripts back are mapped in
 |---|---|
 | Banded solve, Pallas kernel and GPU lowering | `banded_solver`, `banded_solver_sharded`, `cuda_lowering` |
 | Geometry operators and grids | `cartesian`, `cylindrical`, `annular`, `wedge`, `integration`, `mean_mask`, `padding` |
-| Stepping | `laminar_smoke`, `random_smoke`, `cnab2`, `temporal_order`, `adaptive`, `imm_continuity`, `energy_budget`, `autodiff`, `wall_normal_matvec` |
+| Stepping | `laminar_smoke`, `random_smoke`, `cnab2`, `temporal_order`, `dense_step`, `adaptive`, `imm_continuity`, `energy_budget`, `autodiff`, `wall_normal_matvec` |
 | Parameters, bootstrap, device mesh, seeds | `param_surface`, `bootstrap`, `seeding`, `device_grid`, `host_placement`, `mpi_communicators` |
 | Initial conditions | `localized_rolls`, `rolls_smoke`, `mean_mode`, `snapshot_perturb` |
 | Snapshots, resume, analysis | `snapshot`, `resume`, `snapshot_import`, `snapshot_export`, `snapshot_info`, `transient_growth`, `lowres` |

@@ -92,7 +92,7 @@ _SCRIPTS: list[Row] = [
     ("test_laminar_smoke.py", ("--np", "2"), MPI + SLOW, 3600),
     ("test_random_smoke.py", (), MPI + SLOW, 3600),
     ("test_rolls_smoke.py", (), MPI + SLOW, 3600),
-    ("test_transient_growth.py", (), SLOW, 3600),
+    ("test_transient_growth.py", ("--published",), SLOW, 3600),
     # No MPI: single-process throughout.  ~20 min at the default single
     # seed -- the per-rung 50-advective-unit parent spin-ups dominate.
     ("test_twin_budget.py", (), SLOW, 3600),

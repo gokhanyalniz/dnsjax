@@ -226,48 +226,14 @@ class TriplyPeriodicFlow:
     ildt_2: Array = field(init=False)
 
     def __post_init__(self) -> None:
-        r"""Build time-stepping coefficients.
-
-        For the triply-periodic case the Helmholtz operator is diagonal
-        in Fourier space, so the implicit solve reduces to pointwise
-        operations, the explicit part and the inverse of the implicit
-        part:
-
-        .. math::
-            \mathrm{ldt}_1 = \frac{1}{\Delta t}
-              + (1-c)\,\frac{\nabla^2}{\mathrm{Re}}, \qquad
-            \mathrm{ildt}_2 = \Bigl(\frac{1}{\Delta t}
-              - c\,\frac{\nabla^2}{\mathrm{Re}}\Bigr)^{-1}.
-
-        The mean mode `$(k_y, k_z, k_x) = (0, 0, 0)$` is zeroed out,
-        since it is passive (constant shift) for periodic flows.
-        """
+        """Build the time-stepping coefficients and the CFL spacings."""
         # Live-dt pytree leaves (class docstring; rebuilt by the
         # builder's ``set_dt`` with identical dtype/shape).
         self.dt = jnp.asarray(params.step.dt, dtype=sharding.float_type)
         self.ab2_kappa = jnp.ones((), dtype=sharding.float_type)
 
-        # Strong-typed 1/dt (Python-float division, then cast: the
-        # values are bit-identical to the plain expression) so these
-        # leaves carry the same avals as the jitted
-        # ``_build_dt_leaves`` rebuild -- a weak-typed leaf would
-        # retrace every stepper on the first ``set_dt``.
-        inv_dt = jnp.asarray(1 / params.step.dt, dtype=sharding.float_type)
-        ldt_1 = (
-            inv_dt
-            + (1 - params.step.implicitness) * fourier.lapl / params.phys.re
-        )
-        ildt_2 = 1 / (
-            inv_dt - params.step.implicitness * fourier.lapl / params.phys.re
-        )
-
-        # Zero the mean modes in timestepper matrices
-        mean = _is_mean_mode(fourier)
-        self.ldt_1 = jnp.where(mean, 0, ldt_1)
-        self.ildt_2 = jnp.where(mean, 0, ildt_2)
-        # (``_build_dt_leaves`` mirrors the two coefficients with a
-        # traced dt for the adaptive-dt rebuild; this eager build
-        # keeps the bit-exact Python-float arithmetic above.)
+        leaves = _build_dt_leaves(self.dt, fourier, self)
+        self.ldt_1, self.ildt_2 = leaves["ldt_1"], leaves["ildt_2"]
 
         # Inverse local advection length scales for the CFL diagnostic
         # (:func:`dnsjax.measurements.get_cfl`), per component (u, v,
@@ -297,15 +263,24 @@ def _build_dt_leaves(
     fourier_: Fourier,
     flow_: TriplyPeriodicFlow,
 ) -> dict[str, Array]:
-    r"""Rebuild the ``dt``-dependent flow leaves at the traced *dt*.
+    r"""The ``dt``-dependent flow leaves at *dt*.
 
-    The pure counterpart of the ``__post_init__`` coefficient setup,
-    jitted by the builder's ``set_dt``: the algebraic Helmholtz
-    inverse `$1/(1/\Delta t - c\,\nabla^2/\mathrm{Re})$` is regular
-    for every `$\Delta t > 0$`, so no stability check is involved and
-    ``dt`` is fully continuous.  *flow_* is unused (uniform
-    ``(dt, fourier, flow)`` rebuild signature across the geometry
-    families).
+    Built by ``__post_init__``, and again by the builder's jitted
+    ``set_dt``.  The Helmholtz operator is diagonal in Fourier space, so
+    the implicit solve is two pointwise factors, the explicit part and
+    the inverse of the implicit part:
+
+    .. math::
+        \mathrm{ldt}_1 = \frac{1}{\Delta t}
+          + (1-c)\,\frac{\nabla^2}{\mathrm{Re}}, \qquad
+        \mathrm{ildt}_2 = \Bigl(\frac{1}{\Delta t}
+          - c\,\frac{\nabla^2}{\mathrm{Re}}\Bigr)^{-1}.
+
+    The inverse is regular for every `$\Delta t > 0$`, so ``dt`` may
+    change continuously with no stability check.  Both factors are zero
+    at the mean mode `$(k_y, k_z, k_x) = (0, 0, 0)$`, which is passive
+    (a constant shift) in a periodic flow.  *flow_* is unused: the
+    geometry families share the ``(dt, fourier, flow)`` signature.
     """
     c = params.step.implicitness
     ldt_1 = 1 / dt + (1 - c) * fourier_.lapl / params.phys.re

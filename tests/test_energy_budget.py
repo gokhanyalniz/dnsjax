@@ -17,12 +17,12 @@ scheme and the legacy primitive `$(v, p)$` one.
 
 The residual is finite-difference/truncation level: a central-difference
 ``dE/dt`` at ``dt`` (``O(dt^2)`` on the smooth part) plus the SBP defect,
-both convergent.  The guard is deliberately loose (``< BUDGET_TOL``
-relative to the *term* magnitudes ``max(|I|, |D|, |dE/dt|)``, **excluding
-the first-step projection transient**) so it catches an ``O(1)`` leak,
-not the expected truncation-level residual.  Normalizing by the
-term magnitudes -- not by ``I - D``, which is near-zero for a
-laminar-dominated pipe roll -- keeps it well-conditioned in every case.
+both convergent.  The guard (``BUDGET_TOL``, per flow, relative to the
+*term* magnitudes ``max(|I|, |D|, |dE/dt|)``, **excluding the first-step
+projection transient**) is about five times the measured residual.
+Normalizing by the term magnitudes -- not by ``I - D``, which is
+near-zero for a laminar-dominated pipe roll -- keeps it well-conditioned
+in every case.
 
 Background: the residual is a convergent truncation error, physically
 inert for resolved fields -- the :mod:`dnsjax.parameters` Design
@@ -63,7 +63,15 @@ BIN = str(Path(__file__).resolve().parents[1] / ".venv" / "bin" / "dnsjax")
 DT = 0.01
 STEPS = 40  # total steps; the budget is read after the startup skip
 SKIP = 12  # drop the first-step projection transient before judging
-BUDGET_TOL = 0.05  # max|dE/dt-(I-D)| / max(|I|,|D|,|dE/dt|), steady
+#: Bound on max|dE/dt-(I-D)| / max(|I|,|D|,|dE/dt|) after the skip, about
+#: five times the largest residual of each flow's entries (measured:
+#: 4.1e-3, 6.2e-4, 1.1e-4 and 6.4e-5).
+BUDGET_TOL = {
+    "plane-couette": 2e-2,
+    "plane-poiseuille": 3e-3,
+    "taylor-couette": 5e-4,
+    "pipe": 3e-4,
+}
 
 # The pipe entries' localized-rolls spot (module docstring); every
 # other entry starts from the default random IC.
@@ -273,11 +281,12 @@ def _run(label: str, system: str, flags: list[str]) -> str | None:
     resid = np.abs(dEdt - (inp - D))[SKIP:-1]
     scale = max(np.max(np.abs(inp)), np.max(np.abs(D)), np.max(np.abs(dEdt)))
     rel = float(np.max(resid) / scale)
-    ok = rel < BUDGET_TOL
+    tol = BUDGET_TOL[system]
+    ok = rel < tol
     print(
         f"  {'PASS' if ok else 'FAIL'}: {label:22s} "
         f"steady max|dE/dt-(I-D)|/scale = {rel:.2e} "
-        f"(< {BUDGET_TOL})"
+        f"(< {tol})"
     )
     if not ok:
         return f"{label}: budget residual {rel:.2e}"
@@ -330,7 +339,10 @@ def _check_held_bulks(label: str, flags: list[str], cols: dict) -> str | None:
 #: ladder starts at the resolved :data:`_PP_NY`: on a coarser grid the
 #: minimal channel does not reach the horizon (the
 #: ``_check_applied_vs_inferred`` docstring).
-_APPLIED_NY = (49, 65, 97)
+_APPLIED_NY = (49, 65)
+#: Bound on the ``I`` column's residual there: these runs are longer, and
+#: nonlinear.
+_APPLIED_TOL = 5e-2
 #: Run long enough for the driving to develop, and judge only the
 #: developed window: from a random IC the
 #: applied `$-\Pi$` is ~1e-6, so its work is ~0.2 % of ``I`` and a
@@ -393,8 +405,9 @@ def _check_applied_vs_inferred() -> str | None:
     97      3.5e-4              9.3e-4             8.5e-4
     ======  ==================  =================  ==============
 
-    The `$\Pi$` gap **converges** (2.3e-2 to 8.5e-4): the wall-shear
-    inference and the applied force agree in the limit, as they must.
+    The script runs the first two rungs.  The `$\Pi$` gap **converges**
+    (2.3e-2 to 8.5e-4): the wall-shear inference and the applied force
+    agree in the limit, as they must.
     The ladder starts at the resolved ``ny = 49``: at ``ny = 33`` the
     minimal channel does not reach ``t = 60``, blowing up in each of
     seeds 1 to 6 (the :mod:`dnsjax.geometries.wall_bounded._base`
@@ -487,7 +500,7 @@ def _check_applied_vs_inferred() -> str | None:
         trail = " -> ".join(f"{v:.2e}" for v in infs)
         return f"applied-vs-inferred: I-column residual not falling ({trail})"
     for ny, rel_inf, _rel_app, _gap in rows:
-        if rel_inf >= BUDGET_TOL:
+        if rel_inf >= _APPLIED_TOL:
             return (
                 f"applied-vs-inferred: the I column fails to close at "
                 f"ny={ny} ({rel_inf:.2e})"

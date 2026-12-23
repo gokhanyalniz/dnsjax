@@ -13,20 +13,12 @@ recorded as the last ``stats.dat`` column (``-dPds'`` / ``-dPdn'`` /
 (the ``__main__`` module docstring), the bulk of the
 **pre**-correction solve.
 
-Four checks, in increasing strength:
+Two checks here; that the recorded force is the one the corrector
+applied, at any state, is ``test_dense_step.py``'s:
 
 - **laminar**: from `$u' = 0$` the applied forcing is *exactly* zero,
   as is ``get_driving``'s wall-shear inference at ``t0``, for every
   flow that can apply one;
-- **constraint**: the quantity being held (perturbation bulk velocity)
-  is zero to machine precision, so the recorded number is the
-  price of an enforced constraint rather than of a drifting one;
-- **identity** (the decisive plumbing guard): re-running the converged
-  corrector iterate with the driving switched *off* reproduces the
-  uncorrected solve `$u_\mathrm{unc}$`, and
-  `$-\mathrm{bulk}(u_\mathrm{unc})\,H_\mathrm{bulk}^{-1}$` equals the
-  recorded value to machine precision.  This pins the reported number
-  to the one the corrector applied -- not to a re-derivation of it;
 - **wall shear**: on a *non-laminar* run the recorded value agrees with
   the independent wall-shear inference
   `$-\Pi = -\nu(\tau_t - \tau_b)/2$` (pipe: `$-2\nu\tau_z$`), which
@@ -79,6 +71,7 @@ from pathlib import Path
 
 import numpy as np
 from _live import report, run_live
+from _one_device import configure
 
 sys.stdout.reconfigure(line_buffering=True)
 
@@ -105,20 +98,8 @@ WS_CASES = [
 ]
 
 
-def _cfg(
-    system: str, phys: dict, ny: int = 17, step: dict | None = None
-) -> None:
+def _cfg(system: str, phys: dict) -> None:
     """Configure the singletons for *system* before importing JAX."""
-    step = step or {}
-    os.environ["XLA_FLAGS"] = "--xla_force_host_platform_device_count=1"
-    from dnsjax.bootstrap import configure_jax_platform, platform_from_argv
-    from dnsjax.parameters import (
-        Parameters,
-        padded_res,
-        params,
-        update_parameters,
-    )
-
     p: dict = {"system": system, **phys}
     geo: dict = {}
     if system == "taylor-couette":
@@ -128,24 +109,8 @@ def _cfg(
         p["re"] = 100.0
     if system in ("plane-poiseuille", "plane-couette"):
         geo.update(lx=4.0, lz=4.0)
-    update_parameters(
-        Parameters(
-            dist={"np0": 1, "np1": 1},
-            phys=p,
-            geo=geo,
-            res={
-                "nx": 8,
-                "ny": ny,
-                "nz": 8,
-                "fd_order": 4,
-                "double_precision": True,
-            },
-            step={"dt": 0.005, **step},
-            outs={},
-        )
-    )
-    padded_res.set_padded_resolution(params)
-    configure_jax_platform(platform_from_argv())
+    res = {"nx": 8, "ny": 17, "nz": 8, "fd_order": 4}
+    configure(phys=p, geo=geo, res=res, step={"dt": 0.005})
 
 
 def _flow_module(system: str):
@@ -193,100 +158,6 @@ def _worker_laminar(system: str, knob: str, column: str) -> int:
         f"t0 (got {[(k, float(v)) for k, v in inferred.items()]})"
     )
     return 0 if (ok and exact and same) else 1
-
-
-def _worker_identity(system: str) -> int:
-    r"""The recorded value **is** the applied one, to machine precision.
-
-    Steps a random state with the driving on, then re-runs the *same*
-    corrector call with the driving switched off -- a fresh trace, since
-    the branch is a trace-time ``params`` read -- to recover the
-    uncorrected solve, and checks
-    `$-\mathrm{bulk}(u_\mathrm{unc})\,H_\mathrm{bulk}^{-1}$` against it.
-    """
-    # Drive the corrector to its **fixed point**: the recorded value
-    # comes from the iteration that produced ``u1``, so re-deriving it
-    # from ``u1`` is one iteration ahead, and the two then agree only to
-    # the corrector's remaining error (measured 2e-5 / 6e-4 at the
-    # default tolerance).  At the fixed point the identity is exact.
-    _cfg(
-        system,
-        {"driving": "constant_bulk_velocity"},
-        ny=27,
-        step={
-            "corrector_tolerance": 1e-14,
-            "max_corrector_iterations": 200,
-        },
-    )
-    import jax.numpy as jnp
-
-    from dnsjax.geometries.wall_bounded._base import extract_mean_mode
-    from dnsjax.ic.random_field import generate_random_state
-    from dnsjax.parameters import params
-
-    mod = _flow_module(system)
-    flow = mod.flow
-    if system == "pipe":
-        from dnsjax.geometries.wall_bounded import cylindrical as geo
-
-        column = "-dPdz'"
-    else:
-        from dnsjax.geometries.wall_bounded import cartesian as geo
-
-        column = "-dPds'"
-    to_solver = getattr(mod, "to_solver_basis", lambda s: s)
-
-    u0 = to_solver(generate_random_state(0.1, 0.6, 0.4, 0.14, 11))
-    u1, err, num_c, aux = mod.predict_and_fully_correct(jnp.copy(u0))
-    recorded = float(aux[column])
-
-    rhs_n = geo._get_rhs(u0, geo.fourier, flow)
-    rhs_c = geo._get_rhs(u1, geo.fourier, flow)
-    params.phys.driving = "constant_pressure_gradient"
-    u_unc, _corr, empty = geo._correct(u0, u1, rhs_n, rhs_c, geo.fourier, flow)
-    params.phys.driving = "constant_bulk_velocity"
-
-    mean = extract_mean_mode(
-        mod.from_solver_basis(u_unc)
-        if hasattr(mod, "from_solver_basis")
-        else u_unc
-    ).real
-    if system == "pipe":
-        bulk = 2 * float(jnp.dot(flow.y_weights, mean[0]))
-    else:
-        from dnsjax.parameters import derived_params
-
-        mean_s = (
-            mean[0] * derived_params.cos_tilt
-            + mean[2] * derived_params.sin_tilt
-        )
-        bulk = float(jnp.dot(flow.y_weights, mean_s)) / 2
-    expected = -bulk * float(flow.H_bulk_inv)
-
-    scale = max(abs(expected), abs(recorded), 1e-300)
-    rel = abs(recorded - expected) / scale
-    ok = empty == {} and rel < 1e-9 and abs(recorded) > 1e-14
-    print(
-        f"  {'PASS' if ok else 'FAIL'}: {system} recorded == applied  "
-        f"(recorded {recorded:+.8e}, re-derived {expected:+.8e}, "
-        f"corrector {int(num_c)} it, err {float(err):.1e}, "
-        f"rel {rel:.2e})"
-    )
-
-    # And the constraint it buys: the accepted bulk is machine zero.
-    mean1 = extract_mean_mode(
-        mod.from_solver_basis(u1) if hasattr(mod, "from_solver_basis") else u1
-    ).real
-    if system == "pipe":
-        bulk1 = 2 * float(jnp.dot(flow.y_weights, mean1[0]))
-    else:
-        bulk1 = float(jnp.dot(flow.y_weights, mean1[0])) / 2
-    tight = abs(bulk1) < 1e-16
-    print(
-        f"  {'PASS' if tight else 'FAIL'}: {system} perturbation bulk is "
-        f"machine zero (|Ub'| = {abs(bulk1):.2e})"
-    )
-    return 0 if (ok and tight) else 1
 
 
 # ── CLI checks ───────────────────────────────────────────────────────
@@ -434,10 +305,7 @@ def _check_one_step_rows() -> str | None:
 
 def main() -> None:
     if "--worker" in sys.argv:
-        kind = sys.argv[sys.argv.index("--worker") + 1]
-        if kind == "laminar":
-            sys.exit(_worker_laminar(sys.argv[3], sys.argv[4], sys.argv[5]))
-        sys.exit(_worker_identity(sys.argv[3]))
+        sys.exit(_worker_laminar(*sys.argv[2:5]))
 
     unit_only = "--unit-only" in sys.argv
     results: list[tuple[str, str | None]] = []
@@ -450,7 +318,6 @@ def main() -> None:
                 sys.executable,
                 str(Path(__file__).resolve()),
                 "--worker",
-                "laminar",
                 system,
                 knob,
                 column,
@@ -460,25 +327,6 @@ def main() -> None:
         results.append(
             (
                 f"laminar {system}",
-                None if proc.returncode == 0 else f"exit {proc.returncode}",
-            )
-        )
-
-    for system in ("plane-poiseuille", "pipe"):
-        print(f"=== identity: {system} ===")
-        proc = run_live(
-            [
-                sys.executable,
-                str(Path(__file__).resolve()),
-                "--worker",
-                "identity",
-                system,
-            ],
-            timeout=600,
-        )
-        results.append(
-            (
-                f"identity {system}",
                 None if proc.returncode == 0 else f"exit {proc.returncode}",
             )
         )

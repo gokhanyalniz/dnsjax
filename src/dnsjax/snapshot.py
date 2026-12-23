@@ -653,8 +653,7 @@ def resume_wall_grids(meta: dict) -> tuple[np.ndarray, np.ndarray]:
     ``geo.grid_type`` / ``geo.grid_stretch`` / ``geo.wall_grid`` (the
     recorded ones, the live ones), so a single-precision run's
     float32-rounded grids, recorded and held, still take the spectral
-    route, and a precision change alone is no regrid; a custom grid is
-    never rebuilt.
+    route; a custom grid is never rebuilt.
     """
     from .flows.registry import stored_value
 

@@ -13,10 +13,10 @@ Cases:
 2. ``wedge_annular``: m0 = 2 annular Fourier (Taylor-Couette) -- lz =
    pi, the m0-scaled integer azimuthal wavenumbers, the lz-based CFL
    azimuthal spacing, and the unique mean mode.
-3. ``wedge_cylindrical``: m0 = 3 pipe Fourier -- the m0-scaled
+3. ``wedge_cylindrical``: m0 = 2 pipe Fourier -- the m0-scaled
    wavenumbers and the parity mask ``m_is_even`` tracking the *physical*
    wavenumber parity (the r = 0 axis-regularity condition), not the
-   harmonic index.
+   harmonic index.  At an odd m0 the two parities coincide.
 4. ``wedge_nonlinear``: the wedge's **physical-space / nonlinear**
    path, which no other wedge check reaches (the laminar smoke test has
    u' = 0; the transient-growth wedge equivalence is FFT-free).  Steps
@@ -112,7 +112,7 @@ def case_wedge_annular() -> None:
 
 
 def case_wedge_cylindrical() -> None:
-    """m0 = 3 pipe Fourier: m scaling + physical-parity mask."""
+    """m0 = 2 pipe Fourier: m scaling + physical-parity mask."""
     import numpy as np
 
     from dnsjax.bootstrap import configure_jax_platform, platform_from_argv
@@ -127,7 +127,7 @@ def case_wedge_cylindrical() -> None:
     update_parameters(
         Parameters(
             phys={"system": "pipe", "re": 100.0},
-            geo={"m0": 3},
+            geo={"m0": 2},
             res={"nx": 4, "nz": 8, "ny": 11},
         )
     )
@@ -135,9 +135,9 @@ def case_wedge_cylindrical() -> None:
     configure_jax_platform(platform_from_argv())
     from dnsjax.geometries.wall_bounded.cylindrical import fourier
 
-    assert math.isclose(params.geo.lz, 2 * math.pi / 3), params.geo.lz
+    assert math.isclose(params.geo.lz, math.pi), params.geo.lz
     m_true = np.asarray(fourier.m).ravel()[:7]
-    expected = 3 * np.asarray(complex_harmonics(8))
+    expected = 2 * np.asarray(complex_harmonics(8))
     assert np.array_equal(m_true, expected), (m_true, expected)
     par = np.asarray(fourier.m_is_even).ravel()[:7].astype(int)
     assert np.array_equal(par, (np.abs(expected) % 2 == 0).astype(int)), par

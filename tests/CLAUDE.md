@@ -11,7 +11,8 @@ half of the same name in `lab/tests/`.
 
 - Configure the singletons once per process, before importing
   `sharding` or a geometry module (a test that needs several
-  configurations runs one subprocess per configuration). A test that
+  configurations runs one subprocess per configuration;
+  `_one_device.configure` sets up a one-device worker). A test that
   re-calls `update_parameters()` mutates the shared
   `params`/`derived_params` and must restore the module configuration
   before returning (as `test_annular.py` does).
@@ -75,6 +76,10 @@ Geometry operators and grids:
   (padded sizes, FFT exactness, `chunked_transform`).
 
 Stepping:
+- `test_dense_step.py` (`--only`): the step under both schemes, the
+  right-hand side, the statistics, the CFL numbers and the static
+  pressure of every wall-bounded core flow against NumPy sums and dense
+  solves; run it first after any change to their equations.
 - `test_laminar_smoke.py` (both suites: every wall-bounded flow but
   the curved pipe), `test_random_smoke.py` (both suites: every stepping
   machinery and its variants).
@@ -115,7 +120,7 @@ Initial conditions:
 Snapshots, resume, analysis:
 - `test_snapshot.py`, `test_resume.py` (the core half's
   `--unit-only`), `test_snapshot_export.py` (re-run after changing a
-  primitive), `test_transient_growth.py` (`--fast`), all both suites;
+  primitive), `test_transient_growth.py` (`--fast`, `--published`), all both suites;
   `test_snapshot_import.py`, `test_wedge.py` (`geo.m0`; the lab's
   `test_quasi_keplerian.py` holds its flow's cases),
   `test_snapshot_info.py` (`dnsjax-info`, no JAX).

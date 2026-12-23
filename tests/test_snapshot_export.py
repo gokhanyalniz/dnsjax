@@ -16,8 +16,8 @@ have cases of their own, ``lab/tests/test_snapshot_export.py``.
 
 Fixtures are generated in JAX subprocesses (forced CPU devices, one per
 flow system, no MPI), mirroring ``tests/test_localized_rolls.py``: each
-writes ``state.tar`` (a random divergence-free IC) and, for the
-wall-bounded families, ``omega.tar`` -- dnsjax's own ``_curl_fn`` of
+writes ``state.tar`` (a random divergence-free IC) and
+``omega.tar`` -- dnsjax's own ``_curl_fn`` of
 that state, saved raw in the ``(.,r,θ)`` / ``(x,y,z)`` basis -- so the
 analysis ``curl`` can be checked against the solver node-for-node.
 
@@ -78,10 +78,15 @@ def _annular(state, probe, outdir):
 
 
 def _periodic(state, probe, outdir):
-    # Curl is pure Fourier: no ground-truth dump.
     from dnsjax.flows.triply_periodic.monochromatic import get_stats
+    from dnsjax.geometries.triply_periodic.triply_periodic import (
+        _curl_fn,
+        divergence,
+        fourier,
+    )
 
-    return get_stats, None, None
+    k = (fourier.kx, fourier.ky, fourier.kz)
+    return get_stats, _curl_fn(state, fourier), divergence(probe, *k)
 
 
 # Both basis paths and the pipe's parity, the pipe at m0 = 1 and 2 (why

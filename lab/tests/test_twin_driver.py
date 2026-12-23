@@ -813,8 +813,9 @@ def test_cubes_and_lowres() -> None:
         "2",
         "--twin.it_lowres_delta",
         "2",
+        # PARENT_IT is no multiple of 3: the cadence counts from it.
         "--lowres.it_lowres",
-        "4",
+        "3",
         *_LOWRES,
         "--lowres.pressure",
         "True",
@@ -837,7 +838,7 @@ def test_cubes_and_lowres() -> None:
         lowres = sorted(p.name for p in (member / "lowres").iterdir())
         assert lowres == [
             f"lowres_{PARENT_IT:010d}.tar",
-            f"lowres_{PARENT_IT + 4:010d}.tar",
+            f"lowres_{PARENT_IT + 3:010d}.tar",
         ], lowres
         delta = sorted((member / "lowres_delta").iterdir())
         assert [int(p.stem.rsplit("_", 1)[1]) for p in delta] == steps

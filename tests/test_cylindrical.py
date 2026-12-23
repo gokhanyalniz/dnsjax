@@ -5,40 +5,30 @@ Tests cover:
 1. Radial CGL grid: rigged-CGL (g=1, default) vs half-CGL (g=0)
    innermost-point formula, ~2x r_0 ratio, and the g=0 closed form.
 2. Parity-reduced FD matrices vs full auxiliary grid reference.
-3. `$A_{\mathrm{base}}$` dense operator vs NumPy reference.
-4. ``_abase_matvec`` matrix-free vs dense reference.
-5. ``_lk_matvec`` vs per-mode NumPy reference.
-6. Pallas band-vs-dense parity (banded storage == ``banded(dense)``,
+3. Pallas band-vs-dense parity (banded storage == ``banded(dense)``,
    no-pivot banded solve == dense solve) for ``Lk``/``Hk`` and the two
    ``res.consistent_imm`` operators -- also the guard on the
    parity-reduced builders' use of the shared
    ``solvers._assemble_banded_operator`` helpers.
-6b. The pipe's ``res.consistent_imm`` structure: the spin pair
-    diagonalizes the vector Laplacian onto the existing
-    `$H_{k,\pm}$` operators, every vw quantity lands in the parity
-    class its operator assumes, and the packed mean plane reuses the
-    primitive scheme's mean operators bit-exactly (including the
-    band splice).  The geometry-independent vw algebra (sources,
-    reconstruction) is checked once, in ``test_annular.py``.
-6c. ``dnsjax.analysis`` rebuilds the same parity-reduced radial ``D1``
-    the solver uses.
-6d. The pipe's wall-normal FD storage: ``D1_pos`` / ``A_base_pos`` are
-    ``YMatrix`` (GEMM or stencil, ``solver.wall_normal_matvec``), the
-    stored ghosts are the full ghosts' nonzero corner with exact zeros
-    outside it, and ``_parity_y_matvec`` equals the explicit even/odd
-    matrices on both paths, in all three layouts.
-7. ``get_norm2_cyl`` correctness, and the metric identity linking it
-   to the solver basis' 1/2-weighted norm.
-8. ``to_solver_basis``/``from_solver_basis`` round-trip across the
+4. ``dnsjax.analysis`` rebuilds the same parity-reduced radial ``D1``
+   the solver uses.
+5. The pipe's wall-normal FD storage: ``D1_pos`` / ``A_base_pos`` are
+   ``YMatrix`` (GEMM or stencil, ``solver.wall_normal_matvec``), the
+   stored ghosts are the full ghosts' nonzero corner with exact zeros
+   outside it, and ``_parity_y_matvec`` equals the explicit even/odd
+   matrices on both paths, in all three layouts.
+6. ``to_solver_basis``/``from_solver_basis`` round-trip across the
    physical/solver component-basis boundary (``__main__``).
-8b. ``column_differences`` of single mode columns -- a kick's
-    contribution to the carried spin-quad differences -- equals the
-    field map's at the same modes.
-9. Composite and full-disc integration weights on the radial CGL grid.
-10. ``interpolate_to_axis``: polynomial exactness, parity paths,
-    multi-dimensional/complex inputs.
-11. Centreline mean axial velocity stays near the laminar value 1
+7. ``column_differences`` of single mode columns -- a kick's
+   contribution to the carried spin-quad differences -- equals the
+   field map's at the same modes.
+8. Composite and full-disc integration weights on the radial CGL grid.
+9. ``interpolate_to_axis``: polynomial exactness, parity paths,
+   multi-dimensional/complex inputs.
+10. Centreline mean axial velocity stays near the laminar value 1
     while a small random perturbation is stepped.
+
+What a step does with these operators: ``test_dense_step.py``.
 
 Run as a script via ``uv run python tests/test_cylindrical.py``.
 """
@@ -46,7 +36,6 @@ Run as a script via ``uv run python tests/test_cylindrical.py``.
 from __future__ import annotations
 
 import sys
-from types import SimpleNamespace
 
 # Select the JAX backend from --dist.platform (default cpu) before the
 # geometry import below builds sharding.  --dist.platform cuda runs the
@@ -90,13 +79,9 @@ from dnsjax.fd import (  # noqa: E402
     build_integration_weights,
 )
 from dnsjax.flows.wall_bounded.pipe import flow as pipe_flow  # noqa: E402
-from dnsjax.geometries.wall_bounded import get_norm2  # noqa: E402
-from dnsjax.geometries.wall_bounded._base import YMatrix  # noqa: E402
 from dnsjax.geometries.wall_bounded._cylindrical_primitive_imm import (  # noqa: E402
-    _abase_matvec,
     _build_Lk_band_gpu,
     _build_Lk_dense_gpu,
-    _lk_matvec,
 )
 from dnsjax.geometries.wall_bounded.cylindrical import (  # noqa: E402
     _build_A_base,
@@ -104,7 +89,6 @@ from dnsjax.geometries.wall_bounded.cylindrical import (  # noqa: E402
     _build_Hk_dense_gpu,
     _build_Lv_dir_band_gpu,
     _build_Lv_dir_dense_gpu,
-    _ghost_extent,
     _hk_vw_bands,
     _hk_vw_dense_mats,
     _parity_y_matvec,
@@ -113,7 +97,6 @@ from dnsjax.geometries.wall_bounded.cylindrical import (  # noqa: E402
     extract_mean_mode,
     fourier,
     from_solver_basis,
-    get_norm2_cyl,
     interpolate_to_axis,
 )
 from dnsjax.sharding import sharding  # noqa: E402
@@ -125,29 +108,6 @@ from dnsjax.solvers import (  # noqa: E402
 )
 
 # ── helpers ──────────────────────────────────────────────────────────
-
-
-def _build_Lk_reference_cyl(
-    m_val: float,
-    kz_val: float,
-    A_base: np.ndarray,
-    D1_wall_row: np.ndarray,
-    inv_r2: np.ndarray,
-) -> np.ndarray:
-    r"""Build single-mode cylindrical `$L_k$` in NumPy.
-
-    `$L_k = A_{\mathrm{base}} - (m^2/r^2 + k_z^2)\,I$` with
-    Neumann wall row (last row), or pin for mean mode.
-    """
-    diag_shift = m_val**2 * inv_r2 + kz_val**2
-    Lk = A_base.copy() - np.diag(diag_shift)
-    is_mean = m_val == 0.0 and kz_val == 0.0
-    if is_mean:
-        Lk[-1, :] = 0.0
-        Lk[-1, -1] = 1.0
-    else:
-        Lk[-1, :] = D1_wall_row
-    return Lk
 
 
 # ── tests ────────────────────────────────────────────────────────────
@@ -252,127 +212,6 @@ def test_parity_reduced_matrices_vs_full_grid() -> None:
 
 
 # Group B: Operators
-
-
-def test_A_base_matches_reference() -> None:
-    r"""``_build_A_base`` matches `$D_2 + \mathrm{diag}(1/r) D_1$`."""
-    Nr = params.res.ny
-    p = params.res.fd_order
-    rs = build_radial_cgl_grid(Nr)
-    inv_r = 1.0 / rs
-
-    D1_even, D2_even, D1_odd, D2_odd, _, _ = build_parity_reduced_matrices(
-        rs, p
-    )
-
-    for label, D1, D2 in [
-        ("even", D1_even, D2_even),
-        ("odd", D1_odd, D2_odd),
-    ]:
-        A_base = np.asarray(_build_A_base(D1, D2, inv_r))
-        ref = np.asarray(D2) + np.diag(np.asarray(inv_r)) @ np.asarray(D1)
-        assert_allclose(
-            A_base,
-            ref,
-            atol=1e-12,
-            err_msg=f"A_base ({label} parity)",
-        )
-
-
-def test_abase_matvec_matches_dense() -> None:
-    """``_abase_matvec`` matches dense ``A_base @ u``."""
-    Nr = params.res.ny
-    p = params.res.fd_order
-    rs = build_radial_cgl_grid(Nr)
-    inv_r = 1.0 / rs
-
-    D1_even, D2_even, D1_odd, D2_odd, D1_pos, D2_pos = (
-        build_parity_reduced_matrices(rs, p)
-    )
-    # Corner-trimmed ghost storage, as in CylindricalFlow.__post_init__.
-    D1_ghost_full = D1_even - D1_pos
-    D2_ghost_full = D2_even - D2_pos
-    g_rows, g_cols = _ghost_extent(
-        np.asarray(D1_ghost_full), np.asarray(D2_ghost_full)
-    )
-    assert g_rows < Nr and g_cols < Nr, "ghost matrices unexpectedly full"
-    D1_ghost = D1_ghost_full[:g_rows, :g_cols]
-    D2_ghost = D2_ghost_full[:g_rows, :g_cols]
-    A_even = np.asarray(_build_A_base(D1_even, D2_even, inv_r))
-    A_odd = np.asarray(_build_A_base(D1_odd, D2_odd, inv_r))
-
-    # The matvec applies the *precomputed* parity-reduced pair, so the
-    # stub carries it exactly as ``CylindricalFlow.__post_init__`` builds it:
-    # the ghost rows take ``inv_r[:g_rows]``, which the reference below
-    # (the independent full even/odd matrices) would catch getting wrong.
-    flow_ = SimpleNamespace(
-        A_base_pos=YMatrix.from_dense(_build_A_base(D1_pos, D2_pos, inv_r)),
-        A_base_ghost=_build_A_base(D1_ghost, D2_ghost, inv_r[:g_rows]),
-    )
-
-    Nm = params.res.nz - 1
-    Nkz = params.res.nx // 2
-    rng = np.random.default_rng(10)
-    u_np = rng.standard_normal((Nr, Nm, Nkz)) + 1j * rng.standard_normal(
-        (Nr, Nm, Nkz)
-    )
-    u = jnp.asarray(u_np)
-
-    for label, parity_val, A_ref in [
-        ("even", 1.0, A_even),
-        ("odd", -1.0, A_odd),
-    ]:
-        parity_sign = jnp.full((1, Nm, 1), parity_val)
-        got = np.asarray(_abase_matvec(u, flow_, parity_sign))
-        ref = np.einsum("ij, jmz -> imz", A_ref, u_np)
-        assert_allclose(
-            got,
-            ref,
-            atol=1e-10,
-            rtol=1e-10,
-            err_msg=f"parity={label}",
-        )
-
-
-def test_lk_matvec_matches_reference() -> None:
-    r"""``_lk_matvec`` matches per-mode NumPy reference."""
-    Nr = params.res.ny
-    inv_r2 = np.asarray(pipe_flow.inv_r2)
-    D1_wall_row = np.asarray(pipe_flow.D1_wall).ravel()
-    A_even = np.asarray(pipe_flow.A_base_even)
-    A_odd = np.asarray(pipe_flow.A_base_odd)
-
-    m_vals = np.asarray(fourier.m).ravel()
-    kz_vals = np.asarray(fourier.kz).ravel()
-    m_is_even_np = np.asarray(fourier.m_is_even).ravel()
-
-    Nm = len(m_vals)
-    Nkz = len(kz_vals)
-    rng = np.random.default_rng(60)
-    u_np = rng.standard_normal((Nr, Nm, Nkz)) + 1j * rng.standard_normal(
-        (Nr, Nm, Nkz)
-    )
-
-    # Reference: build Lk per mode and apply.
-    ref = np.zeros_like(u_np)
-    for mi in range(Nm):
-        A_base = A_even if m_is_even_np[mi] else A_odd
-        for ki in range(Nkz):
-            Lk = _build_Lk_reference_cyl(
-                m_vals[mi],
-                kz_vals[ki],
-                A_base,
-                D1_wall_row,
-                inv_r2,
-            )
-            ref[:, mi, ki] = Lk @ u_np[:, mi, ki]
-
-    u = jax.device_put(
-        jnp.asarray(u_np),
-        sharding.spec_scalar_shard,
-    )
-    got = np.asarray(_lk_matvec(u, pipe_flow, fourier))
-    assert_allclose(got, ref, atol=1e-10, rtol=1e-10)
 
 
 def test_pallas_vs_dense_on_cylindrical_operators() -> None:
@@ -544,136 +383,6 @@ def test_pallas_vs_dense_on_cylindrical_operators() -> None:
         _check(f"Hk_vw[{slot}]", band, full)
 
 
-def test_vw_spin_pair_diagonalises_the_vector_laplacian() -> None:
-    r"""The spin identity `$(\Delta\mathbf{u})_\pm = L_{s\pm} u_\pm$`.
-
-    On the *existing* `$H_{k,\pm}$` base operators: the load-bearing
-    identity of the pipe's ``res.consistent_imm`` scheme, which
-    diagonalizes the `$-2im/r^2$` spin coupling
-    (``_cylindrical_stepping._imm_iteration_vw``, "Why the pipe evolves
-    four scalars, not two").  Checked against the physical-component
-    vector Laplacian on random radial profiles, per parity-reduced
-    operator.
-    """
-    Nr = params.res.ny
-    inv_r = np.asarray(pipe_flow.inv_r)
-    inv_r2 = inv_r**2
-    rng = np.random.default_rng(17)
-
-    for m in (0, 1, 2, 5):
-        even = m % 2 == 0
-        # u_r / u_theta carry parity (-1)^{m+1}: the opposite class.
-        A_v = np.asarray(
-            pipe_flow.A_base_odd if even else pipe_flow.A_base_even
-        )
-        for kz in (0.0, 1.5):
-            ur = rng.standard_normal(Nr) + 1j * rng.standard_normal(Nr)
-            ut = rng.standard_normal(Nr) + 1j * rng.standard_normal(Nr)
-            lv = A_v - np.diag((m**2 + 1) * inv_r2 + kz**2)
-            lap_r = lv @ ur - 2j * m * inv_r2 * ut
-            lap_t = lv @ ut + 2j * m * inv_r2 * ur
-            pairs = ((1.0, lap_r + 1j * lap_t), (-1.0, lap_r - 1j * lap_t))
-            for sign, lap in pairs:
-                ls = A_v - np.diag((m + sign) ** 2 * inv_r2 + kz**2)
-                got = ls @ (ur + sign * 1j * ut)
-                assert_allclose(
-                    got, lap, rtol=1e-11, atol=1e-11, err_msg=f"m={m} s={sign}"
-                )
-
-
-def test_vw_parity_classes() -> None:
-    r"""Every vw quantity lands in the parity class its operator assumes.
-
-    The classes of ``_cylindrical_stepping._imm_iteration_vw``
-    ("Parity"): `$\Phi_\pm$` and `$\omega_\pm$` carry the velocity
-    parity `$(-1)^{m+1}$`; the source chain's `$C_z$`, `$r N_\theta$`
-    and `$N_z$` carry `$(-1)^m$`; the recovery correction
-    `$(2m^2/(r^3\Delta))(D_1 + 1/r)$` maps `$(-1)^{m+1}$` back to
-    itself.  The wrong class would silently use the wrong ghost sign
-    near the axis.  Checked as a symmetry of the *continuum* fields on
-    an explicitly mirrored grid, which is what the reduction encodes,
-    so it is independent of any particular ``D1``.
-    """
-    rs = np.asarray(build_radial_cgl_grid(24))
-    aux = np.concatenate([-rs[::-1], rs])
-
-    def _mirror(vals: np.ndarray, sign: float) -> np.ndarray:
-        """Extend a positive-r profile to the mirrored grid."""
-        return np.concatenate([sign * vals[::-1], vals])
-
-    for m in (1, 2, 3):
-        pz = (-1.0) ** m  # u_z, N_z, C_z
-        pv = -pz  # u_r, u_theta, the quad
-        prof = np.exp(-2 * rs**2) * (1 + rs)
-        # A field with the declared parity, on the mirrored grid.
-        f_v, f_z = _mirror(prof, pv), _mirror(prof, pz)
-        assert np.allclose(f_v[::-1], pv * f_v)
-        assert np.allclose(f_z[::-1], pz * f_z)
-        # r N_theta: r is odd, N_theta is (-1)^{m+1} -> (-1)^m.
-        r_ntheta = aux * f_v
-        assert np.allclose(r_ntheta[::-1], pz * r_ntheta)
-        # (1/r^3) x (D1 + 1/r) applied to a (-1)^{m+1} field: D1 and
-        # 1/r each flip once, 1/r^3 flips once more -> back to
-        # (-1)^{m+1}.
-        d1_f = np.gradient(f_v, aux)
-        corr = (d1_f + f_v / aux) / aux**3
-        assert np.allclose(corr[::-1], pv * corr, atol=1e-8), m
-
-
-def test_vw_mean_plane_packing_reuses_the_primitive_operators() -> None:
-    r"""The packed `$k^2 = 0$` plane holds the primitive mean-mode operators.
-
-    The primitive scheme's own mean-mode Helmholtz operators,
-    **bit-exactly**: the `$\omega_+$` slot holds the mean `$H_{k,+}$`
-    and the `$\Phi_-$` slot, through the band splice, the mean
-    `$H_{k,z}$` (``_cylindrical_stepping._imm_iteration_vw``,
-    "Mean mode").  Asserted as equality on the mean column and
-    *inequality* off it, so a builder that dropped the splice fails
-    rather than passing vacuously.
-    """
-    p = params.res.fd_order
-    m_s = fourier.m[0, ..., None]
-    kz2 = fourier.kz2[0, ..., None]
-    m_is_even_s = fourier.m_is_even[0, ..., None]
-    dt, c = params.step.dt, 1.0 / params.phys.re
-    band_even = _banded_from_dense(pipe_flow.A_base_even, p)
-    band_odd = _banded_from_dense(pipe_flow.A_base_odd, p)
-
-    def _band(parity, meff2):
-        return np.asarray(
-            _build_Hk_band_gpu(
-                band_even,
-                band_odd,
-                parity,
-                meff2,
-                pipe_flow.inv_r2,
-                kz2,
-                dt,
-                params.step.implicitness,
-                c,
-                p,
-            )
-        )
-
-    band_plus, band_minus = (
-        np.asarray(b) for b in _hk_vw_bands(dt, fourier, pipe_flow)
-    )
-    want_z = _band(m_is_even_s, m_s**2)
-    want_plus = _band(1.0 - m_is_even_s, (m_s + 1) ** 2)
-    is_mean = np.asarray(fourier.mean_mask[0])
-    assert is_mean.sum() == 1, "expected exactly one k^2 = 0 mode"
-    for label, got, want in (
-        ("Phi_- slot == mean Hk_z", band_minus, want_z),
-        ("omega_+ slot == mean Hk_+", band_plus, want_plus),
-    ):
-        assert_allclose(
-            got[is_mean], want[is_mean], atol=0.0, rtol=0.0, err_msg=label
-        )
-    # Off the mean plane the minus family must *not* be Hk_z, or the
-    # splice above is invisible.
-    assert not np.allclose(band_minus[~is_mean], want_z[~is_mean])
-
-
 def test_analysis_radial_d1_matches_the_solver() -> None:
     r"""``dnsjax.analysis`` rebuilds the solver's own radial `$D_1$` pair.
 
@@ -705,7 +414,7 @@ def test_analysis_radial_d1_matches_the_solver() -> None:
             )
 
 
-# Group C: Norms
+# Group C: Solver basis
 
 
 def test_pipe_fd_storage_and_parity_matvec_paths() -> None:
@@ -790,43 +499,6 @@ def test_pipe_fd_storage_and_parity_matvec_paths() -> None:
                     assert err < 1e-12, (name, x.ndim, axis, knob, err)
     finally:
         params.solver.wall_normal_matvec = "auto"
-
-
-def test_get_norm2_cyl() -> None:
-    r"""``get_norm2_cyl`` is the plain norm of `$(u_z, u_r, u_\theta)$`.
-
-    The unweighted component sum of the physical state, equal to the
-    1/2-weighted norm of its solver-basis image `$(u_z, u_+, u_-)$`
-    (the metric identity of the corrector's
-    ``_cylindrical_stepping._norm``).
-    """
-    Nm = params.res.nz - 1
-    Nkz = params.res.nx // 2
-    Nr = params.res.ny
-
-    rng = np.random.default_rng(80)
-    s_shape = (3, Nr, Nm, Nkz)
-    state_np = rng.standard_normal(s_shape) + 1j * rng.standard_normal(s_shape)
-    state = jnp.asarray(state_np)
-
-    k_m = fourier.k_metric
-    y_w = pipe_flow.y_weights
-    got = float(get_norm2_cyl(state, k_m, y_w))
-
-    # Reference: plain per-component norms.
-    ref = float(get_norm2(state[1:], k_m, y_w)) + float(
-        get_norm2(state[0:1], k_m, y_w)
-    )
-    assert_allclose(got, ref, atol=1e-12, err_msg="get_norm2_cyl")
-
-    # Metric identity vs the solver-basis image.
-    pm = jnp.stack(
-        [state[0], state[1] + 1j * state[2], state[1] - 1j * state[2]]
-    )
-    pm_ref = float(get_norm2(pm[1:], k_m, y_w)) / 2 + float(
-        get_norm2(pm[0:1], k_m, y_w)
-    )
-    assert_allclose(got, pm_ref, rtol=1e-12, err_msg="pm metric identity")
 
 
 def test_pm_basis_round_trip() -> None:
@@ -1101,51 +773,6 @@ def test_axis_extrapolation_weights_shared_leaf() -> None:
     rt = np.asarray(tanh_one_sided_grid(Nr, 2.0))
     wt = axis_extrapolation_weights(rt, order, "even")
     assert np.count_nonzero(wt) <= order + 1
-
-
-def test_parity_dispatch_interpolation() -> None:
-    """The ``__main__`` spectral parity-tuple resume dispatch is exact.
-
-    Applying ``T_even``/``T_odd`` per azimuthal mode (u_z parity
-    ``(-1)^m``, u_r/u_theta parity ``(-1)^{m+1}``) to a
-    parity-consistent state recovers the field on the new radial grid
-    to machine precision.  Mirrors ``_interpolate_if_needed``'s tuple
-    branch and layout (3, r, m, kz).
-    """
-    from dnsjax.fd import cgl_parity_interpolation_matrices
-    from dnsjax.operators import complex_harmonics
-
-    ny_old, ny_new, nz, nkz = 16, 24, 8, 3
-    ro = np.asarray(build_radial_cgl_grid(ny_old, 1))
-    rn = np.asarray(build_radial_cgl_grid(ny_new, 1))
-    m = np.asarray(complex_harmonics(nz))
-    nm = len(m)  # azimuthal-mode axis length (state layout)
-
-    def field(rr, sigma):  # smooth, parity sigma in r
-        return np.cos(0.5 * np.pi * rr) if sigma > 0 else rr * np.cos(rr)
-
-    def build(grid):
-        s = np.zeros((3, len(grid), nm, nkz), dtype=np.complex128)
-        for j, mm in enumerate(m):
-            sig_z = 1.0 if mm % 2 == 0 else -1.0
-            for k in range(nkz):
-                s[0, :, j, k] = field(grid, sig_z) * (1 + 0.1 * k)
-                s[1, :, j, k] = field(grid, -sig_z) * (1 + 0.1 * k)
-                s[2, :, j, k] = field(grid, -sig_z) * (0.5 + 0.1 * k)
-        return s
-
-    src = jnp.asarray(build(ro))
-    t_even, t_odd = cgl_parity_interpolation_matrices(ny_old, ny_new, 1, 1)
-    m_is_even = m % 2 == 0
-    t_p = np.where(m_is_even[:, None, None], t_even, t_odd)  # u_z
-    t_v = np.where(m_is_even[:, None, None], t_odd, t_even)  # u_r/u_th
-    t_p_j = jnp.asarray(t_p, dtype=src.dtype)
-    t_v_j = jnp.asarray(t_v, dtype=src.dtype)
-    s0 = jnp.einsum("mij, jmk -> imk", t_p_j, src[0])
-    s1 = jnp.einsum("mij, jmk -> imk", t_v_j, src[1])
-    s2 = jnp.einsum("mij, jmk -> imk", t_v_j, src[2])
-    out = np.asarray(jnp.stack([s0, s1, s2]))
-    assert_allclose(out, build(rn), atol=1e-8)
 
 
 def test_centerline_mean_axial_velocity() -> None:

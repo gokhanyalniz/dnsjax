@@ -29,17 +29,17 @@ NX, NY, NZ = 8, 24, 8
 LX, LZ = 5.0, 5.0
 RE = 100.0
 
-CURL_TOL = 1e-10  # vs dnsjax _curl_fn (expect machine precision)
-DIV_TOL = 1e-8  # divergence of the divergence-free modes (k != 0)
-DIV_PARITY_TOL = 1e-12  # vs the solver's own divergence, on DIV_PROBE
+CURL_TOL = 1e-13  # vs dnsjax _curl_fn
+DIV_TOL = 1e-14  # divergence of the divergence-free modes (k != 0)
+DIV_PARITY_TOL = 1e-13  # vs the solver's own divergence, on DIV_PROBE
 #: Per-component scaling that turns the solenoidal IC into a field
 #: with O(1) divergence.  Operator *equality* is only observable on a
 #: field that is not divergence-free -- on the IC both operators
 #: return zero whatever they are, which is why ``DIV_TOL`` above
 #: cannot catch a mismatch.
 DIV_PROBE = (1.0, 2.0, 3.0)
-RT_TOL = 1e-10  # transform round-trip (all families)
-VOL_TOL = 1e-10  # integrate(ones) vs analytic volume
+RT_TOL = 1e-13  # transform round-trip (all families)
+VOL_TOL = 1e-13  # integrate(ones) vs analytic volume
 
 
 # ── fixture generation (JAX subprocess; forced CPU) ──────────────
@@ -222,6 +222,7 @@ def check_system(system: str, outdir: str, case: dict) -> None:
     back = to_spectral(to_physical(st.spectral, st.params), st.params)
     rt = max(relerr(back[i], st.spectral[i]) for i in range(3))
     assert rt < RT_TOL, f"{system}: roundtrip {rt:.2e}"
+    measured = {"round trip": rt}
 
     # curl vs dnsjax _curl_fn (raw chunks, same basis/order)
     omega_path = d / "omega.tar"
@@ -231,6 +232,7 @@ def check_system(system: str, outdir: str, case: dict) -> None:
         raw = _core.read_chunks(omega_path, meta, [0, 1, 2])
         cerr = max(relerr(my_omega[i], raw[i]) for i in range(3))
         assert cerr < CURL_TOL, f"{system}: curl vs dnsjax {cerr:.2e}"
+        measured["curl"] = cerr
 
     # read-back of the components past the velocity vs the stored
     # slice (ground truth from the case's fixtures)
@@ -295,6 +297,7 @@ def check_system(system: str, outdir: str, case: dict) -> None:
     div_nz = div[:, :, 1:] if info.walled else div
     rel_div = np.linalg.norm(div_nz.ravel()) / scale
     assert rel_div < DIV_TOL, f"{system}: div {rel_div:.2e}"
+    measured["the state's divergence"] = rel_div
 
     # divergence vs the solver's own operator, node-for-node, on
     # DIV_PROBE (what it pins: the core script's docstring).
@@ -336,6 +339,7 @@ def check_system(system: str, outdir: str, case: dict) -> None:
         assert derr < DIV_PARITY_TOL, (
             f"{system}: divergence vs dnsjax {derr:.2e}"
         )
+        measured["divergence"] = derr
 
     # integrate(ones) == analytic volume (quadrature is exact here)
     ones = np.ones_like(np.asarray(st.physical[0]).real)
@@ -352,13 +356,16 @@ def check_system(system: str, outdir: str, case: dict) -> None:
                 exp *= 0.5 * (g[-1] ** 2 - g[0] ** 2)
         else:
             exp *= info.length[ax]
-    assert abs(vol - exp) / exp < VOL_TOL, f"{system}: vol {vol} != {exp}"
+    verr = abs(vol - exp) / exp
+    assert verr < VOL_TOL, f"{system}: vol {vol} != {exp}"
+    measured["volume"] = verr
     if "extra_check" in case:
         case["extra_check"](system, st, info, ones)
 
     check_subsetting(system, d, st)
     wedge = "" if info.azimuthal_m0 == 1 else f" (m0={info.azimuthal_m0})"
-    print(f"  {system}{wedge}: OK")
+    values = ", ".join(f"{k} {v:.1e}" for k, v in measured.items())
+    print(f"  {system}{wedge}: OK ({values})")
 
 
 def check_subsetting(system, d, full) -> None:

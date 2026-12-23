@@ -12,10 +12,10 @@ rest of the worker's claims and brings its split check as the case's
 from __future__ import annotations
 
 import importlib
-import os
 import sys
 
 from _live import run_live
+from _one_device import configure as one_device
 
 # Small but nontrivial resolutions.  Wall-bounded ny is the FD axis
 # (odd is fine); triply-periodic ny is a Fourier axis (even).
@@ -51,37 +51,19 @@ def configure(system: str, case: dict) -> None:
     *case* gives its own ``phys`` / ``geo``.  Must run before importing
     ``sharding`` / geometry modules.
     """
-    os.environ["XLA_FLAGS"] = "--xla_force_host_platform_device_count=1"
-
-    from dnsjax.bootstrap import configure_jax_platform, platform_from_argv
     from dnsjax.flows.registry import periodic_systems
-    from dnsjax.parameters import (
-        Parameters,
-        padded_res,
-        params,
-        update_parameters,
-    )
 
-    phys = {"system": system, **case.get("phys", {"re": 100.0})}
-    geo = case.get("geo", {"lx": LX, "lz": LZ})
-    update_parameters(
-        Parameters(
-            dist={"np0": 1, "np1": 1},
-            phys=phys,
-            geo=geo,
-            res={
-                "nx": NX,
-                "ny": NY_PERIODIC if system in periodic_systems else NY,
-                "nz": NZ,
-                "fd_order": 4,
-                "double_precision": True,
-            },
-            step={"scheme": "cnab2"},
-            outs={},
-        )
+    one_device(
+        phys={"system": system, **case.get("phys", {"re": 100.0})},
+        geo=case.get("geo", {"lx": LX, "lz": LZ}),
+        res={
+            "nx": NX,
+            "ny": NY_PERIODIC if system in periodic_systems else NY,
+            "nz": NZ,
+            "fd_order": 4,
+        },
+        step={"scheme": "cnab2"},
     )
-    padded_res.set_padded_resolution(params)
-    configure_jax_platform(platform_from_argv())
 
 
 # ── the base-flow coupling's form ────────────────────────────────
@@ -575,6 +557,32 @@ def worker(system: str, case: dict) -> None:
             f"{diff / scale:.2e} rel (outer iters {int(c_split)} vs "
             f"{int(c_plain)})"
         )
+
+        # The fallback: with an unattainable tolerance the coupling
+        # loop always gives up, and the step is iterative-cn's from the
+        # same state, whatever the history.
+        saved = (
+            params.step.corrector_tolerance,
+            params.step.max_corrector_iterations,
+        )
+        params.step.corrector_tolerance = 0.0
+        params.step.max_corrector_iterations = 2
+        try:
+            _, iterative_cn, _, cnab2, *_ = build(fmod.flow)
+            history = 0.5 * jnp.copy(state[:n_phys])
+            fallen = np.asarray(cnab2(jnp.copy(state), history)[0])
+            plain = np.asarray(iterative_cn(jnp.copy(state))[0])
+        finally:
+            (
+                params.step.corrector_tolerance,
+                params.step.max_corrector_iterations,
+            ) = saved
+        diff = np.max(np.abs(fallen - plain)) / np.max(np.abs(plain))
+        assert diff <= 1e-12, (
+            f"{system}: the cnab2 fallback is not the iterative-cn step "
+            f"(rel {diff:.2e})"
+        )
+        print(f"{system}: cnab2 fallback == iterative-cn to {diff:.1e} rel")
 
         # The split shape, on the forced-on rebuild.
         on_jaxpr = jax.make_jaxpr(split_pfc)(state).jaxpr

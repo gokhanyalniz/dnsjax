@@ -17,9 +17,7 @@ step (``PIPE_STEPS`` on the pipe), using the solver's *own* divergence
 assembly (the one ``dnsjax.analysis.snapshot_ops.divergence``
 mirrors).  The measurement must use a **stepped** state: a
 divergence-free field cannot discriminate two divergence operators --
-both return zero -- so an un-stepped check is unfalsifiable.  The
-measure excludes the real-FFT `$k = 0$` plane; the bounds and floors
-below are measured on that slice.
+both return zero -- so an un-stepped check is unfalsifiable.
 
 What is asserted: under the default, continuity holds *by algebra* at
 every row and for any operator, grid or axis fit, so all three
@@ -41,9 +39,6 @@ steps stably too (``tests/test_random_smoke.py`` carries random-IC
 pipe entries), but a grid-white draw has no continuum limit near the
 axis: its under-resolved-noise divergence swamps the legacy-case
 measurement, and the gate shows no clean gain.
-
-A final ``--pipe-accepts`` subprocess asserts the flag is *settable*
-on the pipe surface at all.
 
 Each case needs its own process: the parameter singletons and the
 jitted steppers capture ``params`` at import / trace time.
@@ -75,14 +70,14 @@ PIPE_STEPS = 10
 # bounds are pinned at (module docstring).  Measured, seed 7:
 #
 #     ny    plane-couette legacy / default  taylor-couette legacy / default
-#     25    2.44e-02 / 2.72e-16             6.78e-02 / 4.97e-16
-#     97    3.27e-04 / 1.79e-15             5.62e-04 / 2.14e-15
+#     25    2.19e-02 / 2.41e-16             2.93e-01 / 2.17e-15
+#     97    2.80e-04 / 1.03e-15             2.08e-03 / 5.70e-15
 #
-# and, on the pipe's rolls IC (PIPE_STEPS steps), 1.25e-02 / 1.17e-15
-# at ny = 25 and 1.27e-05 / 9.42e-15 at ny = 97.
+# and, on the pipe's rolls IC (PIPE_STEPS steps), 1.08e-02 / 9.98e-16
+# at ny = 25 and 1.08e-05 / 1.25e-14 at ny = 97.
 #
 # The legacy residual **falls** with resolution in every geometry
-# (~75x over 25 -> 97 on plane-couette, ~120x on taylor-couette and
+# (~80x over 25 -> 97 on plane-couette, ~140x on taylor-couette and
 # ~1000x on the pipe).  Every default one stays at round-off (the mild
 # ny growth is the longer `$D_1$` dot product).
 #
@@ -102,11 +97,11 @@ PIPE_STEPS = 10
 # the pipe (floors 8.0e-06 / 5.6e-05; the Cartesian one, 4.2e-14, sits
 # below the bound).
 CASES = [
-    ("plane-couette  legacy", "plane-couette", False, 1e0),
+    ("plane-couette  legacy", "plane-couette", False, 1e-1),
     ("plane-couette  default", "plane-couette", True, 1e-13),
     ("taylor-couette legacy", "taylor-couette", False, 1e0),
     ("taylor-couette default", "taylor-couette", True, 1e-13),
-    ("pipe           legacy", "pipe", False, 1e0),
+    ("pipe           legacy", "pipe", False, 1e-1),
     ("pipe           default", "pipe", True, 1e-13),
 ]
 
@@ -247,9 +242,8 @@ def _worker(system: str, consistent_imm: bool, ny: int) -> None:
             kz = np.asarray(fourier.kz)[..., : nx // 2]
             m = np.asarray(fourier.m)[:, : nz - 1]
             terms = [dy, s[1] * inv_r, 1j * m * s[2] * inv_r, 1j * kz * s[0]]
-        # Drop the real-FFT k = 0 plane (see the module docstring).
-        d = np.abs(sum(terms)[..., 1:]).max()
-        scale = max(np.abs(t[..., 1:]).max() for t in terms)
+        d = np.abs(sum(terms)).max()
+        scale = max(np.abs(t).max() for t in terms)
         return float(d / scale)
 
     rel_ic = divergence(state)
@@ -278,8 +272,7 @@ def _worker(system: str, consistent_imm: bool, ny: int) -> None:
         #   same residual *while* the solve still imposes chi-momentum
         #   is unstable (the ``_imm_iteration`` docs).
         #
-        # Interior rows and the k = 0 plane excluded, like the
-        # divergence measure.
+        # Interior rows: the wall rows hold the boundary conditions.
         nz, nx = params.res.nz, params.res.nx
         s = np.asarray(stepped)[:, :, : nz - 1, : nx // 2]
         D1 = np.asarray(flow.D1.dense)
@@ -302,35 +295,14 @@ def _worker(system: str, consistent_imm: bool, ny: int) -> None:
             return f / dt - cw * nu * visc
 
         num = max(
-            np.abs(h_tilde(d))[1:-1, :, 1:].max()
-            for d in (1j * kx * q, 1j * kz * q)
+            np.abs(h_tilde(d))[1:-1].max() for d in (1j * kx * q, 1j * kz * q)
         )
-        den = max(np.abs(h_tilde(s[i]))[1:-1, :, 1:].max() for i in (0, 2))
+        den = max(np.abs(h_tilde(s[i]))[1:-1].max() for i in (0, 2))
         r_chi = num / den
         print(f"CHI-MOM relocation = {r_chi:.6e}", flush=True)
 
     print(f"RESULT {rel:.6e}", flush=True)
     assert rel_ic < 1e-12, f"IC is not divergence-free: {rel_ic:.2e}"
-
-
-def _worker_pipe_accepts() -> None:
-    """``res.consistent_imm`` must be settable on the pipe."""
-    from dnsjax.parameters import (
-        Parameters,
-        Physics,
-        Resolution,
-        update_parameters,
-        validate_parameters,
-    )
-
-    update_parameters(
-        Parameters(
-            phys=Physics(system="pipe", re=3000.0),
-            res=Resolution(consistent_imm=True),
-        )
-    )
-    validate_parameters()  # must not raise
-    print("RESULT accepted", flush=True)
 
 
 # ── orchestrator ─────────────────────────────────────────────────────
@@ -402,15 +374,6 @@ def main(ny: int) -> None:
         print(f"FAIL {label}: {reason}", flush=True)
         failures.append((label, reason))
 
-    print("\n--- pipe accepts the flag ---", flush=True)
-    ok, err, _ = _run("pipe accepts", ["--pipe-accepts"])
-    if ok:
-        print("PASS pipe accepts res.consistent_imm")
-        passed += 1
-    else:
-        print(f"FAIL pipe accepts: {err}", flush=True)
-        failures.append(("pipe accepts", err))
-
     sys.exit(report(passed, failures))
 
 
@@ -419,12 +382,9 @@ if __name__ == "__main__":
     parser.add_argument("--worker", action="store_true")
     parser.add_argument("--system")
     parser.add_argument("--consistent-imm", action="store_true")
-    parser.add_argument("--pipe-accepts", action="store_true")
     parser.add_argument("--ny", type=int, default=NY)
     args = parser.parse_args()
-    if args.pipe_accepts:
-        _worker_pipe_accepts()
-    elif args.worker:
+    if args.worker:
         _worker(args.system, args.consistent_imm, args.ny)
     else:
         main(args.ny)

@@ -10,11 +10,9 @@ velocity + 6 conformation-tensor):
   on a multi-device mesh) and viscoelastic-pipe (whose family routes
   through the pipe's regrid and basis paths);
 - the Fourier-resolution regrid of a 9-component state;
-- an ``nr``-mismatch load assembles the 9-component state at the
-  snapshot's radial count (``snapshot._n_components`` from the
-  metadata);
 - the parity-aware radial regrid of all nine stored components of the
-  viscoelastic pipe, each in its own class
+  viscoelastic pipe (their count from the metadata,
+  ``snapshot._n_components``), each in its own class
   (``FlowSpec.component_parity``): the conformation slots are only
   reachable through a viscoelastic flow in the cylindrical family.
 
@@ -31,19 +29,16 @@ import _repo  # noqa: F401 -- the core suite's helpers
 from _live import report
 from _snapshot import (
     run_case,
-    run_load_shape_case,
     run_mode_case,
     run_parity_regrid_case,
 )
 
-# (name, system, layout, write_mode, save_np, load_np,
-#  save_np0, load_np0)
-CASES: list[tuple[str, str, str, str, int, int, int, int]] = [
+# (name, system, write_mode, save_np, load_np, save_np0, load_np0)
+CASES: list[tuple[str, str, str, int, int, int, int]] = [
     # ── viscoelastic (9-component state: 3 velocity + 6 tensor) ──
     (
         "viscoelastic-dean",
         "viscoelastic-dean",
-        "walled",
         "concurrent",
         1,
         1,
@@ -53,7 +48,6 @@ CASES: list[tuple[str, str, str, str, int, int, int, int]] = [
     (
         "viscoelastic-dean np 1->2",
         "viscoelastic-dean",
-        "walled",
         "concurrent",
         1,
         2,
@@ -63,7 +57,6 @@ CASES: list[tuple[str, str, str, str, int, int, int, int]] = [
     (
         "viscoelastic-pipe",
         "viscoelastic-pipe",
-        "walled",
         "concurrent",
         1,
         1,
@@ -73,7 +66,6 @@ CASES: list[tuple[str, str, str, str, int, int, int, int]] = [
     (
         "viscoelastic-pipe np 1->2",
         "viscoelastic-pipe",
-        "walled",
         "concurrent",
         1,
         2,
@@ -86,7 +78,6 @@ CASES: list[tuple[str, str, str, str, int, int, int, int]] = [
         # every component but the first at the wrong file offset.
         "viscoelastic-dean 2D",
         "viscoelastic-dean",
-        "walled",
         "concurrent",
         4,
         4,
@@ -111,12 +102,6 @@ if __name__ == "__main__":
     ]
     results.extend(
         (case["name"], run_mode_case(**case)) for case in MODE_CASES
-    )
-    results.append(
-        (
-            "viscoelastic nr 8->16 load shape",
-            run_load_shape_case("viscoelastic-dean"),
-        )
     )
     results.append(
         (

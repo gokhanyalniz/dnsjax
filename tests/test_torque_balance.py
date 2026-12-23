@@ -33,12 +33,11 @@ on vanishing torques; ``tau'_th,i`` is constant to ``TOL_STEADY`` over
 the last ``T_STEADY`` time units; and the relative gap of the balance
 is below ``TOL_TORQUE``.
 
-No other test reads the torque columns.  The energy input ``I`` is
-formed from the same wall derivative, and ``tests/test_energy_budget.py``
-pins it, but not the columns as written: a slip in one wall's column
-(sign, scale, wall index) fails here alone.  A factor common to both
-columns passes.  A change of the mean-mode dynamics that breaks the
-conservation of angular momentum fails too.
+``tests/test_dense_step.py`` compares the torque columns of one state
+with its own dense evaluation; here a run writes them, and a slip in one
+wall's column (sign, scale, wall index) breaks the balance.  A factor
+common to both columns passes.  A change of the mean-mode dynamics that
+breaks the conservation of angular momentum fails too.
 
 Run: ``uv run python tests/test_torque_balance.py`` (about a minute).
 

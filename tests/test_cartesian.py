@@ -2,20 +2,15 @@ r"""Unit tests for the Cartesian geometry operators.
 
 Tests cover:
 
-1. ``_lk_matvec`` matches a NumPy reference on CGL and custom grids.
-2. ``_hk_minus_matvec`` matches a NumPy reference.
-3. ``get_norm2`` matches a manual Parseval/quadrature sum.
-4. Pallas band-vs-dense parity: the ``_build_{Lk,Hk,Lk_dir}_band_gpu``
+1. Pallas band-vs-dense parity: the ``_build_{Lk,Hk,Lk_dir}_band_gpu``
    banded storage equals ``banded(dense)``, and the no-pivot banded
    solve equals the dense solve.
-5. The two algebraic identities the ``res.consistent_imm``
-   `$v$`-`$\omega_y$` scheme rests on: the reconstruction of
-   `$(u, w)$` from `$(D_1 v, \omega_y)$` is exactly solenoidal, and
-   the source projections annihilate a discrete gradient exactly.
-6. The wall-normal stencil (``solver.wall_normal_matvec``):
+2. The wall-normal stencil (``solver.wall_normal_matvec``):
    ``fd.stencil_decomposition`` drops only zeros, at the interior
    widths; the stencil path of ``apply_y_matrix`` equals the dense
    GEMM in every layout; and a ``YMatrix`` refuses ``np.asarray``.
+
+What a step does with these operators: ``test_dense_step.py``.
 
 Run as a script via ``uv run python tests/test_cartesian.py``.
 """
@@ -23,7 +18,6 @@ Run as a script via ``uv run python tests/test_cartesian.py``.
 from __future__ import annotations
 
 import sys
-from types import SimpleNamespace
 
 # Select the JAX backend from --dist.platform (default cpu) and enable
 # float64 before importing any dnsjax module that captures the platform
@@ -34,7 +28,6 @@ from dnsjax.bootstrap import (
     platform_from_argv,
 )
 from dnsjax.parameters import (
-    derived_params,
     params,
 )
 
@@ -61,7 +54,6 @@ from dnsjax.fd import (  # noqa: E402
     stencil_decomposition,
     tanh_two_sided_grid,
 )
-from dnsjax.geometries.wall_bounded import get_norm2  # noqa: E402
 from dnsjax.geometries.wall_bounded._base import (  # noqa: E402
     YMatrix,
     _stencil_apply,
@@ -70,15 +62,12 @@ from dnsjax.geometries.wall_bounded._base import (  # noqa: E402
 from dnsjax.geometries.wall_bounded._cartesian_primitive_imm import (  # noqa: E402
     _build_Lk_band_gpu,
     _build_Lk_dense_gpu,
-    _lk_matvec,
 )
 from dnsjax.geometries.wall_bounded.cartesian import (  # noqa: E402
     _build_Hk_band_gpu,
     _build_Hk_dense_gpu,
     _build_Lk_dir_band_gpu,
     _build_Lk_dir_dense_gpu,
-    _hk_minus_matvec,
-    build_cartesian_grid,
     fourier,
 )
 from dnsjax.sharding import sharding  # noqa: E402
@@ -92,169 +81,7 @@ from dnsjax.solvers import (  # noqa: E402
 # ── helpers ──────────────────────────────────────────────────────────
 
 
-def _build_Lk_reference(
-    k2_val: float, D1: np.ndarray, D2: np.ndarray
-) -> np.ndarray:
-    r"""Build single-mode `$L_k$` (Neumann-BC Laplacian) in NumPy."""
-    Ny = D2.shape[0]
-    Lk = D2.copy() - k2_val * np.eye(Ny)
-    Lk[0, :] = D1[0, :]
-    if k2_val == 0.0:
-        Lk[-1, :] = 0.0
-        Lk[-1, -1] = 1.0
-    else:
-        Lk[-1, :] = D1[-1, :]
-    return Lk
-
-
-def _build_Hk_minus_reference(
-    k2_val: float,
-    D2: np.ndarray,
-    dt: float,
-    c: float,
-    nu: float,
-) -> np.ndarray:
-    r"""Build single-mode `$H_k^-$` (explicit Helmholtz) in NumPy."""
-    Ny = D2.shape[0]
-    eye = np.eye(Ny)
-    Hk_minus = (1.0 / dt) * eye + (1.0 - c) * nu * (D2 - k2_val * eye)
-    Hk_minus[0, :] = eye[0, :]
-    Hk_minus[-1, :] = eye[-1, :]
-    return Hk_minus
-
-
-def _perturbed_cgl_grid(Ny: int, seed: int = 42) -> np.ndarray:
-    """Monotonically increasing non-uniform grid on [-1, 1]."""
-    rng = np.random.default_rng(seed)
-    pts = np.sort(rng.uniform(-1, 1, Ny))
-    pts[0] = -1.0
-    pts[-1] = 1.0
-    return pts
-
-
 # ── tests ────────────────────────────────────────────────────────────
-
-
-def test_lk_matvec_matches_reference() -> None:
-    r"""``_lk_matvec`` matches reference `$L_k u$` from D1/D2."""
-    Ny, p = 17, 4
-    y = -jnp.cos(jnp.arange(Ny) * jnp.pi / (Ny - 1))
-    D1, D2 = build_diff_matrices(y, p)
-
-    flow_ = SimpleNamespace(D2=D2, D1_bnd=D1[[0, -1], :])
-
-    rng = np.random.default_rng(30)
-    for kz, kx in [(0.0, 0.0), (0.0, 1.7), (2.0, 3.0)]:
-        k2_val = kx**2 + kz**2
-        Lk = _build_Lk_reference(k2_val, np.asarray(D1), np.asarray(D2))
-        u = rng.standard_normal(Ny) + 1j * rng.standard_normal(Ny)
-        ref = Lk @ u
-
-        u_j = jnp.asarray(u)[:, None, None]
-        fourier_ = SimpleNamespace(
-            k2=jnp.asarray([[[k2_val]]]),
-            mean_mask=jnp.asarray([[[k2_val]]]) == 0.0,
-        )
-        got = np.asarray(_lk_matvec(u_j, flow_, fourier_))[:, 0, 0]
-        assert_allclose(
-            got,
-            ref,
-            atol=1e-10,
-            rtol=1e-10,
-            err_msg=f"kz={kz}, kx={kx}",
-        )
-
-
-def test_hk_minus_matvec_matches_reference() -> None:
-    r"""``_hk_minus_matvec`` matches reference `$H_k^- u$` from D2."""
-    Ny, p = 17, 4
-    dt = params.step.dt
-    c = params.step.implicitness
-    nu = 1.0 / params.phys.re
-    y = -jnp.cos(jnp.arange(Ny) * jnp.pi / (Ny - 1))
-    _, D2 = build_diff_matrices(y, p)
-
-    flow_ = SimpleNamespace(D2=D2, dt=jnp.asarray(dt))
-
-    rng = np.random.default_rng(40)
-    for kz, kx in [(0.0, 0.0), (0.0, 1.7), (2.0, 3.0)]:
-        k2_val = kx**2 + kz**2
-        Hk_minus = _build_Hk_minus_reference(k2_val, np.asarray(D2), dt, c, nu)
-        u = rng.standard_normal(Ny) + 1j * rng.standard_normal(Ny)
-        ref = Hk_minus @ u
-
-        u_j = jnp.asarray(u)[:, None, None]
-        fourier_ = SimpleNamespace(k2=jnp.asarray([[[k2_val]]]))
-        got = np.asarray(_hk_minus_matvec(u_j, flow_, fourier_))[:, 0, 0]
-        assert_allclose(
-            got,
-            ref,
-            atol=1e-10,
-            rtol=1e-10,
-            err_msg=f"kz={kz}, kx={kx}",
-        )
-
-
-def test_lk_matvec_on_custom_grid() -> None:
-    r"""``_lk_matvec`` matches reference on a non-CGL grid."""
-    Ny, p = 17, 4
-    y_np = _perturbed_cgl_grid(Ny)
-    y = jnp.asarray(y_np, dtype=jnp.float64)
-    D1, D2 = build_diff_matrices(y, p)
-
-    flow_ = SimpleNamespace(D2=D2, D1_bnd=D1[[0, -1], :])
-
-    rng = np.random.default_rng(50)
-    for kz, kx in [(0.0, 0.0), (0.0, 1.7), (2.0, 3.0)]:
-        k2_val = kx**2 + kz**2
-        Lk = _build_Lk_reference(k2_val, np.asarray(D1), np.asarray(D2))
-        u = rng.standard_normal(Ny) + 1j * rng.standard_normal(Ny)
-        ref = Lk @ u
-
-        u_j = jnp.asarray(u)[:, None, None]
-        fourier_ = SimpleNamespace(
-            k2=jnp.asarray([[[k2_val]]]),
-            mean_mask=jnp.asarray([[[k2_val]]]) == 0.0,
-        )
-        got = np.asarray(_lk_matvec(u_j, flow_, fourier_))[:, 0, 0]
-        assert_allclose(
-            got,
-            ref,
-            atol=1e-10,
-            rtol=1e-10,
-            err_msg=f"kz={kz}, kx={kx}",
-        )
-
-
-def test_get_norm2_cartesian() -> None:
-    r"""``get_norm2`` matches a manual Parseval/quadrature sum.
-
-    Pins the spectral contraction: sum `$|u|^2$` over components and the
-    two periodic wavenumber axes with the real-FFT multiplicity
-    ``k_metric``, integrate over `$y$` with the CGL quadrature weights,
-    and normalize by ``derived_params.volume_fac``.
-    """
-    Ny = params.res.ny
-    Nkz = params.res.nz - 1
-    Nkx = params.res.nx // 2
-
-    _, _, _, y_weights = build_cartesian_grid(Ny, params.res.fd_order)
-
-    rng = np.random.default_rng(80)
-    s_shape = (3, Ny, Nkz, Nkx)
-    state_np = rng.standard_normal(s_shape) + 1j * rng.standard_normal(s_shape)
-    state = jnp.asarray(state_np)
-
-    k_metric = fourier.k_metric
-    got = float(get_norm2(state, k_metric, y_weights))
-
-    # Manual reference mirroring ``get_inprod`` in _base.py.
-    k_metric_np = np.asarray(k_metric)
-    y_w_np = np.asarray(y_weights)
-    integrand = (np.abs(state_np) ** 2 * k_metric_np).sum(axis=(0, 2, 3))
-    ref = float(y_w_np @ integrand) / derived_params.volume_fac
-
-    assert_allclose(got, ref, atol=1e-12, err_msg="get_norm2 (cartesian)")
 
 
 def test_measured_band_half_width() -> None:
@@ -358,84 +185,6 @@ def _check_band_vs_dense(D1: Array, D2: Array, p: int) -> None:
             atol=1e-9,
             rtol=1e-9,
         )
-
-
-def test_vw_reconstruction_is_exactly_solenoidal() -> None:
-    r"""The `$v$`-`$\omega_y$` reconstruction zeroes the divergence.
-
-    The identity ``res.consistent_imm`` rests on
-    (:func:`~dnsjax.geometries.wall_bounded.cartesian._imm_iteration_vw`):
-    for any `$v$` and `$\omega_y$`, the stage-7 reconstruction of
-    `$(u, w)$` (``cartesian._from_solver``) satisfies
-    `$i k_x u + D_1 v + i k_z w = 0$` at **every** row -- walls
-    included -- as algebra, so in floating point the residual is a few
-    ulps and does not care about the grid, the operator or the
-    wavenumber.  Checked with the production `$D_1$` (the same object
-    the divergence diagnostic uses) on random data, including the
-    `$k_x = 0$` and `$k_z = 0$` lines, where a route that recovered
-    one component from continuity alone would have been singular.
-    """
-    Ny = params.res.ny
-    y = -np.cos(np.arange(Ny) * np.pi / (Ny - 1))
-    D1, _ = build_diff_matrices(y, params.res.fd_order)
-    rng = np.random.default_rng(3)
-
-    for kx, kz in ((1.0, 0.0), (0.0, 2.5), (3.0, -4.0), (0.05, 0.05)):
-        k2 = kx * kx + kz * kz
-        v = rng.standard_normal(Ny) + 1j * rng.standard_normal(Ny)
-        om = rng.standard_normal(Ny) + 1j * rng.standard_normal(Ny)
-        dy_v = D1 @ v
-        u = 1j * (kx * dy_v - kz * om) / k2
-        w = 1j * (kz * dy_v + kx * om) / k2
-
-        div = 1j * kx * u + dy_v + 1j * kz * w
-        scale = max(np.abs(t).max() for t in (1j * kx * u, dy_v, 1j * kz * w))
-        assert np.abs(div).max() < 100 * np.finfo(float).eps * scale, (
-            kx,
-            kz,
-            np.abs(div).max() / scale,
-        )
-
-        # The round trip is exact too: the reconstruction reproduces
-        # the vorticity it was built from.
-        assert_allclose(1j * kz * u - 1j * kx * w, om, rtol=1e-13)
-
-        # Condition number exactly 1 (M^H M = k^2 I), so the only
-        # amplification is the uniform 1/sqrt(k2).
-        M = np.array([[1j * kx, 1j * kz], [1j * kz, -1j * kx]])
-        assert_allclose(M.conj().T @ M, k2 * np.eye(2), atol=1e-13)
-
-
-def test_vw_source_projections_kill_gradients() -> None:
-    r"""`$S_\varphi$` and `$S_\omega$` annihilate a discrete gradient.
-
-    This is the discrete pressure elimination of the
-    `$v$`-`$\omega_y$` scheme, and it is *exact* -- not exact-up-to-
-    truncation -- because the per-mode scalar `$k^2$` commutes with
-    `$D_1$`.  Applying the two projections to the gradient of an
-    arbitrary field `$q$`, `$(i k_x q,\; D_1 q,\; i k_z q)$`, must
-    give zero to round-off with the direct-fit `$D_2$` in play (the
-    primitive scheme's elimination, by contrast, leaves the
-    `$(D_2 - D_1^2)$` and `$[D_1, D_2]$` obstruction).
-    """
-    Ny = params.res.ny
-    y = -np.cos(np.arange(Ny) * np.pi / (Ny - 1))
-    D1, _ = build_diff_matrices(y, params.res.fd_order)
-    rng = np.random.default_rng(5)
-
-    for kx, kz in ((1.0, 0.0), (0.0, 2.5), (3.0, -4.0)):
-        k2 = kx * kx + kz * kz
-        q = rng.standard_normal(Ny) + 1j * rng.standard_normal(Ny)
-        n_u, n_v, n_w = 1j * kx * q, D1 @ q, 1j * kz * q
-
-        s_phi = -k2 * n_v - D1 @ (1j * kx * n_u + 1j * kz * n_w)
-        s_om = 1j * kz * n_u - 1j * kx * n_w
-
-        # Both residuals are normalized by the size of the terms that
-        # cancel; a component-wise scale would vanish on the k_x = 0
-        # and k_z = 0 lines, which are exactly the ones worth testing.
-        assert np.abs(s_phi).max() < 1e-12 * k2 * np.abs(n_v).max(), (kx, kz)
-        assert np.abs(s_om).max() < 1e-12 * k2 * np.abs(q).max(), (kx, kz)
 
 
 def _recompose(

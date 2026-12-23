@@ -19,7 +19,9 @@ row is a dict: ``name``, the CLI ``args`` (naming the flow with
 4. every numeric value on the final summary line is finite (NaN/Inf
    print as ``nan``/``inf``).
 
-The exit code is the runners' own check.
+:func:`launch_command` builds a row's command, :func:`run_to_end` runs
+it and requires exit code 0, :func:`base_parser` holds the options both
+scripts take.
 """
 
 from __future__ import annotations
@@ -28,9 +30,10 @@ import argparse
 import math
 import re
 import subprocess
+import sys
 from collections.abc import Callable
 
-from _live import report
+from _live import report, run_live
 
 # Default time-stepping ``corrector_tolerance`` (TimeStepping model
 # default; the subprocesses run in temp dirs, so no parameters.toml).
@@ -58,6 +61,103 @@ def res_flags(row_args: list[str], nx: str, ny: str, nz: str) -> list[str]:
     if spec_for(system).geometry in ("cylindrical", "annular"):
         return ["--res.nz", nx, "--res.nr", ny, "--res.ntheta", nz]
     return ["--res.nx", nx, "--res.ny", ny, "--res.nz", nz]
+
+
+def launch_command(
+    row: dict, args: argparse.Namespace, dt: float, start: list[str]
+) -> list[str]:
+    """The ``mpirun ... -m dnsjax`` command of one row.
+
+    *start* selects the initial state.  The row keys ``force_np``,
+    ``force_np0``, ``res``, ``oversubscribe``, ``max_sim_time``,
+    ``it_stats`` and ``check_laminarization`` override the suite's
+    defaults.  The laminarization check is off unless the row keeps it: a
+    decaying transient must not cut the run short before
+    ``max_sim_time``.
+    """
+    np_count = row.get("force_np", args.np)
+    np0 = row.get("force_np0", args.np0)
+    res = row.get("res", {})
+    nx, ny, nz = (str(res.get(axis, args.res)) for axis in ("nx", "ny", "nz"))
+    command = ["mpirun"]
+    if row.get("oversubscribe"):
+        command.append("--oversubscribe")
+    command += ["-np", str(np_count), sys.executable, "-m", "dnsjax"]
+    options = {
+        "dist.platform": args.platform,
+        "dist.np0": np0,
+        "dist.np1": np_count // np0,
+        "step.dt": dt,
+        "stop.max_sim_time": row.get("max_sim_time", args.max_sim_time),
+        "outs.it_stats": row.get("it_stats", args.it_stats),
+        "stop.check_laminarization": row.get("check_laminarization", False),
+    }
+    for name, value in options.items():
+        command += [f"--{name}", str(value)]
+    command += [*start, *res_flags(row["args"], nx, ny, nz)]
+    return command + row["args"]
+
+
+def show_output(name: str, result: subprocess.CompletedProcess) -> None:
+    """Print the end of a failed run's two streams."""
+    print(f"  FAIL  {name}: exit code {result.returncode}")
+    print(result.stdout[-2000:] if result.stdout else "(no stdout)")
+    print(result.stderr[-2000:] if result.stderr else "(no stderr)")
+
+
+def run_to_end(
+    name: str, command: list[str], timeout: float, workdir: str
+) -> subprocess.CompletedProcess:
+    """Run *command* in *workdir*; an exit code other than 0 fails."""
+    result = run_live(command, timeout=timeout, cwd=workdir)
+    if result.returncode != 0:
+        show_output(name, result)
+        raise AssertionError(f"{name} exited with code {result.returncode}")
+    return result
+
+
+def base_parser(description: str, max_sim_time: float):
+    """The options both smoke scripts take."""
+    from dnsjax.bootstrap import _VALID_PLATFORMS
+
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument(
+        "--np", type=int, default=1, help="Number of devices (mpirun -np)"
+    )
+    parser.add_argument(
+        "--np0",
+        type=int,
+        default=1,
+        help="np0 mesh axis (wall-normal / kz split)",
+    )
+    parser.add_argument(
+        "--dist.platform",
+        dest="platform",
+        default="cpu",
+        choices=_VALID_PLATFORMS,
+        help="JAX backend forwarded to each `python -m dnsjax` child "
+        "(default cpu).  Use cuda to run the suite on GPU(s).",
+    )
+    parser.add_argument(
+        "--res", type=int, default=32, help="Cubic resolution nx=ny=nz"
+    )
+    parser.add_argument("--max-sim-time", type=float, default=max_sim_time)
+    parser.add_argument("--dt", type=float, default=0.01)
+    parser.add_argument("--amplitude", type=float, default=0.1)
+    parser.add_argument("--it-stats", type=int, default=10)
+    parser.add_argument(
+        "--systems",
+        nargs="*",
+        default=None,
+        help="Subset of system names to run (default: all)",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=600.0,
+        help="Per-system subprocess timeout in seconds",
+    )
+    return parser
 
 
 def final_summary_line(stdout: str) -> str | None:

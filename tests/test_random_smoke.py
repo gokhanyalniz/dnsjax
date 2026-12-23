@@ -28,9 +28,6 @@ it is built and why):
   precedence in ``__main__.py``), and the chunked RHS inverse transform
   of ``rhs.get_nonlin`` steps through the jitted stepper
   (``--solver.rhs_transform_chunks 2``).
-- ``plane-couette-gemm``, ``pipe-gemm``, ``taylor-couette-gemm``: the
-  dense wall-normal GEMM, the GPU path and the reference, steps
-  (``--solver.wall_normal_matvec dense``; CPU defaults to the stencil).
 - ``pipe-half-tanh``: the pipe's one named non-CGL radial grid, whose
   weights take the positive-order composite rule
   (``fd.positive_quadrature``) no CGL entry reaches.
@@ -75,6 +72,8 @@ it is built and why):
   end in the solver's own non-finite guard, exit code 3 and one
   ``FATAL: non-finite ...`` line (the ``__main__`` module docstring),
   not a completed or uncontrolled run.
+- ``plane-couette-nonfinite-start``: an initial state whose energy
+  overflows ends the same way, before the first step.
 
 Transition to turbulence is **not** expected by the default ``t = 1``
 at this resolution and box: success is a clean integration, not
@@ -200,53 +199,6 @@ SYSTEMS: list[dict] = [
             "0.5",
             "--geo.lz",
             "5",
-        ],
-    },
-    # The GEMM rows, one per geometry; the two paths' agreement is
-    # pinned by test_wall_normal_matvec.py.
-    {
-        "name": "plane-couette-gemm",
-        "args": [
-            "--phys.system",
-            "plane-couette",
-            "--phys.re",
-            "330",
-            "--geo.lx",
-            "5",
-            "--geo.lz",
-            "5",
-            "--solver.wall_normal_matvec",
-            "dense",
-        ],
-    },
-    {
-        "name": "pipe-gemm",
-        "args": [
-            "--phys.system",
-            "pipe",
-            "--phys.re",
-            "1800",
-            "--geo.lz",
-            "5",
-            "--solver.wall_normal_matvec",
-            "dense",
-        ],
-    },
-    {
-        "name": "taylor-couette-gemm",
-        "args": [
-            "--phys.system",
-            "taylor-couette",
-            "--phys.re1",
-            "400",
-            "--phys.re2",
-            "-400",
-            "--geo.eta",
-            "0.5",
-            "--geo.lz",
-            "5",
-            "--solver.wall_normal_matvec",
-            "dense",
         ],
     },
     {
@@ -669,7 +621,7 @@ SYSTEMS: list[dict] = [
         # likely detector; max_sim_time is only the safety ceiling.
         # force_np = 1 keeps the mpirun exit-code propagation exact.
         "name": "kolmogorov-nan-guard",
-        "expect_nonfinite_abort": True,
+        "expect_nonfinite_abort": "non-finite",
         "force_np": 1,
         "force_dt": 1.0,
         "max_sim_time": 1000.0,
@@ -687,6 +639,20 @@ SYSTEMS: list[dict] = [
             "cnab2",
             "--outs.nbuffer",
             "10",
+        ],
+    },
+    {
+        # A finite initial state whose energy overflows: refused before
+        # the first step, so no snapshot of it is written.
+        "name": "plane-couette-nonfinite-start",
+        "expect_nonfinite_abort": "non-finite initial statistic",
+        "force_np": 1,
+        "res": {"nx": 8, "ny": 17, "nz": 8},
+        "args": [
+            "--phys.system",
+            "plane-couette",
+            "--init.random_amplitude",
+            "1e200",
         ],
     },
 ]

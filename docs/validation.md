@@ -92,9 +92,10 @@ map to them as follows.
 
 | Claim | Pinned by |
 |---|---|
+| The time step under both influence-matrix and both time schemes, its right-hand side, every `stats.dat` column, the CFL numbers and the static pressure solve the stated discrete equations to round-off, in every wall-bounded core flow | `tests/test_dense_step.py` |
 | A stepped state's discrete divergence is round-off at any resolution | `tests/test_imm_continuity.py` |
-| The default formulation is second order in time in all three wall-bounded geometries, and beats the primitive one in absolute error *and* decay rate | `tests/test_temporal_order.py` |
-| Second-order temporal convergence, fixed and variable step | `tests/test_temporal_order.py` |
+| The default formulation is second order in time under both schemes in all three wall-bounded geometries, and beats the primitive one in absolute error *and* decay rate | `tests/test_temporal_order.py` |
+| Both schemes stay second order over a sequence of changing time steps (plane Couette; Kolmogorov under `cnab2`) | `tests/test_temporal_order.py` |
 | The default off-centred Crank–Nicolson weight stays second order, as accurate as the trapezoidal rule to within 25 % | `tests/test_temporal_order.py` |
 | $dE/dt = I - D$ closes to truncation order, pressure-gradient work included | `tests/test_energy_budget.py` |
 | Taylor–Couette's wall-torque columns satisfy the steady angular-momentum balance between the two cylinders, in Taylor vortices | `tests/test_torque_balance.py` |
@@ -106,7 +107,7 @@ map to them as follows.
 | The banded kernel's adjoint matches the portable sweep's own autodiff, and composes through the solve's `shard_map` on one device | `tests/test_banded_solver.py` |
 | Triton lowering does not regress on GPU-less machines | `tests/test_banded_solver.py` (CUDA-lowering rows) |
 | The whole time step lowers for CUDA with its Triton kernels, every core wall-bounded geometry and both schemes, on one device and on a `(2, 2)` mesh | `tests/test_cuda_lowering.py` |
-| Per-geometry operators and matvecs match independent NumPy constructions | `tests/test_cartesian.py`, `tests/test_cylindrical.py`, `tests/test_annular.py` |
+| Banded storage, stencils and parity-reduced matrices match their dense or full-grid forms, per geometry | `tests/test_cartesian.py`, `tests/test_cylindrical.py`, `tests/test_annular.py` |
 | Snapshots round-trip, resume across any device count, and carry lineage; a resume continues the uninterrupted run to round-off, under `cnab2` and on the pipe too, where the snapshot holds what the solver carries beside the velocity | `tests/test_snapshot.py`, `tests/test_resume.py` |
 | `dnsjax-info` extracts a snapshot's two JSON members alone, and its raw view is the stored metadata byte for byte | `tests/test_snapshot_info.py`, `tests/test_snapshot.py` |
 | Host-built arrays reach the devices without JAX's cross-process gather, at setup, in every flow family | `tests/test_host_placement.py` |

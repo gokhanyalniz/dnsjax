@@ -49,9 +49,9 @@ from pathlib import Path
 
 sys.stdout.reconfigure(line_buffering=True)
 
-from dnsjax import bootstrap  # noqa: E402
+from _param_surface import check, finish  # noqa: E402
 
-FAILURES: list[str] = []
+from dnsjax import bootstrap  # noqa: E402
 
 _VARS = (
     "MPITRAMPOLINE_LIB",
@@ -106,13 +106,6 @@ _OMPI = {
 def _in_range(port: str) -> bool:
     """Is *port* inside the ephemeral range every seed maps into?"""
     return 65535 - 2**12 < int(port) <= 65535
-
-
-def check(cond: bool, label: str, detail: object = "") -> None:
-    status = "ok" if cond else "FAIL"
-    print(f"[{status}] {label}" + (f" -- {detail}" if not cond else ""))
-    if not cond:
-        FAILURES.append(label)
 
 
 @contextlib.contextmanager
@@ -877,13 +870,7 @@ def main() -> int:
     case_runtime_timeouts()
     case_cpu_collectives()
 
-    if FAILURES:
-        print(f"\n{len(FAILURES)} failure(s):")
-        for f in FAILURES:
-            print(f"  - {f}")
-        return 1
-    print("\nAll bootstrap tests passed.")
-    return 0
+    return finish("bootstrap")
 
 
 if __name__ == "__main__":

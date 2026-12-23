@@ -120,8 +120,8 @@ def parse_cli(description: str) -> argparse.Namespace | None:
     ap.add_argument(
         "--budget",
         type=int,
-        default=60,
-        help="stop.max_wall_time in seconds (default 60)",
+        default=25,
+        help="stop.max_wall_time in seconds (default 25)",
     )
     ap.add_argument(
         "--skew",

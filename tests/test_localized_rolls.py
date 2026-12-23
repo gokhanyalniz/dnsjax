@@ -7,7 +7,9 @@ Builds the deterministic streamwise-localized-rolls IC
 cannot -- without time-stepping -- plus, in the same subprocess (no
 extra launch), the divergence guard on the random-field IC
 (``dnsjax.ic.random_field``, the default start mode: a machine-zero
-relative divergence over the whole field, ``RAND_DIV_TOL``).  The workers:
+relative divergence over the whole field, ``RAND_DIV_TOL``) and, with
+walls, the shape that IC promises: mode norms that fall with the
+smoothness and, in the pipe, regularity at the axis.  The workers:
 ``tests/_localized_rolls.py``, which the lab's flows share
 (``lab/tests/test_localized_rolls.py``).  The checks:
 
@@ -29,7 +31,7 @@ relative divergence over the whole field, ``RAND_DIV_TOL``).  The workers:
   "Mean-free by construction" note in :mod:`dnsjax.ic.localized_rolls`);
   checked at a box whose ``L / wavelength`` is not an integer, the only
   regime in which the roll factors have a DC bin to leak;
-- a **loose truncation-level discrete-divergence bound** (the analytic
+- a **truncation-level discrete-divergence bound** (the analytic
   profiles are continuously divergence-free; the discrete divergence is
   only FD-truncation-sized and is projected out by the first corrector
   step at run start): Cartesian and the ``m0 = 1`` pipe are

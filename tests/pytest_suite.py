@@ -24,8 +24,8 @@ from _bridge import MPI, NO_MPI_ONLY, SLOW, Row, script_test  # noqa: E402
 # the full run), ``test_driving`` (the always-run unit half + the slow
 # full run, which launches no mpirun: hence no NO_MPI_ONLY on the unit
 # row, or the fast tiers would never run it), ``test_transient_growth``
-# (offline ``--fast`` structure checks + the slow full run with the
-# published values), ``test_run_status`` (the ``--no-mpi`` tiers + the
+# (offline ``--fast`` structure checks + the slow ``--published``
+# values, disjoint), ``test_run_status`` (the ``--no-mpi`` tiers + the
 # ``--mpi-only`` one, disjoint), and ``test_laminar_smoke``
 # (single-device + the ``--np 2`` mesh row, its reason at that entry).
 _SCRIPTS: list[Row] = [
@@ -43,6 +43,9 @@ _SCRIPTS: list[Row] = [
     # executed; no GPU, no mpirun.
     ("test_cuda_lowering.py", (), (), 1800),
     ("test_cylindrical.py", (), (), 1800),
+    # In-process (forced CPU device) workers, three at once; each
+    # compiles both steppers and the right-hand side.  No mpirun.
+    ("test_dense_step.py", (), (), 1800),
     # Offline (no mpirun), but it steps the solver in six subprocesses
     # (one step each, ten on the pipe), so it is a slow row.
     ("test_imm_continuity.py", (), SLOW, 3600),
@@ -111,8 +114,8 @@ _SCRIPTS: list[Row] = [
     ("test_seeding.py", (), MPI, 1800),
     ("test_resume.py", (), MPI + SLOW, 3600),
     ("test_rolls_smoke.py", (), MPI + SLOW, 3600),
-    ("test_transient_growth.py", (), SLOW, 3600),
-    # ~1.5 min: one solver run to its 60 s wall-clock budget on two
+    ("test_transient_growth.py", ("--published", "--slow"), SLOW, 3600),
+    # Half a minute: one solver run to its 25 s wall-clock budget on two
     # ranks -- not a SLOW row.
     ("test_wall_time_stop.py", (), MPI, 1800),
     # ~1.5 min: three short two-rank runs, each stopped on request.

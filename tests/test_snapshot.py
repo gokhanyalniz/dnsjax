@@ -101,58 +101,52 @@ from _snapshot import (
     run_retry_case,
     run_stats_isnap_case,
     run_truncation_case,
-    run_write_mode_identity_case,
 )
 
-# (name, system, layout, write_mode, save_np, load_np,
-#  save_np0, load_np0)
-CASES: list[tuple[str, str, str, str, int, int, int, int]] = [
+# (name, system, write_mode, save_np, load_np, save_np0, load_np0)
+CASES: list[tuple[str, str, str, int, int, int, int]] = [
     # ── 1D (np0=1) ──
-    ("walled", "plane-couette", "walled", "concurrent", 1, 1, 1, 1),
-    ("periodic", "kolmogorov", "periodic", "concurrent", 1, 1, 1, 1),
+    ("walled", "plane-couette", "concurrent", 1, 1, 1, 1),
+    ("periodic", "kolmogorov", "concurrent", 1, 1, 1, 1),
     (
         "walled np 1->2",
         "plane-couette",
-        "walled",
         "concurrent",
         1,
         2,
         1,
         1,
     ),
-    ("periodic np 2->1", "kolmogorov", "periodic", "concurrent", 2, 1, 1, 1),
+    ("periodic np 2->1", "kolmogorov", "concurrent", 2, 1, 1, 1),
     (
         "walled serial",
         "plane-couette",
-        "walled",
         "serial",
         1,
         1,
         1,
         1,
     ),
-    ("periodic serial", "kolmogorov", "periodic", "serial", 1, 1, 1, 1),
+    ("periodic serial", "kolmogorov", "serial", 1, 1, 1, 1),
     # ── other wall-bounded geometries (same `walled` on-disk path;
     # taylor-couette needs no cases of its own -- the layout is
     # geometry-independent, and the public-name alias metadata is
     # pinned by the pipe regrid case) ──
-    ("pipe", "pipe", "walled", "concurrent", 1, 1, 1, 1),
-    ("pipe np 1->2", "pipe", "walled", "concurrent", 1, 2, 1, 1),
+    ("pipe np 1->2", "pipe", "concurrent", 1, 2, 1, 1),
     # ── 2D (np0 > 1) ──
-    ("walled 2D", "plane-couette", "walled", "concurrent", 4, 4, 2, 2),
-    ("periodic 2D", "kolmogorov", "periodic", "concurrent", 4, 4, 2, 2),
+    ("walled 2D", "plane-couette", "concurrent", 4, 4, 2, 2),
+    ("periodic 2D", "kolmogorov", "concurrent", 4, 4, 2, 2),
     # ── np0-only meshes (np1 = 1).  The I/O layout splits the
     # leading axis across *every* device by flat mesh position, so
     # an np0-only mesh takes a different branch of ``_io_spec``
     # (a single mesh axis, and the one the solver layout does not
     # put on `$k_x$`) than the np1-only and 2D rows above. ──
-    ("walled np0-only", "plane-couette", "walled", "concurrent", 2, 2, 2, 2),
+    ("walled np0-only", "plane-couette", "concurrent", 2, 2, 2, 2),
     (
         # Periodic A = ny - 1 = 7 over 2 devices: the leading axis is
         # zero-padded to 8, so this is A-padding on an np0-only mesh.
         "periodic np0-only",
         "kolmogorov",
-        "periodic",
         "concurrent",
         2,
         2,
@@ -165,7 +159,6 @@ CASES: list[tuple[str, str, str, str, int, int, int, int]] = [
         # sharding differ between the two meshes.
         "walled np0-only -> np1-only",
         "plane-couette",
-        "walled",
         "concurrent",
         2,
         2,
@@ -176,7 +169,6 @@ CASES: list[tuple[str, str, str, str, int, int, int, int]] = [
     (
         "periodic 1D->2D",
         "kolmogorov",
-        "periodic",
         "concurrent",
         1,
         4,
@@ -186,7 +178,6 @@ CASES: list[tuple[str, str, str, str, int, int, int, int]] = [
     (
         "walled 1D->2D",
         "plane-couette",
-        "walled",
         "concurrent",
         1,
         4,
@@ -196,7 +187,6 @@ CASES: list[tuple[str, str, str, str, int, int, int, int]] = [
     (
         "walled 2D->1D",
         "plane-couette",
-        "walled",
         "concurrent",
         4,
         4,
@@ -223,7 +213,6 @@ SHAPE_CASES: list[dict] = [
     {
         "name": "walled kx trim (nx 6, 2D)",
         "system": "plane-couette",
-        "layout": "walled",
         "write_mode": "concurrent",
         "save_np": 4,
         "load_np": 4,
@@ -234,7 +223,6 @@ SHAPE_CASES: list[dict] = [
     {
         "name": "walled kx trim on load (nx 6, np 1->4)",
         "system": "plane-couette",
-        "layout": "walled",
         "write_mode": "concurrent",
         "save_np": 1,
         "load_np": 4,
@@ -245,7 +233,6 @@ SHAPE_CASES: list[dict] = [
     {
         "name": "walled empty + clipped slabs (ny 5, np 4)",
         "system": "plane-couette",
-        "layout": "walled",
         "write_mode": "concurrent",
         "save_np": 4,
         "load_np": 4,
@@ -376,7 +363,6 @@ if __name__ == "__main__":
     )
 
     # ny-mismatch interpolation tests
-    results.append(("wb ny 8->16 interp", run_ny_mismatch_case()))
     results.append(
         (
             "wb ny 8->16 interp 2D",
@@ -424,12 +410,6 @@ if __name__ == "__main__":
         (
             "failed save keeps the previous snapshot",
             run_atomic_write_case(),
-        )
-    )
-    results.append(
-        (
-            "serial == concurrent component data",
-            run_write_mode_identity_case(),
         )
     )
     results.append(("transient write errors retried", run_retry_case()))

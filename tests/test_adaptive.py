@@ -34,10 +34,10 @@ Pins the ``step.adaptive`` machinery end to end:
   the adapted dt).
 
 The plane-Couette case runs under both solver backends (pallas and
-dense), and each wall-bounded geometry also runs the legacy
-``res.consistent_imm = False`` scheme, whose ``dt``-dependent leaf set
-differs.  The workers and the leaf tables: ``tests/_adaptive.py``; the
-lab's flows have cases of their own, ``lab/tests/test_adaptive.py``.
+dense).  The legacy ``res.consistent_imm = False`` rebuild is compared
+with a dense solve in ``test_dense_step.py``.  The workers and the leaf
+table: ``tests/_adaptive.py``; the lab's flows have cases of their own,
+``lab/tests/test_adaptive.py``.
 
 Usage::
 
@@ -51,14 +51,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from _adaptive import (
-    CLOSURE_LEAVES,
-    DROPPED_LEAVES,
-    LEAVES,
-    run_unit_checks,
-    run_worker,
-    worker,
-)
+from _adaptive import LEAVES, run_unit_checks, run_worker, worker
 
 sys.stdout.reconfigure(line_buffering=True)
 
@@ -66,16 +59,12 @@ sys.stdout.reconfigure(line_buffering=True)
 CASES: dict[str, dict] = {
     "plane-couette": {
         "leaves": LEAVES["plane-couette"],
-        "closure": CLOSURE_LEAVES["plane-couette"],
-        "dropped": DROPPED_LEAVES["plane-couette"],
         "stepper": (
             "dnsjax.geometries.wall_bounded.cartesian:build_cartesian_stepper"
         ),
     },
     "pipe": {
         "leaves": LEAVES["pipe"],
-        "closure": CLOSURE_LEAVES["pipe"],
-        "dropped": DROPPED_LEAVES["pipe"],
         "stepper": (
             "dnsjax.geometries.wall_bounded.cylindrical"
             ":build_cylindrical_stepper"
@@ -83,8 +72,6 @@ CASES: dict[str, dict] = {
     },
     "taylor-couette": {
         "leaves": LEAVES["taylor-couette"],
-        "closure": CLOSURE_LEAVES["taylor-couette"],
-        "dropped": DROPPED_LEAVES["taylor-couette"],
         "stepper": (
             "dnsjax.geometries.wall_bounded.annular:build_annular_stepper"
         ),
@@ -93,7 +80,6 @@ CASES: dict[str, dict] = {
     },
     "kolmogorov": {
         "leaves": LEAVES["kolmogorov"],
-        "closure": CLOSURE_LEAVES["kolmogorov"],
         "stepper": (
             "dnsjax.geometries.triply_periodic.triply_periodic"
             ":build_triply_periodic_stepper"
@@ -115,9 +101,6 @@ def main() -> None:
         help="restrict to one or more systems (repeatable)",
     )
     parser.add_argument(
-        "--legacy-imm", action="store_true", help=argparse.SUPPRESS
-    )
-    parser.add_argument(
         "--unit-only",
         action="store_true",
         help="run only the JAX-free controller units",
@@ -125,9 +108,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.worker:
-        worker(
-            args.worker, args.backend, not args.legacy_imm, CASES[args.worker]
-        )
+        worker(args.worker, args.backend, CASES[args.worker])
         return
 
     run_unit_checks()
@@ -142,15 +123,8 @@ def main() -> None:
         # The dense backend shares the rebuild contract; one geometry
         # covers its DenseJAXSolver/from_factors path.
         cases.append(("plane-couette", "dense"))
-    # The legacy leaf set (pressure responses where the default carries
-    # wall-normal-velocity ones): one case per implementation.
-    cases += [
-        (s, "pallas", False)
-        for s in ("plane-couette", "taylor-couette", "pipe")
-        if s in systems
-    ]
-    for system, backend, *rest in cases:
-        run_worker(__file__, system, backend, rest[0] if rest else True)
+    for system, backend in cases:
+        run_worker(__file__, system, backend)
     print("\nAll adaptive-dt checks passed.")
 
 

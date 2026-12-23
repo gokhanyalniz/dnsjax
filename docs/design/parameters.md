@@ -98,9 +98,9 @@ legacy -> default:
 
 | flow | `ny = 25` | `ny = 97` |
 |---|---|---|
-| plane-couette | 2.4e-2 -> 2.7e-16 | 3.3e-4 -> 1.8e-15 |
-| taylor-couette | 6.8e-2 -> 5.0e-16 | 5.6e-4 -> 2.1e-15 |
-| pipe | 1.3e-2 -> 1.2e-15 | 1.3e-5 -> 9.4e-15 |
+| plane-couette | 2.2e-2 -> 2.4e-16 | 2.8e-4 -> 1.0e-15 |
+| taylor-couette | 2.9e-1 -> 2.2e-15 | 2.1e-3 -> 5.7e-15 |
+| pipe | 1.1e-2 -> 1.0e-15 | 1.1e-5 -> 1.3e-14 |
 
 Round-off everywhere, following no $h^p$ law (the mild growth with $N_y$ is the
 longer $D_1$ dot product), which is why every bound on the default is asserted

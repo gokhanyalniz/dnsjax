@@ -3,31 +3,21 @@ r"""Unit tests for the annular (Taylor-Couette) geometry operators.
 Tests cover:
 
 1. Annular grid properties (spans ``[r1, r2]``, monotone, endpoints).
-2. `$A_{\mathrm{base}}$` dense operator vs NumPy reference.
-3. ``_abase_matvec`` matrix-free vs dense reference.
-3b. The annulus's FD matrices (``D1``, ``D2``, ``A_base``) give the same
-    product on the stencil and the GEMM path, in every layout.
-4. ``_lk_matvec`` vs per-mode NumPy reference (Neumann at both walls,
-   pin at the mean mode).
-5. Pallas band-vs-dense parity for `$L_k$`, the three `$H_k$`
+2. The annulus's FD matrices (``D1``, ``D2``, ``A_base``) give the same
+   product on the stencil and the GEMM path, in every layout.
+3. Pallas band-vs-dense parity for `$L_k$`, the three `$H_k$`
    operators and the two ``res.consistent_imm`` ones
    (`$L_{v,\mathrm{mod}}$` and the `$(\Phi, \omega_r)$` pair):
    banded storage == ``banded(dense)``, no-pivot banded solve ==
    dense solve.
-6. The `$u_r$`-`$\omega_r$` algebraic identities backing
-   ``res.consistent_imm``: the mean-plane packing reuses the
-   primitive scheme's own mean operators bit-exactly, the per-point
-   reconstruction is exactly solenoidal at every row and in both
-   bases, and the double-curl sources annihilate a discrete gradient
-   -- with the **conservative** axial curl, whose direct-form twin is
-   asserted to fail.
-7. ``get_norm2_annular`` correctness.
-8. Circular-Couette coefficients `$A_0$`, `$B_0$` vs the per-case
+4. Circular-Couette coefficients `$A_0$`, `$B_0$` vs the per-case
    reference forms and wall values.
-9. Affine-mapped Clenshaw-Curtis integration weights (spectral) with
+5. Affine-mapped Clenshaw-Curtis integration weights (spectral) with
    the radial Jacobian on ``[r1, r2]``.
-10. A custom ``geo.wall_grid`` file: its nodes, a file out of order
-    refused, and the composite rule it takes instead.
+6. A custom ``geo.wall_grid`` file: its nodes, a file out of order
+   refused, and the composite rule it takes instead.
+
+What a step does with these operators: ``test_dense_step.py``.
 
 Run as a script via ``uv run python tests/test_annular.py``.
 """
@@ -35,7 +25,6 @@ Run as a script via ``uv run python tests/test_annular.py``.
 from __future__ import annotations
 
 import sys
-from types import SimpleNamespace
 
 # Select the JAX backend from --dist.platform (default cpu) before the
 # geometry import below builds sharding.  --dist.platform cuda runs the
@@ -79,12 +68,9 @@ from dnsjax.fd import matrix_half_bandwidth  # noqa: E402
 from dnsjax.flows.wall_bounded.taylor_couette import (  # noqa: E402
     flow as tc_flow,
 )
-from dnsjax.geometries.wall_bounded import get_norm2  # noqa: E402
 from dnsjax.geometries.wall_bounded._annular_primitive_imm import (  # noqa: E402
-    _abase_matvec,
     _build_Lk_band_gpu,
     _build_Lk_dense_gpu,
-    _lk_matvec,
 )
 from dnsjax.geometries.wall_bounded._base import (  # noqa: E402
     _stencil_apply,
@@ -98,7 +84,6 @@ from dnsjax.geometries.wall_bounded.annular import (  # noqa: E402
     _vw_meff2,
     build_annular_grid,
     fourier,
-    get_norm2_annular,
 )
 from dnsjax.sharding import sharding  # noqa: E402
 from dnsjax.solvers import (  # noqa: E402
@@ -113,31 +98,6 @@ R2 = derived_params.r_outer
 
 
 # ── helpers ──────────────────────────────────────────────────────────
-
-
-def _build_Lk_reference_annular(
-    m_val: float,
-    kz_val: float,
-    A_base: np.ndarray,
-    D1_bnd: np.ndarray,
-    inv_r2: np.ndarray,
-) -> np.ndarray:
-    r"""Build single-mode annular `$L_k$` in NumPy.
-
-    `$L_k = A_{\mathrm{base}} - (m^2/r^2 + k_z^2)\,I$` with Neumann
-    rows at both walls (inner row 0, outer row -1), and an outer-wall
-    pin for the mean mode.
-    """
-    diag_shift = m_val**2 * inv_r2 + kz_val**2
-    Lk = A_base.copy() - np.diag(diag_shift)
-    Lk[0, :] = D1_bnd[0]  # Neumann inner
-    is_mean = m_val == 0.0 and kz_val == 0.0
-    if is_mean:
-        Lk[-1, :] = 0.0
-        Lk[-1, -1] = 1.0  # pin outer wall
-    else:
-        Lk[-1, :] = D1_bnd[1]  # Neumann outer
-    return Lk
 
 
 # ── tests ────────────────────────────────────────────────────────────
@@ -157,16 +117,6 @@ def test_annular_grid_properties() -> None:
 
 
 # Group B: Operators
-
-
-def test_A_base_matches_reference() -> None:
-    r"""``_build_A_base`` matches `$D_2 + \mathrm{diag}(1/r) D_1$`."""
-    A_base = np.asarray(tc_flow.A_base.dense)
-    D1 = np.asarray(tc_flow.D1.dense)
-    D2 = np.asarray(tc_flow.D2.dense)
-    inv_r = np.asarray(tc_flow.inv_r)
-    ref = D2 + np.diag(inv_r) @ D1
-    assert_allclose(A_base, ref, atol=1e-12, err_msg="A_base")
 
 
 def test_fd_matrices_stencil_matches_gemm() -> None:
@@ -193,60 +143,6 @@ def test_fd_matrices_stencil_matches_gemm() -> None:
             ref = np.asarray(apply_y_matrix(Y.dense, jnp.asarray(x), axis))
             err = np.abs(got - ref).max() / np.abs(ref).max()
             assert err < 1e-13, (name, x.ndim, axis, err)
-
-
-def test_abase_matvec_matches_dense() -> None:
-    """``_abase_matvec`` matches dense ``A_base @ u``."""
-    Nr = params.res.ny
-    Nm = params.res.nz - 1
-    Nkz = params.res.nx // 2
-    flow_ = SimpleNamespace(A_base=tc_flow.A_base)
-
-    rng = np.random.default_rng(10)
-    u_np = rng.standard_normal((Nr, Nm, Nkz)) + 1j * rng.standard_normal(
-        (Nr, Nm, Nkz)
-    )
-    u = jnp.asarray(u_np)
-
-    # Reference composed by hand, **not** from ``flow.A_base``: the
-    # matvec applies the precomputed operator in one GEMM, so
-    # referencing that same array would only test ``apply_y_matrix``.
-    ref_op = np.asarray(tc_flow.D2.dense) + np.diag(
-        np.asarray(tc_flow.inv_r)
-    ) @ np.asarray(tc_flow.D1.dense)
-    got = np.asarray(_abase_matvec(u, flow_))
-    ref = np.einsum("ij, jmz -> imz", ref_op, u_np)
-    assert_allclose(got, ref, atol=1e-10, rtol=1e-10)
-
-
-def test_lk_matvec_matches_reference() -> None:
-    r"""``_lk_matvec`` matches per-mode NumPy reference."""
-    Nr = params.res.ny
-    inv_r2 = np.asarray(tc_flow.inv_r2)
-    D1_bnd = np.asarray(tc_flow.D1_bnd)
-    A_base = np.asarray(tc_flow.A_base.dense)
-
-    m_vals = np.asarray(fourier.m).ravel()
-    kz_vals = np.asarray(fourier.kz).ravel()
-    Nm = len(m_vals)
-    Nkz = len(kz_vals)
-
-    rng = np.random.default_rng(60)
-    u_np = rng.standard_normal((Nr, Nm, Nkz)) + 1j * rng.standard_normal(
-        (Nr, Nm, Nkz)
-    )
-
-    ref = np.zeros_like(u_np)
-    for mi in range(Nm):
-        for ki in range(Nkz):
-            Lk = _build_Lk_reference_annular(
-                m_vals[mi], kz_vals[ki], A_base, D1_bnd, inv_r2
-            )
-            ref[:, mi, ki] = Lk @ u_np[:, mi, ki]
-
-    u = jax.device_put(jnp.asarray(u_np), sharding.spec_scalar_shard)
-    got = np.asarray(_lk_matvec(u, tc_flow, fourier))
-    assert_allclose(got, ref, atol=1e-10, rtol=1e-10)
 
 
 def test_pallas_vs_dense_on_annular_operators() -> None:
@@ -349,190 +245,7 @@ def test_pallas_vs_dense_on_annular_operators() -> None:
         )
 
 
-def test_vw_mean_plane_packing_reuses_the_primitive_operators() -> None:
-    r"""The packed `$k^2 = 0$` plane holds the primitive mean-mode operators.
-
-    The primitive scheme's own mean-mode Helmholtz operators,
-    **bit-exactly**, or the packed update would not reproduce the
-    primitive one: the `$\Phi$` slot the mean `$H_{k,z}$` and the
-    `$\omega$` slot the mean `$H_{k,\pm}$`
-    (``annular._imm_iteration_vw``, "Mean mode and padding").
-    Asserted as band equality on the mean column, and as *inequality*
-    off it (the pair shares `$m^2 + 1$` there, which is neither
-    `$(m \pm 1)^2$` nor `$m^2$`), so a builder that dropped the mean
-    exception would fail rather than pass vacuously.
-    """
-    m_s = fourier.m[0, ..., None]
-    kz2_s = fourier.kz2[0, ..., None]
-    dt, c = params.step.dt, params.step.implicitness
-    nu = 1.0 / params.phys.re
-    A_base = tc_flow.A_base.dense
-    inv_r2 = tc_flow.inv_r2
-    p = matrix_half_bandwidth(np.asarray(A_base), (0, -1))
-
-    def _band(meff2):
-        return np.asarray(
-            _build_Hk_band_gpu(A_base, meff2, inv_r2, kz2_s, dt, c, nu, p)
-        )
-
-    phi2, om2 = _vw_meff2(fourier)
-    is_mean = np.asarray(fourier.mean_mask[0])
-    assert is_mean.sum() == 1, "expected exactly one k^2 = 0 mode"
-    for label, got, want in (
-        ("Phi slot == mean Hk_z", _band(phi2), _band(m_s**2)),
-        ("omega slot == mean Hk_+", _band(om2), _band((m_s + 1) ** 2)),
-    ):
-        assert_allclose(
-            got[is_mean], want[is_mean], atol=0.0, rtol=0.0, err_msg=label
-        )
-        assert not np.allclose(got[~is_mean], want[~is_mean]), (
-            f"{label}: the two operators agree off the mean plane too, "
-            "so this test cannot see the mean-plane exception"
-        )
-
-
-def test_vw_reconstruction_is_exactly_solenoidal() -> None:
-    r"""The `$u_r$`-`$\omega_r$` reconstruction zeroes the divergence.
-
-    The identity ``res.consistent_imm`` rests on: for any `$u_r$` and
-    `$\omega_r$`, solving the stage-7 per-point system
-    (``annular._imm_iteration_vw``, "Why the discrete divergence
-    vanishes") makes the solver's own divergence
-    `$(D_1 + 1/r) u_r + (im/r) u_\theta + i k_z u_z$` vanish at
-    **every** row -- walls included -- as algebra, for any `$D_1$`,
-    any grid, any mode.  Checked against the production `$D_1$` on
-    random data including the `$m = 0$` and `$k_z = 0$` lines, where a
-    route recovering one component from continuity alone would be
-    singular, and against the `$u_\pm$` form of the same operator (the
-    one ``analysis.snapshot_ops.divergence`` mirrors).
-    """
-    Nr = params.res.ny
-    D1 = np.asarray(tc_flow.D1.dense)
-    inv_r = np.asarray(tc_flow.inv_r)
-    rng = np.random.default_rng(3)
-
-    for m, kz in ((1.0, 0.0), (0.0, 2.5), (3.0, -4.0), (2.0, 0.05)):
-        ur = rng.standard_normal(Nr) + 1j * rng.standard_normal(Nr)
-        om = rng.standard_normal(Nr) + 1j * rng.standard_normal(Nr)
-        a, b = 1j * kz, 1j * m * inv_r
-        det = kz**2 + m**2 * inv_r**2
-        chi = -(D1 @ ur + inv_r * ur)
-        uz = (-a * chi - b * om) / det
-        ut = (-b * chi + a * om) / det
-
-        terms = [D1 @ ur, inv_r * ur, b * ut, a * uz]
-        div = sum(terms)
-        scale = max(np.abs(t).max() for t in terms)
-        assert np.abs(div).max() < 100 * np.finfo(float).eps * scale, (
-            m,
-            kz,
-            np.abs(div).max() / scale,
-        )
-
-        # Same, assembled in the solver's u_+/u_- basis -- the form
-        # ``_imm_iteration_vp`` and the analysis mirror use.
-        up, um = ur + 1j * ut, ur - 1j * ut
-        pm_terms = [
-            (D1 @ up + (m + 1) * inv_r * up) / 2,
-            (D1 @ um + (1 - m) * inv_r * um) / 2,
-            a * uz,
-        ]
-        pm_scale = max(np.abs(t).max() for t in pm_terms)
-        assert np.abs(sum(pm_terms)).max() < 1e-12 * pm_scale, (m, kz)
-
-        # The round trip is exact: the reconstruction reproduces the
-        # radial vorticity it was built from.
-        assert_allclose(b * uz - a * ut, om, rtol=1e-12)
-
-
-def test_vw_source_projections_kill_gradients() -> None:
-    r"""`$S_\Phi$` and `$S_\omega$` annihilate a discrete gradient.
-
-    They do so only with the **conservative** axial curl
-    `$C_z = (1/r)[D_1(r N_\theta) - i m N_r]$`: the discrete pressure
-    elimination of the `$u_r$`-`$\omega_r$` scheme, exact only in that
-    form (``annular._imm_iteration_vw``, "Discrete pressure
-    elimination: the conservative curl", says why).  The direct form
-    `$C_z = (D_1 + 1/r) N_\theta - (im/r) N_r$` is mathematically the
-    same operator and fails outright -- asserted here as a *floor*, so
-    a silent regression to it cannot pass.
-    """
-    Nr = params.res.ny
-    rs = np.asarray(tc_flow.rs)
-    D1 = np.asarray(tc_flow.D1.dense)
-    inv_r = np.asarray(tc_flow.inv_r)
-    rng = np.random.default_rng(5)
-
-    # One scale for every residual below: the size of the gradient
-    # times the size of the operators applied to it.  A per-term scale
-    # would collapse to zero on the k_z = 0 / m = 0 lines -- exactly
-    # the lines worth testing -- and make the assertion vacuous.
-    d1_norm = np.abs(D1).sum(axis=1).max()
-
-    for m, kz in ((1.0, 0.0), (0.0, 2.5), (3.0, -4.0)):
-        q = rng.standard_normal(Nr) + 1j * rng.standard_normal(Nr)
-        n_z, n_r, n_t = 1j * kz * q, D1 @ q, 1j * m * inv_r * q
-        scale = max(np.abs(t).max() for t in (n_z, n_r, n_t))
-        op = max(d1_norm, abs(m) * inv_r.max(), abs(kz), inv_r.max())
-
-        c_r = 1j * m * inv_r * n_z - 1j * kz * n_t
-        c_t = 1j * kz * n_r - D1 @ n_z
-        c_z = inv_r * (D1 @ (rs * n_t) - 1j * m * n_r)
-        s_phi = -(1j * m * inv_r * c_z - 1j * kz * c_t)
-
-        for label, val, ref in (
-            ("C_r", c_r, op * scale),
-            ("C_theta", c_t, op * scale),
-            ("C_z", c_z, op * scale),
-            ("S_phi", s_phi, op * op * scale),
-        ):
-            assert np.abs(val).max() < 1e-12 * ref, (label, m, kz)
-
-        # The direct-form axial curl must FAIL, or the assertions above
-        # are not testing the conservative form.
-        if m != 0:
-            c_z_direct = (D1 @ n_t + inv_r * n_t) - 1j * m * inv_r * n_r
-            assert np.abs(c_z_direct).max() > 1e-6 * op * scale, (m, kz)
-
-
-# Group C: Norms
-
-
-def test_get_norm2_annular() -> None:
-    r"""``get_norm2_annular`` is the plain norm of `$(u_z, u_r, u_\theta)$`.
-
-    The native state carries physical components; the norm also equals
-    the 1/2-weighted norm of the solver-basis image `$(u_z, u_+, u_-)$`
-    (the metric identity behind the corrector ``_norm``).
-    """
-    Nm = params.res.nz - 1
-    Nkz = params.res.nx // 2
-    Nr = params.res.ny
-
-    rng = np.random.default_rng(80)
-    s_shape = (3, Nr, Nm, Nkz)
-    state_np = rng.standard_normal(s_shape) + 1j * rng.standard_normal(s_shape)
-    state = jnp.asarray(state_np)
-
-    k_m = fourier.k_metric
-    y_w = tc_flow.y_weights
-    got = float(get_norm2_annular(state, k_m, y_w))
-
-    ref = float(get_norm2(state[1:], k_m, y_w)) + float(
-        get_norm2(state[0:1], k_m, y_w)
-    )
-    assert_allclose(got, ref, atol=1e-12, err_msg="get_norm2_annular")
-
-    pm = jnp.stack(
-        [state[0], state[1] + 1j * state[2], state[1] - 1j * state[2]]
-    )
-    pm_ref = float(get_norm2(pm[1:], k_m, y_w)) / 2 + float(
-        get_norm2(pm[0:1], k_m, y_w)
-    )
-    assert_allclose(got, pm_ref, rtol=1e-12, err_msg="pm metric identity")
-
-
-# Group D: Control parameters
+# Group C: Control parameters
 
 
 def _check_ccf(re1: float, re2: float, eta: float) -> None:
@@ -625,7 +338,7 @@ def test_narrow_gap_limit() -> None:
     )
 
 
-# Group E: Integration
+# Group D: Integration
 
 
 def test_annular_integration_weights() -> None:

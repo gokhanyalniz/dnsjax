@@ -10,7 +10,8 @@ operator equality (``test_cartesian.py``, ``test_cylindrical.py``,
 ``test_annular.py``); the scripts pin the integration: the as-run
 predictor-corrector step, compiled once per knob value in one process
 (``jax.clear_caches()`` between), from the same random state, must land
-on the same state to machine precision with the same corrector count.
+on the same state to machine precision with the same corrector count,
+and the GEMM's program must hold more matrix products.
 A call site still holding a raw matrix, a ghost operand not sliced to
 its trimmed corner, or a stencil on the wrong axis would each show as
 an O(1) difference.  The two paths sum the same products in a
@@ -32,6 +33,7 @@ import os
 import sys
 
 from _live import report, run_live
+from _one_device import configure
 
 BOUND = 1e-11
 
@@ -39,29 +41,15 @@ BOUND = 1e-11
 def _worker(cases: dict[str, dict[str, object]], name: str) -> None:
     """Compile the as-run step under both knob values and compare."""
     os.environ.setdefault("NPROC", "1")
-    from dnsjax.bootstrap import configure_jax_platform, platform_from_argv
-    from dnsjax.parameters import (
-        Parameters,
-        padded_res,
-        params,
-        update_parameters,
-        validate_parameters,
-    )
-
     case = cases[name]
     system = case.get("system", name)
-    update_parameters(
-        Parameters(
-            phys={"system": system, **case["phys"]},
-            geo=case["geo"],
-            init=case.get("init", {}),
-            res={"nx": 8, "ny": 33, "nz": 16, **case.get("res", {})},
-            step={"dt": 0.002},
-        )
+    configure(
+        phys={"system": system, **case["phys"]},
+        geo=case["geo"],
+        init=case.get("init", {}),
+        res={"nx": 8, "ny": 33, "nz": 16, **case.get("res", {})},
+        step={"dt": 0.002},
     )
-    padded_res.set_padded_resolution(params)
-    validate_parameters()
-    configure_jax_platform(platform_from_argv())
 
     import importlib
 
@@ -72,6 +60,7 @@ def _worker(cases: dict[str, dict[str, object]], name: str) -> None:
     from dnsjax.flows.registry import spec_for
     from dnsjax.geometries.wall_bounded._base import YMatrix
     from dnsjax.ic.random_field import generate_random_state
+    from dnsjax.parameters import params
 
     mod = importlib.import_module(spec_for(system).flow_module)
     state = generate_random_state(
@@ -109,11 +98,14 @@ def _worker(cases: dict[str, dict[str, object]], name: str) -> None:
         params.solver.wall_normal_matvec = knob
         jax.clear_caches()
         compiled = step.lower(state, fourier, flow).compile()
+        gemms = compiled.as_text().count(" dot(")
         new, _, num_c, _ = compiled(jnp.copy(state), fourier, flow)
-        out[knob] = (np.asarray(new), int(num_c))
+        out[knob] = (np.asarray(new), int(num_c), gemms)
     params.solver.wall_normal_matvec = "auto"
 
-    (s_d, c_d), (s_b, c_b) = out["dense"], out["banded"]
+    (s_d, c_d, g_d), (s_b, c_b, g_b) = out["dense"], out["banded"]
+    # Without this a switch that no longer reaches the step would pass.
+    assert g_d > g_b, f"matrix products: {g_d} (dense) vs {g_b} (banded)"
     assert c_d == c_b, f"corrector counts differ: {c_d} vs {c_b}"
     rel = float(np.abs(s_d - s_b).max() / np.abs(s_d).max())
     print(f"RESULT {rel:.6e}", flush=True)

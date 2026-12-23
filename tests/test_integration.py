@@ -70,7 +70,6 @@ from dnsjax.fd import (  # noqa: E402
     tanh_one_sided_grid,
     tanh_two_sided_grid,
 )
-from dnsjax.geometries.wall_bounded import integrate_scalar  # noqa: E402
 
 
 def _cgl_grid(ny: int) -> jnp.ndarray:
@@ -102,31 +101,9 @@ def test_cc_weight_sum():
 
 def test_cc_polynomial_exactness():
     """CC with ny points must be exact for degree <= ny - 1."""
-    for ny in [3, 4, 5, 8, 17, 28, 33]:
+    for ny in [3, 4, 5, 8, 17, 28, 32, 33]:
         ys = _cgl_grid(ny)
         w = clenshaw_curtis_weights(ny)
-        for d in range(ny):
-            computed = float(jnp.dot(w, ys**d))
-            exact = _exact_monomial_integral(d)
-            assert_allclose(
-                computed,
-                exact,
-                atol=1e-12,
-                err_msg=f"ny={ny}, degree={d}",
-            )
-
-
-def test_cc_even_ny():
-    """Even ny values must work."""
-    for ny in [4, 8, 28, 32]:
-        w = clenshaw_curtis_weights(ny)
-        ys = _cgl_grid(ny)
-        assert_allclose(
-            float(jnp.sum(w)),
-            2.0,
-            atol=1e-14,
-            err_msg=f"weight sum, ny={ny}",
-        )
         for d in range(ny):
             computed = float(jnp.dot(w, ys**d))
             exact = _exact_monomial_integral(d)
@@ -152,19 +129,6 @@ def test_cc_spectral_convergence():
             )
         prev_err = err
     assert err < 1e-14, f"final error {err:.2e} not < 1e-14"
-
-
-def test_cc_integrate_scalar():
-    """integrate_scalar must match direct dot product."""
-    ny = 27
-    w = clenshaw_curtis_weights(ny)
-    ys = _cgl_grid(ny)
-    f = jnp.sin(jnp.pi * ys)
-    assert_allclose(
-        float(integrate_scalar(f, w)),
-        float(jnp.dot(w, f)),
-        atol=1e-15,
-    )
 
 
 # ── Composite polynomial quadrature tests ──────────────────────────

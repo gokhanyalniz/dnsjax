@@ -49,7 +49,9 @@ AMP, WIDTH, WAVELENGTH = 0.1, 1.5, 3.0  # physical width / cross-roll wave
 # Configurations (np0, np1) to build at; (1, 1) is the reference.
 CONFIGS = [(1, 1), (1, 2), (2, 1)]
 
-DIV_TOL = 5e-2  # loose truncation-level discrete-divergence bound
+# Truncation-level discrete-divergence bound: at most 6e-5 on the core's
+# flows, against 2e-2 or more for a profile whose derivative is wrong.
+DIV_TOL = 1e-3
 # Triply-periodic: every direction is spectral, so the divergence
 # cancels analytically rather than to FD truncation order -- bound it
 # *relative to the field scale* at machine precision (measured ~8e-17).
@@ -63,6 +65,12 @@ RAND_AMP, RAND_SMOOTH, RAND_SEED = 0.2, 0.4, 7
 # inert (it reshapes a column, it does not touch the closure).
 RAND_WALL_SMOOTH, RAND_WALL_CONF = 0.4, 0.14
 RAND_DIV_TOL = 1e-11
+# Relative spread of the random field's mode norms about their law.
+RAND_ENVELOPE_TOL = 1e-12
+# Near the axis `$u_r \pm \mathrm{i}u_\theta$` over its regular power of
+# `$r$`, against the same further out: O(1) when regular, 1e3 when one
+# power is off by two.
+RAND_AXIS_RATIO = 30.0
 
 # Cross-device-count comparison tolerance for the random state (a
 # ``random_only`` case's; the rolls state is compared bit-exactly).
@@ -230,6 +238,76 @@ def max_divergence(true: np.ndarray, weight=None) -> float:
     return float(np.max(np.abs(div)))
 
 
+def random_shape(true: np.ndarray) -> tuple[float, float | None]:
+    r"""How far the random field is from its two scale laws (host numpy).
+
+    First, the relative spread over the modes of
+    `$\lVert\hat{u}_k\rVert / (1 - s)^{|k_2| + |k_3|}$` (*s* the
+    smoothness, the norm the quadrature's), which the builders make one
+    constant.  Second, for the pipe (else ``None``), the regularity at
+    the axis, where `$u_r \pm \mathrm{i}u_\theta$` must fall as
+    `$r^{|m \pm 1|}$`: the largest ratio to that power over
+    `$r < 0.2$`, relative to the largest over the rest.  Only modes with
+    `$k_z \ne 0$`, whose `$u_\theta$` is drawn rather than solved for.
+    """
+    from dnsjax.flows.registry import cartesian_systems, cylindrical_systems
+    from dnsjax.operators import complex_harmonics, real_harmonics
+    from dnsjax.parameters import derived_params, params
+
+    grid = (
+        params.res.ny,
+        params.res.fd_order,
+        params.geo.wall_grid,
+        params.geo.grid_type,
+        params.geo.grid_stretch,
+    )
+    k3 = np.asarray(real_harmonics(params.res.nx)) * 2 * np.pi / params.geo.lx
+    k2 = np.asarray(complex_harmonics(params.res.nz), dtype=float)
+    system = params.phys.system
+    if system in cartesian_systems:
+        from dnsjax.geometries.wall_bounded.cartesian import (
+            build_cartesian_grid,
+        )
+
+        _, _, _, weights = build_cartesian_grid(*grid)
+        k2 *= 2 * np.pi / params.geo.lz
+    elif system in cylindrical_systems:
+        from dnsjax.geometries.wall_bounded.cylindrical import (
+            build_cylindrical_grid,
+        )
+
+        r, _, _, _, weights, _, _ = build_cylindrical_grid(*grid)
+        k2 *= params.geo.m0
+    else:
+        from dnsjax.geometries.wall_bounded.annular import build_annular_grid
+
+        _, _, _, weights, _ = build_annular_grid(
+            *grid,
+            r_inner=derived_params.r_inner,
+            r_outer=derived_params.r_outer,
+        )
+        k2 *= params.geo.m0
+
+    norm = np.sqrt(
+        np.einsum("y,iyzx->zx", np.asarray(weights), np.abs(true) ** 2)
+    )
+    ratio = norm / (1.0 - RAND_SMOOTH) ** (np.abs(k2)[:, None] + np.abs(k3))
+    ratio = ratio.ravel()[1:]  # without the mean mode
+    spread = float(np.ptp(ratio) / np.mean(ratio))
+    if system not in cylindrical_systems:
+        return spread, None
+
+    r = np.asarray(r)[:, None, None]
+    m = k2[None, :, None]
+    worst = 0.0
+    for sign in (1, -1):
+        spin = true[1] + sign * 1j * true[2]
+        scaled = np.abs(spin / r ** np.abs(m + sign))[:, :, 1:]
+        near = r[:, 0, 0] < 0.2
+        worst = max(worst, np.max(scaled[near]) / np.max(scaled[~near]))
+    return spread, float(worst)
+
+
 # ── worker ───────────────────────────────────────────────────────
 
 
@@ -376,6 +454,43 @@ def run_worker(case: dict, name: str, np0: int, np1: int, out_npy: str) -> int:
         rdiv < RAND_DIV_TOL * scale,
         f"max|div|={rdiv:.2e} scale={scale:.2e}",
     )
+    # Every component is the transform of a real field: conjugate pairs
+    # on the k_x = 0 plane, over k_z and, if periodic, k_y.
+    plane = rand_true[:, :, :, 0]
+    partner = np.roll(plane[:, :, ::-1], 1, axis=2)
+    if periodic:
+        partner = np.roll(partner[:, ::-1], 1, axis=1)
+    defect = float(np.max(np.abs(plane - partner.conj())))
+    check(
+        "random IC real on the k_x = 0 plane",
+        defect < DIV_TOL_SPECTRAL * scale,
+        f"max defect={defect:.2e}",
+    )
+    # The velocity's own scale laws; a flow with a metric draws other
+    # variables.
+    if not periodic:
+        from dnsjax.ic.random_field import scaled_wall_window
+
+        base = np.linspace(0.0, 1.0, 101)
+        window = scaled_wall_window(base, 40.0, RAND_WALL_CONF)
+        shape = base * np.exp(-40.0 * RAND_WALL_CONF * base)
+        check(
+            "wall window: its shape, with peak 1",
+            np.allclose(window, shape / shape.max(), rtol=1e-14, atol=0.0),
+        )
+    if not periodic and weight is None:
+        spread, axis = random_shape(rand_true)
+        check(
+            "random IC mode norms follow the smoothness",
+            spread < RAND_ENVELOPE_TOL,
+            f"spread={spread:.2e}",
+        )
+        if axis is not None:
+            check(
+                "random IC regular at the axis",
+                axis < RAND_AXIS_RATIO,
+                f"near/far={axis:.2e}",
+            )
 
     if true is None:
         # Rolls-less flow: the random state carries the finiteness,

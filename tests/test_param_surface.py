@@ -25,12 +25,10 @@ the metadata dump.  The lab's flows and sections:
 Run as a script::
 
     uv run python tests/test_param_surface.py
-    uv run python tests/test_param_surface.py --skip-entry-smoke
 """
 
 from __future__ import annotations
 
-import argparse
 import os
 import subprocess
 import sys
@@ -444,6 +442,12 @@ def case_derive_and_defaults() -> None:
         P.params.geo.grid_type == "cgl",
         "couette grid default",
         P.params.geo.grid_type,
+    )
+    # So does a value the previous flow derived.
+    check(
+        P.params.geo.lz == P.Geometry().lz,
+        "the pipe's derived lz does not reach couette",
+        P.params.geo.lz,
     )
     P.validate_parameters()
 
@@ -1108,14 +1112,6 @@ def case_entry_smoke() -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--skip-entry-smoke",
-        action="store_true",
-        help="skip the python -m dnsjax subprocess cases",
-    )
-    args = parser.parse_args()
-
     case_coherence()
     case_total_field()
     case_surface_strictness()
@@ -1129,8 +1125,7 @@ def main() -> int:
     case_sample_toml()
     case_help_completeness()
     case_refusals()
-    if not args.skip_entry_smoke:
-        case_entry_smoke()
+    case_entry_smoke()
 
     return finish("parameter-surface")
 

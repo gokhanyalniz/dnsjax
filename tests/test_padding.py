@@ -25,8 +25,8 @@ sharded outputs).
    ``divisor <= 1`` passthrough.
 2. ``primary``: nz = 6 with np1 = 2 on 2 forced host CPU devices --
    ``set_padded_resolution`` rounds ``nz_padded`` 9 -> 10 *before* the
-   sharding import; ``sharding.phys_shape`` picks it up and a
-   spectral <-> physical FFT round-trip runs on the padded grid.
+   sharding import; ``sharding.phys_shape`` picks it up, and the
+   exactness checks run on the padded grid.
 3. ``fallback``: ``params.dist.np1`` assigned *after*
    ``set_padded_resolution`` (the direct-assignment idiom of
    ``test_banded_solver_sharded``) -- the sharding-import fallback
@@ -125,38 +125,6 @@ def test_round_up_padded_smooth() -> None:
 # ── subprocess cases (singletons captured at import time) ───────────
 
 
-def _fft_round_trip(sharding) -> None:
-    """Zero-field spec -> phys -> spec round-trip on the padded grid.
-
-    Shape-driven: exercises ``zeropad_fft`` / ``truncate_fft`` with
-    the padded ``nz_padded`` under the mesh the case forces.
-    """
-    from jax import numpy as jnp
-
-    from dnsjax.operators import phys_to_spec_2d, spec_to_phys_2d
-
-    spec = jnp.zeros(
-        (3, *sharding.spec_shape),
-        dtype=sharding.complex_type,
-        out_sharding=sharding.spec_vector_shard,
-    )
-    from dnsjax.parameters import padded_res
-
-    phys = spec_to_phys_2d(spec)
-    if phys.shape[2] != sharding.phys_shape[1]:
-        raise AssertionError(f"physical z size {phys.shape}")
-    if not phys.shape[3] == sharding.phys_shape[2] == padded_res.nx_padded:
-        raise AssertionError(
-            f"physical x size {phys.shape[3]}, phys_shape "
-            f"{sharding.phys_shape}, nx_padded {padded_res.nx_padded}"
-        )
-    back = phys_to_spec_2d(phys)
-    if back.shape != spec.shape:
-        raise AssertionError(f"round-trip shape {back.shape}")
-    if float(jnp.abs(back).max()) != 0.0:
-        raise AssertionError("round-trip of zeros not zero")
-
-
 def _hermitian_random_spec(sharding):
     """Random spectral field that a real physical field can carry.
 
@@ -189,13 +157,14 @@ def _hermitian_random_spec(sharding):
 
 
 def _fft_exactness(sharding) -> None:
-    r"""Identity + analytic mode-placement checks.
+    r"""Padded sizes, identity and analytic mode placement.
 
-    A random Hermitian field must survive spec -> phys -> spec
-    unchanged, and a single `$k_z = 1$` mode must land on
-    `$2 \cos(2 \pi j / n_{z,\mathrm{padded}})$` on the padded
-    physical grid -- an absolute-placement check, so a
-    self-consistent slot swap in the pad/truncate pair cannot pass.
+    The physical field has the padded lengths; a random Hermitian field
+    must survive spec -> phys -> spec unchanged; and a single
+    `$k_z = 1$` mode must land on
+    `$2 \cos(2 \pi j / n_{z,\mathrm{padded}})$` on the padded physical
+    grid -- an absolute-placement check, so a self-consistent slot swap
+    in the pad/truncate pair cannot pass.
     """
     import jax
     import numpy as np
@@ -211,7 +180,16 @@ def _fft_exactness(sharding) -> None:
         _hermitian_random_spec(sharding).astype(sharding.complex_type),
         shard,
     )
-    back = phys_to_spec_2d(spec_to_phys_2d(spec))
+    phys = spec_to_phys_2d(spec)
+    sizes = (padded_res.nz_padded, padded_res.nx_padded)
+    if not phys.shape[2:] == sharding.phys_shape[1:] == sizes:
+        raise AssertionError(
+            f"physical plane {phys.shape[2:]}, phys_shape "
+            f"{sharding.phys_shape}, padded sizes {sizes}"
+        )
+    back = phys_to_spec_2d(phys)
+    if back.shape != spec.shape:
+        raise AssertionError(f"round-trip shape {back.shape}")
     err = float(jnp.abs(back - spec).max())
     if err > 1e-12:
         raise AssertionError(f"Hermitian round-trip error {err:.2e}")
@@ -273,6 +251,7 @@ def _chunked_parity(sharding) -> None:
 def case_primary() -> None:
     """np1 = 2, nz = 6: primary rounding before the sharding import."""
     os.environ["XLA_FLAGS"] = "--xla_force_host_platform_device_count=2"
+    from dnsjax.bootstrap import configure_jax_platform, platform_from_argv
     from dnsjax.parameters import (
         Parameters,
         padded_res,
@@ -293,10 +272,12 @@ def case_primary() -> None:
     assert padded_res.nz_padded == 10, padded_res.nz_padded
     assert len(padded_res.notes) == 1, padded_res.notes
 
+    # x64 for the exactness thresholds
+    configure_jax_platform(platform_from_argv())
     from dnsjax.sharding import sharding
 
     assert sharding.phys_shape == (9, 10, 6), sharding.phys_shape
-    _fft_round_trip(sharding)
+    _fft_exactness(sharding)
     print("case-ok")
 
 
@@ -354,7 +335,6 @@ def case_odd_pad() -> None:
     from dnsjax.sharding import sharding
 
     assert sharding.phys_shape == (9, 9, 6), sharding.phys_shape
-    _fft_round_trip(sharding)
     _fft_exactness(sharding)
     _chunked_parity(sharding)
     print("case-ok")
@@ -395,7 +375,6 @@ def case_spec_pad() -> None:
 
     assert sharding.nz_spec_pad == 1, sharding.nz_spec_pad
     assert sharding.nx_spec_pad == 1, sharding.nx_spec_pad
-    _fft_round_trip(sharding)
     _fft_exactness(sharding)
     _chunked_parity(sharding)
     print("case-ok")
@@ -430,7 +409,6 @@ def case_smooth() -> None:
     from dnsjax.sharding import sharding
 
     assert sharding.phys_shape == (9, 144, 6), sharding.phys_shape
-    _fft_round_trip(sharding)
     _fft_exactness(sharding)
     print("case-ok")
 
@@ -459,7 +437,6 @@ def case_odd_real() -> None:
     from dnsjax.sharding import sharding
 
     assert sharding.phys_shape == (9, 6, 36), sharding.phys_shape
-    _fft_round_trip(sharding)
     _fft_exactness(sharding)
     print("case-ok")
 

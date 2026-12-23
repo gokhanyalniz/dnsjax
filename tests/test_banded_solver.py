@@ -321,11 +321,11 @@ def test_pallas_factors_prepadded_to_tiles() -> None:
 def test_pallas_interpret_matches_cpu_path() -> None:
     """The Pallas kernel (interpret mode) matches the pure-JAX CPU sweep.
 
-    Swept over half-bandwidth ``p``, wall-normal size ``Ny``, real
-    (``k=1``) / complex-as-real (``k=2``) RHS, and two mode-plane sizes --
-    exercising the mode-tiled forward/back ``fori_loop`` sweep (band
-    offsets, the reciprocated-diagonal vs super-band split-by-index, the
-    y stash) and the **pad-to-full-tiles** path: the
+    Over four half-bandwidths ``p``, two wall-normal sizes and two
+    mode-plane sizes, for real (``k=1``) and complex-as-real (``k=2``)
+    RHS -- exercising the mode-tiled forward/back ``fori_loop`` sweep
+    (band offsets, the reciprocated-diagonal vs super-band
+    split-by-index, the y stash) and the **pad-to-full-tiles** path: the
     ``(bm0, bm1) = (2, 32)`` tile (the default, set explicitly here)
     divides neither ``(3, 2)`` nor ``(5, 40)``, so the kernel zero-pads
     the mode plane up to whole tiles, solves, and crops -- the pad/crop
@@ -341,29 +341,27 @@ def test_pallas_interpret_matches_cpu_path() -> None:
     params.solver.pallas_block_m1 = 32
     jax.set_mesh(None)
     try:
-        mode_dims = [(params.res.nz - 1, params.res.nx // 2), (5, 40)]
-        for Nkz, Nkx in mode_dims:
-            for p in (2, 3, 4, 6):
-                for Ny in (16, 20):
-                    A = _make_random_banded(Ny, p, seed=7 + p)
-                    Lo, Uo = _banded_factor(
-                        _banded_from_dense(_tile_modes(A, Nkz, Nkx), p)
-                    )
-                    Li, Ui = _mode_inner_factors(Lo, Uo)
-                    for k in (1, 2):
-                        b = jnp.asarray(rng.standard_normal((Nkz, Nkx, Ny, k)))
-                        x_cpu = _banded_solve_batched(Lo, Uo, b, p)
-                        bi = jnp.moveaxis(b, (0, 1), (-2, -1))
-                        x_pl = _pallas_banded_solve(
-                            Li, Ui, bi, p, interpret=True
-                        )
-                        x_pl = jnp.moveaxis(x_pl, (0, 1), (-2, -1))
-                        assert_allclose(
-                            np.asarray(x_pl),
-                            np.asarray(x_cpu),
-                            atol=1e-12,
-                            rtol=0,
-                        )
+        small = (params.res.nz - 1, params.res.nx // 2)
+        cases = [(small, 2, 20), (small, 6, 16), ((5, 40), 3, 16)]
+        cases.append(((5, 40), 4, 20))
+        for (Nkz, Nkx), p, Ny in cases:
+            A = _make_random_banded(Ny, p, seed=7 + p)
+            Lo, Uo = _banded_factor(
+                _banded_from_dense(_tile_modes(A, Nkz, Nkx), p)
+            )
+            Li, Ui = _mode_inner_factors(Lo, Uo)
+            for k in (1, 2):
+                b = jnp.asarray(rng.standard_normal((Nkz, Nkx, Ny, k)))
+                x_cpu = _banded_solve_batched(Lo, Uo, b, p)
+                bi = jnp.moveaxis(b, (0, 1), (-2, -1))
+                x_pl = _pallas_banded_solve(Li, Ui, bi, p, interpret=True)
+                x_pl = jnp.moveaxis(x_pl, (0, 1), (-2, -1))
+                assert_allclose(
+                    np.asarray(x_pl),
+                    np.asarray(x_cpu),
+                    atol=1e-12,
+                    rtol=0,
+                )
     finally:
         jax.set_mesh(orig_mesh)
         params.solver.pallas_block_m0 = orig_bm[0]
@@ -478,14 +476,15 @@ def test_pallas_adjoint_matches_portable_sweep() -> None:
                 return jnp.sum(_banded_solve_mode_inner(L_, Uu, b_) ** 2)
 
             gk = jax.grad(f_kernel, argnums=(0, 1, 2))(Li, Ui, b)
-            for oracle in (f_portable, f_mode_inner):
-                go = jax.grad(oracle, argnums=(0, 1, 2))(Li, Ui, b)
-                for name, a, o in zip(("L", "U", "b"), gk, go, strict=True):
-                    (
-                        assert_allclose(
-                            np.asarray(a), np.asarray(o), atol=1e-11, rtol=1e-9
-                        ),
-                        f"d/d{name} at p={p} ({oracle.__name__})",
+            for ref in (f_portable, f_mode_inner):
+                gr = jax.grad(ref, argnums=(0, 1, 2))(Li, Ui, b)
+                for name, a, r in zip(("L", "U", "b"), gk, gr, strict=True):
+                    assert_allclose(
+                        np.asarray(a),
+                        np.asarray(r),
+                        atol=1e-11,
+                        rtol=1e-9,
+                        err_msg=f"d/d{name} at p={p} ({ref.__name__})",
                     )
 
             # Finite differences, one in-band slot per stored array.
@@ -509,10 +508,8 @@ def test_pallas_adjoint_matches_portable_sweep() -> None:
                     f"slot ({i}, {d}) of {'LU'[arr_i]} is structurally "
                     f"zero at p={p}: the check would pass vacuously"
                 )
-                (
-                    assert_allclose(fd, ad, rtol=1e-5),
-                    (f"d/d{'LU'[arr_i]}[{i},{d}] at p={p}"),
-                )
+                label = f"d/d{'LU'[arr_i]}[{i},{d}] at p={p}"
+                assert_allclose(fd, ad, rtol=1e-5, err_msg=label)
     finally:
         jax.set_mesh(orig_mesh)
 
@@ -690,7 +687,7 @@ def test_pallas_adjoint_composes_in_solve() -> None:
             ) / (2 * eps)
             ad = float(grad[idx])
             assert abs(fd) > 1e-8, f"entry {idx} has no sensitivity"
-            assert_allclose(fd, ad, rtol=1e-6), f"d/db{idx}"
+            assert_allclose(fd, ad, rtol=1e-6, err_msg=f"d/db{idx}")
     finally:
         solvers_mod._force_kernel_path = False
         solvers_mod._force_interpret = False

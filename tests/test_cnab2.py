@@ -53,6 +53,8 @@ subprocess smoke tests cannot check directly:
   being the only route to the split shape.  Triply-periodic
   ``step_cnab2`` (no ``l_bf_fn``) has no loop and no cond -- exactly
   one RHS evaluation total -- and its corrector is always unsplit.
+- **Fallback** (wall-bounded): when the coupling corrector gives up,
+  the step is ``iterative-cn``'s from the same state.
 - **Split-corrector equivalence** (wall-bounded): at a tight
   ``corrector_tolerance`` (1e-12) the split and unsplit correctors
   converge the same step to the same CN fixed point (states agree to

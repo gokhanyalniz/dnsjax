@@ -12,7 +12,8 @@ random IC, a snapshot every two):
 
 1. **order**: ``start`` once, right after the factory, on the initial
    state; then, per step, ``sample`` and ``modify`` of that step's
-   ``it`` on the same state, ``it`` running from 0 to the last step's;
+   ``it`` on the same state, ``it`` running from 0 to the last step's
+   and ``t`` being ``it`` steps of ``dt``;
    the snapshot of ``it = 2`` flushes between that iteration's two;
    ``finish`` once, after them, on the final ``it``; and a flush (the
    final snapshot's, then shutdown's) after it, ending the log.
@@ -141,6 +142,8 @@ def check_order(log: list[dict]) -> str | None:
     got = [(row["hook"], row["it"]) for row in steps]
     if got != want:
         return f"sample/modify calls {got}, expected {want}"
+    if any(abs(row["t"] - row["it"] * DT) > 1e-12 for row in steps):
+        return f"t is not it * dt: {[row['t'] for row in steps]}"
     for sample, modify in zip(steps[::2], steps[1::2], strict=True):
         if sample["norm2"] != modify["norm2"]:
             return f"sample and modify of it = {sample['it']} saw two states"

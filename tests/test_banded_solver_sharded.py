@@ -5,13 +5,14 @@ Explicit mesh (the ``test_snapshot.py`` offline pattern: ``params``
 mutated before importing ``sharding``).  Covers the class the
 single-device suite (``test_banded_solver.py``) structurally cannot:
 
-1. **Per-shard factor pre-padding**: on the kernel path
-   ``from_banded_factors`` pads each device's *local* mode-plane block
-   to whole ``(bm0, bm1)`` tiles inside a ``shard_map``, so the stored
-   global plane is the **sum of local roundups** (not the global
-   roundup) -- asserted on a plane whose local blocks do not tile.  A
-   CPU run stores the true plane instead (it never launches the kernel
-   grid); both storages are asserted here.
+1. **Per-shard factor pre-padding**: on the kernel path the operator's
+   build (``_build_pallas_operator``, a run's own) pads each device's
+   *local* mode-plane block to whole ``(bm0, bm1)`` tiles inside a
+   ``shard_map``, so the stored global plane is the **sum of local
+   roundups** (not the global roundup) -- asserted on a plane whose
+   local blocks do not tile.  A CPU run stores the true plane instead,
+   its factors trimmed (it never launches the kernel grid); both
+   storages are asserted here.
 2. **shard_map-local ``.solve``** on sharded mode axes: dense-reference
    parity for real + complex RHS, single + stacked operators, and both
    ``component_axis`` layouts, plus the result sharding matching the
@@ -33,10 +34,8 @@ kernel numerics are pinned single-device by the interpret tests.  The
 entries of ``test_random_smoke.py`` and ``test_laminar_smoke.py``
 ``--np`` variants.  The body's dispatch (``solvers._kernel_path``)
 follows ``dist.platform`` unless overridden, so here it traces the CPU
-sweep even when lowering for ``cuda`` (verified: the AOT lowering
-itself succeeds on the mesh): no test here lowers the *sharded kernel* path,
-and real multi-GPU kernel execution is not covered by this offline
-suite.
+sweep.  ``test_cuda_lowering.py`` lowers the sharded kernel path;
+running it on several GPUs is not covered offline.
 
 Run as a script via
 ``uv run python tests/test_banded_solver_sharded.py``.
@@ -82,9 +81,8 @@ from dnsjax.geometries.wall_bounded._base import (  # noqa: E402
 )
 from dnsjax.solvers import (  # noqa: E402
     PerModeBandedPallasOperator,
-    _banded_factor,
     _banded_from_dense,
-    _stack_pallas_operators,
+    _build_pallas_operator,
 )
 
 # Test mode plane: local blocks (3, 2) per device -> global (6, 4).
@@ -98,25 +96,37 @@ _RHS_SPEC = P(None, "np0", "np1")  # mode-inner spectral field
 
 
 def _make_random_banded(Ny: int, p: int, seed: int) -> np.ndarray:
-    """Random banded matrix (half-bandwidth *p*), well-conditioned."""
+    """Random banded matrix, well-conditioned.
+
+    The end rows reach *p* from the diagonal and the others half that,
+    as a finite-difference operator's do, so that a CPU build trims it.
+    """
     rng = np.random.default_rng(seed)
     A = np.zeros((Ny, Ny))
     for i in range(Ny):
-        j_lo = max(0, i - p)
-        j_hi = min(Ny, i + p + 1)
+        reach = p if i in (0, Ny - 1) else p // 2
+        j_lo = max(0, i - reach)
+        j_hi = min(Ny, i + reach + 1)
         A[i, j_lo:j_hi] = rng.standard_normal(j_hi - j_lo)
     A += 10.0 * np.eye(Ny)
     return A
 
 
-def _sharded_pallas_op(A: np.ndarray, p: int) -> PerModeBandedPallasOperator:
-    """Build a Pallas operator on the sharded (NKZ, NKX) mode plane."""
-    band = _banded_from_dense(
-        jnp.tile(jnp.asarray(A)[None, None], (NKZ, NKX, 1, 1)), p
-    )
-    band = jax.device_put(band, _BAND_SPEC)
-    L, U = _banded_factor(band)
-    return PerModeBandedPallasOperator.from_banded_factors(L, U)
+def _sharded_pallas_op(*As: np.ndarray) -> PerModeBandedPallasOperator:
+    """The operator a run builds on the sharded (NKZ, NKX) mode plane.
+
+    Several matrices give one stacked operator.
+    """
+    bands = [
+        jax.device_put(
+            _banded_from_dense(
+                jnp.tile(jnp.asarray(A)[None, None], (NKZ, NKX, 1, 1)), FD_P
+            ),
+            _BAND_SPEC,
+        )
+        for A in As
+    ]
+    return _build_pallas_operator(bands, "test")
 
 
 def _tiled_rhs(vec: np.ndarray) -> jnp.ndarray:
@@ -144,9 +154,7 @@ def test_per_shard_padded_factor_plane() -> None:
 
     solvers_mod._force_kernel_path = True
     try:
-        op_gpu = _sharded_pallas_op(
-            _make_random_banded(NY, FD_P, seed=0), FD_P
-        )
+        op_gpu = _sharded_pallas_op(_make_random_banded(NY, FD_P, seed=0))
     finally:
         solvers_mod._force_kernel_path = False
 
@@ -157,7 +165,8 @@ def test_per_shard_padded_factor_plane() -> None:
     assert op_gpu.L.shape[2:] == expect, (op_gpu.L.shape, expect)
     assert op_gpu.U.shape[2:] == expect, (op_gpu.U.shape, expect)
 
-    op = _sharded_pallas_op(_make_random_banded(NY, FD_P, seed=0), FD_P)
+    op = _sharded_pallas_op(_make_random_banded(NY, FD_P, seed=0))
+    assert op.L.shape[1] < FD_P, f"untrimmed factors: {op.L.shape}"
     assert op.L.shape[2:] == (NKZ, NKX), op.L.shape
     assert op.U.shape[2:] == (NKZ, NKX), op.U.shape
 
@@ -168,7 +177,7 @@ def test_sharded_solve_matches_dense() -> None:
     Real and complex RHS, single operator.
     """
     A = _make_random_banded(NY, FD_P, seed=1)
-    op = _sharded_pallas_op(A, FD_P)
+    op = _sharded_pallas_op(A)
     rng = np.random.default_rng(2)
 
     for b in (
@@ -201,9 +210,7 @@ def test_sharded_stacked_component_axes() -> None:
     """
     A0 = _make_random_banded(NY, FD_P, seed=3)
     A1 = _make_random_banded(NY, FD_P, seed=4)
-    op = _stack_pallas_operators(
-        _sharded_pallas_op(A0, FD_P), _sharded_pallas_op(A1, FD_P)
-    )
+    op = _sharded_pallas_op(A0, A1)
     rng = np.random.default_rng(5)
     b0 = rng.standard_normal(NY) + 1j * rng.standard_normal(NY)
     b1 = rng.standard_normal(NY) + 1j * rng.standard_normal(NY)

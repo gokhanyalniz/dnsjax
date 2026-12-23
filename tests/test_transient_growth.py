@@ -79,8 +79,8 @@ and phase speed ``c_r = -Im(lambda)/alpha``, matched to
 The lab's flows have their own cases, ``lab/tests/test_transient_growth.py``.
 
 Run: ``uv run python tests/test_transient_growth.py`` (``--fast`` skips
-the published values; ``--slow`` adds the pipe's profile independence
-and Orszag; ``--legacy-imm`` runs the
+the published values, ``--published`` runs them alone; ``--slow`` adds
+the pipe's profile independence and Orszag; ``--legacy-imm`` runs the
 CLI on ``res.consistent_imm = False``; ``--system`` / ``--worker``
 select one flow).
 """
@@ -904,42 +904,8 @@ def _anchor_orszag() -> None:
 # ── runner ───────────────────────────────────────────────────────
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument(
-        "--legacy-imm",
-        action="store_true",
-        help="run the published values on the legacy "
-        "res.consistent_imm=False path",
-    )
-    ap.add_argument("--worker", choices=list(CASES), default=None)
-    ap.add_argument("--system", choices=list(CASES), default=None)
-    ap.add_argument(
-        "--fast",
-        action="store_true",
-        help="structural checks only (skip the published values)",
-    )
-    ap.add_argument(
-        "--slow",
-        action="store_true",
-        help="add the pipe's profile independence and the Orszag eigenvalue",
-    )
-    args = ap.parse_args()
-    if args.legacy_imm:
-        EXTRA_ARGS.extend(["--res.consistent_imm", "False"])
-
-    if args.worker:
-        worker(args.worker, **CASES[args.worker]["worker"])
-        return
-
-    systems = [args.system] if args.system else list(CASES)
-
-    print(
-        "transient-growth tests (single CPU device; CLI subprocesses "
-        "+ per-system in-process workers).",
-        flush=True,
-    )
-
+def _structural_checks(systems: list[str]) -> None:
+    """The host units, the in-process workers and the CLI features."""
     print("[host units]", flush=True)
     _test_jax_free()
     _test_host_units()
@@ -961,6 +927,50 @@ def main() -> None:
     _test_folder()
     _test_export()
 
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument(
+        "--legacy-imm",
+        action="store_true",
+        help="run the published values on the legacy "
+        "res.consistent_imm=False path",
+    )
+    ap.add_argument("--worker", choices=list(CASES), default=None)
+    ap.add_argument("--system", choices=list(CASES), default=None)
+    ap.add_argument(
+        "--fast",
+        action="store_true",
+        help="structural checks only (skip the published values)",
+    )
+    ap.add_argument(
+        "--slow",
+        action="store_true",
+        help="add the pipe's profile independence and the Orszag eigenvalue",
+    )
+    ap.add_argument(
+        "--published",
+        action="store_true",
+        help="the published values only (skip the structural checks)",
+    )
+    args = ap.parse_args()
+    if args.legacy_imm:
+        EXTRA_ARGS.extend(["--res.consistent_imm", "False"])
+
+    if args.worker:
+        worker(args.worker, **CASES[args.worker]["worker"])
+        return
+
+    systems = [args.system] if args.system else list(CASES)
+
+    print(
+        "transient-growth tests (single CPU device; CLI subprocesses "
+        "+ per-system in-process workers).",
+        flush=True,
+    )
+
+    if not args.published:
+        _structural_checks(systems)
     if not args.fast:
         print("[published values]", flush=True)
         anchors = {

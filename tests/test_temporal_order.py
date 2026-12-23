@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 r"""Temporal-order guard for the two time-stepping schemes (offline).
 
-Pins the second-order accuracy of ``step.scheme == "cnab2"`` against
+Pins the second-order accuracy of ``step.scheme == "cnab2"`` and
 ``"iterative-cn"`` with complementary studies, each stepping
 in-process on 1 forced CPU device (no ``mpirun``), one subprocess per
-``(system, scheme, dt)``:
+run; a run two studies need is stepped once.
 
-- **Kolmogorov (triply-periodic), absolute order**: the pressure
+- **kolmogorov** (triply-periodic): the pressure
   projection is algebraically exact there and the triply-periodic
   cnab2 step has *no corrector*, so cnab2 self-convergence against a
   fine-``dt`` cnab2 reference is floor-free and falls at a clean
@@ -16,45 +16,33 @@ in-process on 1 forced CPU device (no ``mpirun``), one subprocess per
   self-convergence into an absolute-order statement, and with an
   error no larger than cnab2's own (measured ~0.2x; orders 1.99 /
   1.95).
-- **plane-Couette (wall-bounded), scheme-difference order**: both
-  time-stepping schemes share the same IMM projection-splitting error,
-  so the *difference* of their final states at matched ``dt`` isolates
-  the nonlinear treatment (iterated-CN vs AB2 + implicit coupling) and
-  must also fall at slope ~2.  Runs with the default
-  ``implicit_mean_coupling`` on, so the mean-flow coupling's CN
-  treatment is covered by the order check too.
-- **plane-Couette, ``res.consistent_imm`` contrast**: the difference
-  proxy above works only while the shared projection error dominates
-  both schemes and cancels in the difference, so it cannot judge a
-  formulation that *removes* that error.  This study instead measures
-  each configuration's own self-convergence against a fine-``dt`` run
-  of the same configuration, asserts that
-  the default is second order (every slope at least
-  ``DEFAULT_ORDER_MIN``), and that it strictly improves both the error
-  size and its decay rate over the legacy primitive path (measured at
-  ``dt = 0.01``: legacy 1.3e-2 at orders 0.44 / 0.72 -> default
-  6.3e-6 at 2.02 / 2.08).  Only the legacy path falls short of order
-  2 -- its projection splitting sets its order -- which is why the
-  study above compares schemes rather than dts.
-- **Taylor-Couette, ``res.consistent_imm`` contrast**: the same
-  measurement on the annular geometry, where the default has one
-  time-discretization element the Cartesian one does not -- the spin
-  coupling evaluated at the running corrector iterate -- plus the
-  `$\Phi^n$` wall rows recomputed from the carried `$u_\pm$` state.
-  Both are order-preserving only if the corrector converges to the
-  fully coupled scheme, which is what this study pins (measured:
-  legacy 4.5e-2 at 0.39 / 0.64 -> default 4.5e-6 at 2.02 / 2.07).
-- **pipe, ``res.consistent_imm`` contrast**: the third and last
-  default mechanism -- the spin quad `$(\Phi_\pm, \omega_\pm)$` over
-  the existing `$H_{k\pm}$` families, with the recovery coupling
-  identically un-lagged and the quad's two difference halves carried
-  across steps.  It is the one geometry where the two formulations
-  differ in *which* operator families the corrector iterates on, so
-  neither study above implies its order: re-deriving the difference
-  halves from the velocity every step would hold it at first order
-  at this resolution (the ``_cylindrical_stepping`` Design notes).
-  Measured: legacy 6.3e-3 at 0.63 / 0.81 -> default 4.1e-5 at
-  2.02 / 2.07.
+- **plane-couette, taylor-couette, pipe** (wall-bounded): both schemes
+  against one fine-``dt`` iterative-CN reference of the default
+  ``res.consistent_imm`` formulation.  Every slope must reach
+  ``DEFAULT_ORDER_MIN``, and iterative-CN must improve both the error
+  size and its decay rate over the legacy primitive path, whose
+  projection splitting sets its order.  Measured, the error at
+  ``dt = 0.01`` and the two orders:
+
+  ==============  ==================  ===================  ===================
+  flow            legacy, iterative   default, iterative   default, cnab2
+  ==============  ==================  ===================  ===================
+  plane-couette   1.3e-2, 0.44, 0.72  6.3e-6, 2.02, 2.08   6.5e-6, 2.01, 2.06
+  taylor-couette  4.5e-2, 0.39, 0.64  4.5e-6, 2.02, 2.07   5.4e-6, 2.00, 2.04
+  pipe            6.5e-3, 0.66, 0.84  3.9e-5, 2.02, 2.07   5.4e-5, 2.00, 2.02
+  ==============  ==================  ===================  ===================
+
+  Each geometry has a time-discretization element of its own.  The
+  annulus evaluates the spin coupling at the running corrector iterate
+  and recomputes the `$\Phi^n$` wall rows from the carried `$u_\pm$`
+  state; both preserve the order only if the corrector converges to the
+  fully coupled scheme.  The pipe carries the two difference halves of
+  its spin quad `$(\Phi_\pm, \omega_\pm)$` across steps: re-deriving
+  them from the velocity every step would hold it at first order at
+  this resolution (the ``_cylindrical_stepping`` Design notes).  Its
+  default radial grid depends on ``step.scheme``, so the study pins the
+  one that both schemes accept (``PIPE_GRID``).  The mean-flow coupling
+  (``implicit_mean_coupling``, on by default) is part of every run.
 
 Every wall-bounded run first **relaxes** the random IC: 0.05 time
 units at ``dt = 5e-4`` (``set_dt``, no recompile), then its own study
@@ -76,7 +64,7 @@ price of a first-order term (``TimeStepping`` docstring), and the
 the pipe's default formulation at the model default, against the same
 ``c = 0.5`` reference, must stay second order and within
 ``DEFAULT_C_RATIO_MAX`` of the trapezoidal rule's error at every
-``dt`` (measured 0.98 / 0.95 / 0.90 of it, orders 2.05 / 2.16).  The
+``dt`` (measured 0.98 / 0.95 / 0.89 of it, orders 2.06 / 2.16).  The
 pipe is where that stiff mode is least damped.
 
 Corrector-bearing runs use a tight tolerance (``1e-9``) so
@@ -92,7 +80,7 @@ with a discarded ``step_cnab2(copy(u0), zeros)`` call, take the first
 step with iterative-CN, then chain cnab2 (the steppers donate their
 arguments, hence the copies).
 
-**Variable-step (vardt) studies.**  Three further studies drive the
+**Variable-step (vardt) studies.**  Two further studies drive the
 adaptive-dt machinery under a *prescribed* dt sequence (no
 controller) through the flow module's ``set_dt`` /
 ``reset_ab2_kappa`` hooks, sweeping the AB2 step ratio
@@ -103,38 +91,19 @@ shows up directly here.
 
 - ``kolmogorov-vardt``: the dense dyadic pattern ``(d, d/2, d/2)``
   (a dt change at 2 of every 3 steps; each period sums exactly to
-  ``2d``), measured as absolute order against the fixed-fine-dt
-  reference -- pins the kappa-weighted plain-AB2 forcing and the
-  ``ldt_1``/``ildt_2`` rebuild.
+  ``2d``), measured against the fixed-fine-dt reference -- pins the
+  kappa-weighted plain-AB2 forcing and the ``ldt_1``/``ildt_2``
+  rebuild.
 - ``plane-couette-vardt``: four equal-duration blocks
-  ``(d, d/2, d, d/2)`` -- a **fixed count** of dt changes (3) for
-  every base ``d`` -- measured as the cnab2-vs-icn difference order
-  at the *matched* sequence; pins ``_cnab2_lbf_core``'s kappa, the
-  Hk/IMM rebuild, and iterative-CN under mid-run ``set_dt``.  The
-  change count must stay fixed because the wall-bounded IMM
-  projection-splitting error -- the schemes' *shared*, dominant
-  absolute error on the legacy path both proxies run (1.3e-2 at
-  ``dt = 0.01``, the contrast study's legacy row; the periodic
-  projection is algebraically exact and has no analogue) --
-  decorrelates between the schemes by `$O(\Delta t^2)$` per dt
-  change: under per-step alternation (`$O(1/\Delta t)$` changes)
-  their difference degrades to `$O(\Delta t)$` even with exact kappa
-  weights, while a fixed change count keeps it `$O(\Delta t^2)$`.
-  The exact-kappa application at the change steps themselves is
-  pinned separately by ``tests/test_adaptive.py``'s
-  carry-cancellation identity.
-- ``plane-couette-consistent-imm-vardt``: the same blocks on the
-  **default** ``res.consistent_imm`` formulation, where that
-  difference proxy is unusable for the reason the fixed-dt contrast
-  study gives -- so this one measures the variable-step sequence's own
-  self-convergence and compares it, error for error, against the
-  fixed-``dt`` sweep of the same configuration sharing one reference:
-  it must stay second order (``DEFAULT_ORDER_MIN``) with every error
-  below the fixed-``dt`` one.  It is the only study that steps the
-  *default* operator set (the v-omega families, one band family fewer
-  than the legacy path's) through a mid-run ``set_dt`` rebuild.
-  Measured: fixed 6.29e-6 at orders 2.02 / 2.08, variable 3.92e-6 at
-  2.03 / 2.12.
+  ``(d, d/2, d, d/2)``, both schemes, against the reference of the
+  fixed-``dt`` study: each must stay second order with every error
+  below its own fixed-``dt`` one.  Pins ``_cnab2_lbf_core``'s kappa,
+  the Hk/IMM rebuild and iterative-CN under a mid-run ``set_dt``.
+  Measured at ``dt = 0.01``: iterative-CN 3.9e-6 at orders 2.03 /
+  2.12, cnab2 4.1e-6 at 2.01 / 2.09.
+
+One step of the legacy path under both schemes, at a changed ``dt``
+included, is compared with a dense solve in ``test_dense_step.py``.
 
 ::
 
@@ -148,10 +117,12 @@ import argparse
 import os
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 from _live import run_live
+from _one_device import configure
 
 sys.stdout.reconfigure(line_buffering=True)
 
@@ -170,12 +141,11 @@ T_END = 0.32
 AMP_KOLM = 0.02
 DTS_KOLM = [0.004, 0.002, 0.001]
 DT_REF = 0.0001  # Kolmogorov cnab2 reference, 3200 steps
-# plane-Couette (scheme-difference order at matched dt).
-AMP_PC = 0.1
-DTS_PC = [0.01, 0.005, 0.0025]
-# Self-convergence reference for the consistent_imm study (4x the
-# finest DTS_PC entry).
-DT_SELF_REF = 0.000625
+# Wall-bounded (absolute order vs a fine-dt iterative-cn reference, 4x
+# finer than the last ``DTS_WALL`` entry).
+AMP_WALL = 0.1
+DTS_WALL = [0.01, 0.005, 0.0025]
+DT_WALL_REF = 0.000625
 
 # The wall-bounded IC relaxation (module docstring): N_RELAX
 # iterative-CN steps at DT_RELAX, identical in every run of a study,
@@ -207,14 +177,19 @@ KOLM_ICN_RATIO = 1.0
 STUDIES = [
     "kolmogorov",
     "plane-couette",
-    "plane-couette-consistent-imm",
-    "taylor-couette-consistent-imm",
-    "pipe-consistent-imm",
+    "taylor-couette",
+    "pipe",
     "default-implicitness",
     "kolmogorov-vardt",
     "plane-couette-vardt",
-    "plane-couette-consistent-imm-vardt",
 ]
+# The default formulation's least gain over the legacy path: in the
+# error at the coarsest dt, and in the smaller order.
+WALL_GAIN = {
+    "plane-couette": (200.0, 0.3),
+    "taylor-couette": (1000.0, 0.0),
+    "pipe": (25.0, 0.0),
+}
 WORKER_SYSTEMS = [
     "kolmogorov",
     "plane-couette",
@@ -234,6 +209,7 @@ FLOW_MODULES = {
 # axial resolution and ``res.nz`` the azimuthal one.
 TC_PHYS = {"re1": 400.0, "re2": -400.0}
 TC_GEO = {"eta": 0.5}
+PIPE_GRID = "rigged-cgl"
 
 
 def _worker(
@@ -242,26 +218,17 @@ def _worker(
     dt: float,
     out: str,
     vardt: bool,
-    consistent_imm: bool = False,
+    legacy: bool = False,
     default_implicitness: bool = False,
 ) -> None:
     """Integrate to ``T_END`` and save the final spectral state.
 
     With (*system*, *scheme*, *dt*), to *out* (.npy).  With *vardt*,
     step the study's variable ``dt`` sequence via ``set_dt`` (module
-    docstring).  The Crank-Nicolson weight is ``IMPLICITNESS`` unless
+    docstring).  *legacy* turns ``res.consistent_imm`` off.  The
+    Crank-Nicolson weight is ``IMPLICITNESS`` unless
     *default_implicitness* leaves the model default.
     """
-    os.environ["XLA_FLAGS"] = "--xla_force_host_platform_device_count=1"
-
-    from dnsjax.bootstrap import configure_jax_platform, platform_from_argv
-    from dnsjax.parameters import (
-        Parameters,
-        padded_res,
-        params,
-        update_parameters,
-    )
-
     phys: dict = {"system": system}
     geo: dict = {"lx": LX}
     if system == "taylor-couette":
@@ -271,38 +238,28 @@ def _worker(
         geo |= TC_GEO
     elif system == "pipe":
         phys["re"] = 100.0  # azimuthal period derived from geo.m0 too
+        geo["grid_type"] = PIPE_GRID
     else:
         phys["re"] = 100.0
         geo["lz"] = LZ
-    update_parameters(
-        Parameters(
-            dist={"np0": 1, "np1": 1},
-            phys=phys,
-            geo=geo,
-            res={
-                "nx": NX,
-                "ny": NY_PERIODIC if system == "kolmogorov" else NY,
-                "nz": NZ,
-                "fd_order": 4,
-                "consistent_imm": consistent_imm,
-                "double_precision": True,
-            },
-            step={
-                "scheme": scheme,
-                "dt": dt,
-                "corrector_tolerance": TOL,
-                "max_corrector_iterations": 60,
-                **(
-                    {}
-                    if default_implicitness
-                    else {"implicitness": IMPLICITNESS}
-                ),
-            },
-            outs={},
-        )
+    configure(
+        phys=phys,
+        geo=geo,
+        res={
+            "nx": NX,
+            "ny": NY_PERIODIC if system == "kolmogorov" else NY,
+            "nz": NZ,
+            "fd_order": 4,
+            "consistent_imm": not legacy,
+        },
+        step={
+            "scheme": scheme,
+            "dt": dt,
+            "corrector_tolerance": TOL,
+            "max_corrector_iterations": 60,
+            **({} if default_implicitness else {"implicitness": IMPLICITNESS}),
+        },
     )
-    padded_res.set_padded_resolution(params)
-    configure_jax_platform(platform_from_argv())
 
     import importlib
 
@@ -311,7 +268,7 @@ def _worker(
     fmod = importlib.import_module(FLOW_MODULES[system])
     from dnsjax.ic.random_field import generate_random_state
 
-    amp = AMP_KOLM if system == "kolmogorov" else AMP_PC
+    amp = AMP_KOLM if system == "kolmogorov" else AMP_WALL
     # ICs are physical; the steppers work in the solver basis (the
     # same single crossing ``__main__`` performs), and the saved state
     # is converted **back** -- the study must compare the physical
@@ -397,141 +354,95 @@ def _worker(
     np.save(out, np.asarray(from_solver(state)))
 
 
-def _run(
-    system: str,
-    scheme: str,
-    dt: float,
-    out: Path,
-    *,
-    vardt: bool = False,
-    consistent_imm: bool = False,
-    default_implicitness: bool = False,
-) -> None:
-    cmd = [
-        sys.executable,
-        __file__,
-        "--worker",
-        system,
-        "--scheme",
-        scheme,
-        "--dt",
-        repr(dt),
-        "--out",
-        str(out),
-    ]
-    if vardt:
-        cmd.append("--vardt")
-    if consistent_imm:
-        cmd.append("--consistent-imm")
-    if default_implicitness:
-        cmd.append("--default-implicitness")
-    result = run_live(cmd)
-    if result.returncode != 0:
-        raise SystemExit(f"worker failed: {system} {scheme} dt={dt}")
+class _Runs:
+    """Final states of worker runs, each configuration stepped once."""
+
+    def __init__(self, folder: str) -> None:
+        self.folder = Path(folder)
+
+    def state(self, system: str, scheme: str, dt: float, *flags: str) -> Path:
+        """The saved state; *flags* are the worker's switches."""
+        name = "_".join([system, scheme, repr(dt), *sorted(flags)])
+        out = self.folder / f"{name}.npy"
+        if not out.exists():
+            command = [sys.executable, __file__, "--worker", system]
+            command += ["--scheme", scheme, "--dt", repr(dt)]
+            command += ["--out", str(out), *(f"--{f}" for f in flags)]
+            env = {"NPROC": "1", **os.environ}
+            if run_live(command, env=env).returncode != 0:
+                raise SystemExit(f"worker failed: {name}")
+        return out
+
+    def errors(self, ref: Path, system: str, scheme: str, *flags: str):
+        """Relative L2 errors against *ref* over the system's ladder.
+
+        The max-abs norm is dominated by the noisy high-k tail of the
+        random IC and hides the asymptotic slope.
+        """
+        dts = DTS_KOLM if system == "kolmogorov" else DTS_WALL
+        with ThreadPoolExecutor(len(dts)) as pool:
+            files = pool.map(
+                lambda dt: self.state(system, scheme, dt, *flags), dts
+            )
+            states = [np.load(f) for f in files]
+        want = np.load(ref)
+        return [
+            float(np.linalg.norm(got - want) / np.linalg.norm(want))
+            for got in states
+        ]
+
+    def wall_ref(self, system: str, *flags: str) -> Path:
+        """The fine-``dt`` iterative-CN reference of one formulation."""
+        return self.state(system, "iterative-cn", DT_WALL_REF, *flags)
 
 
-def _err(a: Path, b: Path) -> float:
-    # Relative L2: the max-abs norm is dominated by the noisy high-k
-    # tail of the random IC and hides the asymptotic slope.
-    x, y = np.load(a), np.load(b)
-    return float(np.linalg.norm(x - y) / np.linalg.norm(y))
-
-
-def _self_convergence(
-    tdir: Path,
-    system: str,
-    stem: str,
-    *,
-    consistent_imm: bool,
-    vardt: bool = False,
-    ref_stem: str | None = None,
-) -> tuple[list[float], list[float]]:
-    """Errors and orders of one configuration's self-convergence.
-
-    Every run is iterative-CN at the same ``consistent_imm``
-    formulation; the reference is that configuration's own
-    **fixed**-``dt`` run at ``DT_SELF_REF`` (the converged solution
-    both sequences approach), so the measured slope is an absolute
-    order, not a proxy.  A fixed-``dt`` and a variable-``dt`` sweep of
-    the same configuration share one reference via *ref_stem* (built
-    on first use)."""
-    ref = tdir / f"{ref_stem or stem}_ref.npy"
-    if not ref.exists():
-        _run(
-            system,
-            "iterative-cn",
-            DT_SELF_REF,
-            ref,
-            consistent_imm=consistent_imm,
-        )
-    errs = []
-    for dt in DTS_PC:
-        out = tdir / f"{stem}_{dt}.npy"
-        _run(
-            system,
-            "iterative-cn",
-            dt,
-            out,
-            vardt=vardt,
-            consistent_imm=consistent_imm,
-        )
-        errs.append(_err(out, ref))
+def _orders(errs: list[float], label: str) -> list[float]:
+    """The orders of *errs* under ``dt`` halving, printed with them."""
     orders = [np.log2(a / b) for a, b in zip(errs, errs[1:], strict=False)]
-    return errs, orders
-
-
-def _consistent_imm_contrast(
-    tdir: Path,
-    system: str,
-    stem: str,
-    *,
-    min_error_gain: float,
-    min_slope_gain: float,
-) -> None:
-    """Assert the default ``res.consistent_imm`` formulation is second order.
-
-    Every measured slope is at least ``DEFAULT_ORDER_MIN``, and it
-    improves both the size of the temporal error and its decay rate over
-    the legacy primitive one.
-
-    Both formulations are passed explicitly, so the study stays a
-    contrast whatever the model default is."""
-    slopes, first = {}, {}
-    for cimm in (False, True):
-        tag = "default" if cimm else "legacy"
-        errs, orders = _self_convergence(
-            tdir, system, f"{stem}_{tag}", consistent_imm=cimm
-        )
-        print(
-            f"consistent_imm {tag}: errors "
-            f"{[f'{e:.3e}' for e in errs]}  orders "
-            f"{[f'{o:.2f}' for o in orders]}"
-        )
-        slopes[tag], first[tag] = min(orders), errs[0]
-
-    assert first["legacy"] / first["default"] > min_error_gain, (
-        "the default formulation did not shrink the absolute temporal "
-        f"error: {first['legacy']:.3e} -> {first['default']:.3e}"
+    print(
+        f"{label}: errors {[f'{e:.3e}' for e in errs]}  "
+        f"orders {[f'{o:.2f}' for o in orders]}"
     )
-    assert slopes["default"] > slopes["legacy"] + min_slope_gain, (
-        "the default formulation did not improve the convergence "
-        f"rate: {slopes['legacy']:.2f} -> {slopes['default']:.2f}"
+    assert all(e > 1e-12 for e in errs), (
+        f"{label}: error at round-off, slope meaningless ({errs})"
     )
-    assert slopes["default"] >= DEFAULT_ORDER_MIN, (
-        "default formulation not second order: slope "
-        f"{slopes['default']:.2f} < {DEFAULT_ORDER_MIN}"
-    )
+    return orders
 
 
 def _check_orders(errs: list[float], label: str) -> None:
-    orders = [np.log2(e1 / e2) for e1, e2 in zip(errs, errs[1:], strict=False)]
-    print(f"{label}: errors {[f'{e:.3e}' for e in errs]}")
-    print(f"{label}: orders {[f'{o:.2f}' for o in orders]}")
-    assert all(e > 1e-12 for e in errs), (
-        f"{label}: error at roundoff, slope meaningless ({errs})"
-    )
+    orders = _orders(errs, label)
     assert all(ORDER_LO <= o <= ORDER_HI for o in orders), (
         f"{label}: temporal order not ~2: {orders}"
+    )
+
+
+def _check_wall_orders(errs: list[float], label: str) -> None:
+    orders = _orders(errs, label)
+    assert min(orders) >= DEFAULT_ORDER_MIN, (
+        f"{label}: not second order: slope {min(orders):.2f} "
+        f"< {DEFAULT_ORDER_MIN}"
+    )
+
+
+def _wall_study(runs: _Runs, system: str) -> None:
+    """Both schemes' order in the default formulation, and its gain."""
+    ref = runs.wall_ref(system)
+    icn = runs.errors(ref, system, "iterative-cn")
+    _check_wall_orders(icn, f"{system} iterative-cn")
+    cnab2 = runs.errors(ref, system, "cnab2")
+    _check_wall_orders(cnab2, f"{system} cnab2")
+    old_ref = runs.wall_ref(system, "legacy")
+    old = runs.errors(old_ref, system, "iterative-cn", "legacy")
+    old_order = min(_orders(old, f"{system} legacy iterative-cn"))
+    order = min(np.log2(a / b) for a, b in zip(icn, icn[1:], strict=False))
+    gain, order_gain = WALL_GAIN[system]
+    assert old[0] / icn[0] > gain, (
+        f"{system}: the default formulation did not shrink the temporal "
+        f"error: {old[0]:.3e} -> {icn[0]:.3e}"
+    )
+    assert order > old_order + order_gain, (
+        f"{system}: the default formulation did not improve the "
+        f"convergence rate: {old_order:.2f} -> {order:.2f}"
     )
 
 
@@ -543,7 +454,7 @@ def main() -> None:
     parser.add_argument("--dt", type=float, default=None)
     parser.add_argument("--out", default=None)
     parser.add_argument("--vardt", action="store_true")
-    parser.add_argument("--consistent-imm", action="store_true")
+    parser.add_argument("--legacy", action="store_true")
     parser.add_argument("--default-implicitness", action="store_true")
     args = parser.parse_args()
 
@@ -554,7 +465,7 @@ def main() -> None:
             args.dt,
             args.out,
             args.vardt,
-            args.consistent_imm,
+            args.legacy,
             args.default_implicitness,
         )
         return
@@ -567,199 +478,66 @@ def main() -> None:
     )
     studies = [args.study] if args.study else STUDIES
     with tempfile.TemporaryDirectory() as tmp:
-        tdir = Path(tmp)
-
-        def _kolm_ref() -> Path:
-            # Corrector-free fixed-fine-dt cnab2 reference, shared by
-            # the kolmogorov and kolmogorov-vardt studies (built on
-            # first use).
-            ref = tdir / "kolm_ref.npy"
-            if not ref.exists():
-                _run("kolmogorov", "cnab2", DT_REF, ref)
-            return ref
+        runs = _Runs(tmp)
 
         if "kolmogorov" in studies:
-            print("=== kolmogorov: cnab2 order (corrector-free ref) ===")
-            ref = _kolm_ref()
-            errs = []
-            for dt in DTS_KOLM:
-                out = tdir / f"kolm_cnab2_{dt}.npy"
-                _run("kolmogorov", "cnab2", dt, out)
-                errs.append(_err(out, ref))
+            print("=== kolmogorov: both schemes, corrector-free ref ===")
+            ref = runs.state("kolmogorov", "cnab2", DT_REF)
+            errs = runs.errors(ref, "kolmogorov", "cnab2")
             _check_orders(errs, "kolmogorov cnab2")
-            # The iterative-CN cross-check against the same reference:
-            # a plateau would be a wrong-equation offset, a floor a
+            # A plateau would be a wrong-equation offset, a floor a
             # corrector that stops contracting.
-            e_icn = []
-            for dt in DTS_KOLM:
-                icn = tdir / f"kolm_icn_{dt}.npy"
-                _run("kolmogorov", "iterative-cn", dt, icn)
-                e_icn.append(_err(icn, ref))
-            _check_orders(e_icn, "kolmogorov icn")
-            worst = max(a / b for a, b in zip(e_icn, errs, strict=True))
+            icn = runs.errors(ref, "kolmogorov", "iterative-cn")
+            _check_orders(icn, "kolmogorov iterative-cn")
+            worst = max(a / b for a, b in zip(icn, errs, strict=True))
             assert worst <= KOLM_ICN_RATIO, (
                 f"iterative-cn error {worst:.2f}x cnab2's at matched dt "
-                f"(> {KOLM_ICN_RATIO}): icn {e_icn}, cnab2 {errs}"
+                f"(> {KOLM_ICN_RATIO}): iterative-cn {icn}, cnab2 {errs}"
             )
 
-        if "plane-couette" in studies:
-            print("=== plane-couette: cnab2 vs icn difference order ===")
-            errs = []
-            for dt in DTS_PC:
-                a = tdir / f"pc_icn_{dt}.npy"
-                b = tdir / f"pc_cnab2_{dt}.npy"
-                _run("plane-couette", "iterative-cn", dt, a)
-                _run("plane-couette", "cnab2", dt, b)
-                errs.append(_err(b, a))
-            _check_orders(errs, "plane-couette cnab2-icn")
-
-        if "plane-couette-consistent-imm" in studies:
-            print("=== plane-couette: consistent_imm self-convergence ===")
-            _consistent_imm_contrast(
-                tdir,
-                "plane-couette",
-                "pc_sc",
-                min_error_gain=200.0,
-                min_slope_gain=0.3,
-            )
-
-        if "taylor-couette-consistent-imm" in studies:
-            # A broken time-discretization element of the default (the
-            # module docstring's two) would show here as a lost order;
-            # lagging the *recovery* coupling too measures as a small
-            # wrong-constant first-order shift, which this study is
-            # sized to see.
-            print("=== taylor-couette: consistent_imm self-convergence ===")
-            _consistent_imm_contrast(
-                tdir,
-                "taylor-couette",
-                "tc_sc",
-                min_error_gain=1000.0,
-                min_slope_gain=0.0,
-            )
-
-        if "pipe-consistent-imm" in studies:
-            # The recovery coupling is un-lagged because the near-axis
-            # lag diverges.  Re-deriving the difference halves every
-            # step instead of carrying them gives 1.1e-3 at ~1.06 from
-            # the raw IC and ~1.0 from the relaxed one.
-            print("=== pipe: consistent_imm self-convergence ===")
-            _consistent_imm_contrast(
-                tdir,
-                "pipe",
-                "pipe_sc",
-                min_error_gain=25.0,
-                min_slope_gain=0.0,
-            )
+        for system in WALL_GAIN:
+            if system in studies:
+                print(f"=== {system}: both schemes, and the legacy path ===")
+                _wall_study(runs, system)
 
         if "default-implicitness" in studies:
-            # Same configuration and reference as the pipe contrast's
-            # default row, whose c = 0.5 runs are reused when that
-            # study ran first.
             print("=== pipe: model-default implicitness vs c = 0.5 ===")
-            ref = tdir / "pipe_sc_default_ref.npy"
-            if not ref.exists():
-                _run(
-                    "pipe",
-                    "iterative-cn",
-                    DT_SELF_REF,
-                    ref,
-                    consistent_imm=True,
-                )
-            e_half, e_def = [], []
-            for dt in DTS_PC:
-                half = tdir / f"pipe_sc_default_{dt}.npy"
-                if not half.exists():
-                    _run("pipe", "iterative-cn", dt, half, consistent_imm=True)
-                dflt = tdir / f"pipe_default_c_{dt}.npy"
-                _run(
-                    "pipe",
-                    "iterative-cn",
-                    dt,
-                    dflt,
-                    consistent_imm=True,
-                    default_implicitness=True,
-                )
-                e_half.append(_err(half, ref))
-                e_def.append(_err(dflt, ref))
-            o_def = [
-                np.log2(a / b) for a, b in zip(e_def, e_def[1:], strict=False)
-            ]
-            ratios = [d / h for d, h in zip(e_def, e_half, strict=True)]
-            print(f"c = 0.5  : errors {[f'{e:.3e}' for e in e_half]}")
-            print(
-                f"default c: errors {[f'{e:.3e}' for e in e_def]}  "
-                f"orders {[f'{o:.2f}' for o in o_def]}  "
-                f"ratios {[f'{r:.2f}' for r in ratios]}"
+            ref = runs.wall_ref("pipe")
+            half = runs.errors(ref, "pipe", "iterative-cn")
+            errs = runs.errors(
+                ref, "pipe", "iterative-cn", "default-implicitness"
             )
-            assert min(o_def) >= DEFAULT_ORDER_MIN, (
-                f"model-default implicitness not second order: {o_def}"
-            )
+            _check_wall_orders(errs, "pipe at the default implicitness")
+            ratios = [d / h for d, h in zip(errs, half, strict=True)]
+            print(f"ratios to c = 0.5: {[f'{r:.2f}' for r in ratios]}")
             assert max(ratios) < DEFAULT_C_RATIO_MAX, (
                 "model-default implicitness less accurate than the "
                 f"trapezoidal rule: error ratios {ratios}"
             )
 
         if "kolmogorov-vardt" in studies:
-            print("=== kolmogorov: cnab2 vardt order (set_dt seq) ===")
-            ref = _kolm_ref()
-            errs = []
-            for dt in DTS_KOLM:
-                out = tdir / f"kolm_cnab2_var_{dt}.npy"
-                _run("kolmogorov", "cnab2", dt, out, vardt=True)
-                errs.append(_err(out, ref))
-            _check_orders(errs, "kolmogorov cnab2-vardt")
+            print("=== kolmogorov: cnab2 over a set_dt sequence ===")
+            ref = runs.state("kolmogorov", "cnab2", DT_REF)
+            errs = runs.errors(ref, "kolmogorov", "cnab2", "vardt")
+            _check_orders(errs, "kolmogorov cnab2 vardt")
 
         if "plane-couette-vardt" in studies:
-            print("=== plane-couette: vardt cnab2 vs icn difference ===")
-            errs = []
-            for dt in DTS_PC:
-                a = tdir / f"pc_icn_var_{dt}.npy"
-                b = tdir / f"pc_cnab2_var_{dt}.npy"
-                _run("plane-couette", "iterative-cn", dt, a, vardt=True)
-                _run("plane-couette", "cnab2", dt, b, vardt=True)
-                errs.append(_err(b, a))
-            _check_orders(errs, "plane-couette vardt cnab2-icn")
-
-        if "plane-couette-consistent-imm-vardt" in studies:
-            # Reference and dt list are shared with the fixed-dt run,
-            # so the two errors are directly comparable: a
-            # kappa/rebuild bug shows up as a fixed->var error blow-up
-            # or a flattened slope, neither of which survives the
-            # assertions below.  The measured errors (module docstring)
-            # stand at the ratio the half-length steps predict (below).
-            print("=== plane-couette: consistent_imm vardt vs fixed ===")
-            e_fix, o_fix = _self_convergence(
-                tdir, "plane-couette", "pc_ci_seq", consistent_imm=True
-            )
-            e_var, o_var = _self_convergence(
-                tdir,
-                "plane-couette",
-                "pc_ci_seq_var",
-                consistent_imm=True,
-                vardt=True,
-                ref_stem="pc_ci_seq",
-            )
-            print(
-                f"fixed dt: errors {[f'{e:.3e}' for e in e_fix]}  "
-                f"orders {[f'{o:.2f}' for o in o_fix]}"
-            )
-            print(
-                f"vardt   : errors {[f'{e:.3e}' for e in e_var]}  "
-                f"orders {[f'{o:.2f}' for o in o_var]}"
-            )
-            assert min(o_var) >= DEFAULT_ORDER_MIN, (
-                f"default-formulation vardt not second order: {o_var}"
-            )
             # Half the sequence runs at d/2, so an exact second-order
             # rebuild gives (1 + 1/4) / 2 = 0.625 of the fixed-dt error
             # (measured 0.60-0.62); a variable sequence *less* accurate
             # than its own coarser base dt is a rebuild defect.
-            ratios = [v / f for v, f in zip(e_var, e_fix, strict=True)]
-            assert max(ratios) < 1.0, (
-                "default-formulation vardt error above the fixed-dt one "
-                f"at the same base dt (ratios {ratios})"
-            )
+            print("=== plane-couette: both schemes over a sequence ===")
+            ref = runs.wall_ref("plane-couette")
+            for scheme in ("iterative-cn", "cnab2"):
+                fixed = runs.errors(ref, "plane-couette", scheme)
+                errs = runs.errors(ref, "plane-couette", scheme, "vardt")
+                _check_wall_orders(errs, f"plane-couette {scheme} vardt")
+                ratios = [v / f for v, f in zip(errs, fixed, strict=True)]
+                print(f"ratios to fixed dt: {[f'{r:.2f}' for r in ratios]}")
+                assert max(ratios) < 1.0, (
+                    f"{scheme}: vardt error above the fixed-dt one at the "
+                    f"same base dt (ratios {ratios})"
+                )
 
     print("ALL PASSED")
 

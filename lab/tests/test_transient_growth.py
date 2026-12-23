@@ -146,16 +146,22 @@ def main() -> None:
         action="store_true",
         help="structural checks only (skip the published value)",
     )
+    ap.add_argument(
+        "--published",
+        action="store_true",
+        help="the published value only (skip the structural checks)",
+    )
     args = ap.parse_args()
     if args.worker:
         worker(SYSTEM, **WORKER)
         return
-    print("[hooks + block-diagonality]", flush=True)
-    res = run_live([sys.executable, __file__, "--worker"], cwd=REPO)
-    if res.returncode != 0:
-        raise SystemExit(f"{SYSTEM}: worker failed")
-    print("[CLI features]", flush=True)
-    cli_smoke(SYSTEM, **SMOKE)
+    if not args.published:
+        print("[hooks + block-diagonality]", flush=True)
+        res = run_live([sys.executable, __file__, "--worker"], cwd=REPO)
+        if res.returncode != 0:
+            raise SystemExit(f"{SYSTEM}: worker failed")
+        print("[CLI features]", flush=True)
+        cli_smoke(SYSTEM, **SMOKE)
     if not args.fast:
         print("[published values]", flush=True)
         _anchor_qk()

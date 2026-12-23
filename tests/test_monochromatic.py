@@ -1,15 +1,16 @@
-r"""First-principles checks of the Kolmogorov ``get_stats`` diagnostics.
+r"""First-principles checks of the Kolmogorov diagnostics and step.
 
-Pins every stats column of the triply-periodic monochromatic flow
-against an independent full-spectrum NumPy evaluation on a random
-divergence-free band-limited state:
+Pins every stats column of the triply-periodic monochromatic flow, in a
+box tilted by ``TILT``, against an independent full-spectrum NumPy
+evaluation on a random divergence-free band-limited state:
 
 - ``E'``: Parseval `$\sum_k \|\hat{u}'_k\|^2 / 2$` over the full
   (Hermitian-completed) mode set;
 - ``E``: the same sum for `$\mathbf{u}' + \mathbf{U}$` with the
   Kolmogorov base flow added spectrally;
 - ``I``: `$\langle \mathbf{F}\cdot\mathbf{u}\rangle$` with the forcing
-  `$\mathbf{F} = F\,\sin(2\pi y/L_y)\,\hat{\mathbf{x}}$` placed at its
+  `$\mathbf{F} = F\,\sin(2\pi y/L_y)\,\hat{\mathbf{e}}$`,
+  `$\hat{\mathbf{e}} = (\cos\theta, 0, \sin\theta)$`, placed at its
   `$\pm q_f$` coefficients;
 - ``D``: `$\nu\,\langle|\nabla \mathbf{u}|^2\rangle
   = \sum_k k^2 \|\hat{u}_k\|^2 / \mathrm{Re}$` -- the guard for the
@@ -21,6 +22,15 @@ which makes them equal both the full-spectrum Parseval sum and the
 physical-space `$\langle|\nabla u|^2\rangle$`.  The laminar limit
 (zero perturbation) is pinned too: `$E = E_{\mathrm{lam}}$`,
 `$I = D = I_{\mathrm{lam}}$`, `$E' = 0$`.
+
+One converged ``iterative-cn`` step is pinned as well, at the launch
+``dt`` and at another set by ``set_dt``, against the same
+implicit equation solved here (``_reference_step``): the nonlinear and
+base-flow terms in convective form, evaluated on a finer grid, where
+the solver uses the rotational form on its padded one; the pressure by
+projection.  It runs at an implicitness away from 1/2 (``IMPLICITNESS``),
+since at 1/2 the weights of the two time levels are equal and
+exchanging them would change nothing.
 
 Offline, single CPU device, in-process singletons (configured once at
 module top via ``update_parameters`` -- the tilt factors and the flow
@@ -47,6 +57,7 @@ from dnsjax.parameters import (  # noqa: E402
     Parameters,
     Physics,
     Resolution,
+    TimeStepping,
     padded_res,
     params,
     update_parameters,
@@ -55,11 +66,19 @@ from dnsjax.parameters import (  # noqa: E402
 # ── Configure singletons (before importing sharding/geometry) ────────
 NX, NY, NZ = 16, 16, 16
 RE = 40.0
+TILT = 30.0  # degrees
+IMPLICITNESS, DT = 0.7, 0.01
 update_parameters(
     Parameters(
         phys=Physics(system="kolmogorov", re=RE),
-        geo=Geometry(lx=4.0, lz=4.0),
+        geo=Geometry(lx=4.0, lz=4.0, tilt_degree=TILT),
         res=Resolution(nx=NX, ny=NY, nz=NZ, double_precision=True),
+        step=TimeStepping(
+            dt=DT,
+            implicitness=IMPLICITNESS,
+            corrector_tolerance=1e-14,
+            max_corrector_iterations=40,
+        ),
     )
 )
 padded_res.set_padded_resolution(params)
@@ -69,10 +88,14 @@ configure_jax_platform(platform_from_argv(), double_precision=True)
 from dnsjax.flows.triply_periodic.monochromatic import (  # noqa: E402
     flow,
     get_stats,
+    predict_and_fully_correct,
+    set_dt,
 )
 from dnsjax.ic.random_field import generate_random_state  # noqa: E402
 
 LY = 4.0  # fixed shear-direction box length (triply_periodic.ly)
+#: The base flow's direction, `$(\cos\theta, 0, \sin\theta)$`.
+DIRECTION = np.array([np.cos(np.radians(TILT)), 0.0, np.sin(np.radians(TILT))])
 
 
 def _harmonics(n: int) -> np.ndarray:
@@ -88,15 +111,14 @@ def _reference_stats(u: np.ndarray) -> dict[str, float]:
     k2 = kx**2 + ky**2 + kz**2
     k_metric = np.where(kx == 0, 1.0, 2.0)
 
-    # Base flow U_x = sin(2 pi y / L_y): -+0.5j at ky-index of +-1,
-    # mean kz = kx = 0 slot.  Forcing F = nu k_f^2 U at the same slots.
-    u_total = u.copy()
-    u_total[0, 1, 0, 0] += -0.5j
-    u_total[0, NY - 2, 0, 0] += 0.5j
-    f_hat = np.zeros_like(u)
-    famp = np.pi**2 / (4 * RE)
-    f_hat[0, 1, 0, 0] = -0.5j * famp
-    f_hat[0, NY - 2, 0, 0] = 0.5j * famp
+    # Base flow U = sin(2 pi y / L_y) along DIRECTION: -+0.5j at
+    # ky-index of +-1, mean kz = kx = 0 slot.  Forcing F = nu k_f^2 U at
+    # the same slots.
+    base = np.zeros_like(u)
+    base[:, 1, 0, 0] = -0.5j * DIRECTION
+    base[:, NY - 2, 0, 0] = 0.5j * DIRECTION
+    u_total = u + base
+    f_hat = np.pi**2 / (4 * RE) * base
 
     def _parseval(a: np.ndarray, w: np.ndarray) -> float:
         return float(np.sum(w * np.abs(a) ** 2).real)
@@ -106,6 +128,53 @@ def _reference_stats(u: np.ndarray) -> dict[str, float]:
     energy_input = float(np.sum(k_metric * np.conj(f_hat) * u_total).real)
     dissipation = _parseval(u_total, k_metric * k2) / RE
     return {"E'": e_pert, "E": e_tot, "I": energy_input, "D": dissipation}
+
+
+def _reference_step(u: np.ndarray, dt: float) -> np.ndarray:
+    """One converged Crank-Nicolson step of *u*, stored layout."""
+    n = 2 * NX  # products of two stored modes stay below its Nyquist
+    k = np.stack(
+        np.broadcast_arrays(
+            np.arange(NX // 2)[None, None, :] * (2 * np.pi / params.geo.lx),
+            _harmonics(NY)[:, None, None] * (2 * np.pi / LY),
+            _harmonics(NZ)[None, :, None] * (2 * np.pi / params.geo.lz),
+        )
+    )
+    k2 = np.sum(k**2, axis=0)
+    slots = np.ix_(_harmonics(NY), _harmonics(NZ), np.arange(NX // 2))
+
+    def to_phys(a: np.ndarray) -> np.ndarray:
+        full = np.zeros((*a.shape[:-3], n, n, n // 2 + 1), dtype=complex)
+        full[(..., *slots)] = a
+        return np.fft.irfftn(full, s=(n, n, n), axes=(-3, -2, -1)) * n**3
+
+    def rhs(a: np.ndarray) -> np.ndarray:
+        y = np.arange(n) * (LY / n)
+        kf = 2 * np.pi / LY
+        base = DIRECTION[:, None, None, None] * np.sin(kf * y)[:, None, None]
+        shear = (
+            DIRECTION[:, None, None, None] * kf * np.cos(kf * y)[:, None, None]
+        )
+        vel = to_phys(a)
+        grad = to_phys(1j * k[:, None] * a[None])  # [j, i] = d_j u_i
+        adv = np.einsum("j...,ji...->i...", vel + base, grad) + vel[1] * shear
+        out = -np.fft.rfftn(adv, axes=(-3, -2, -1))[(..., *slots)] / n**3
+        k2_safe = np.where(k2 > 0, k2, 1.0)
+        out -= k * np.sum(k * out, axis=0) / k2_safe
+        out[:, 0, 0, 0] = 0.0  # the mean velocity is held
+        return out
+
+    explicit = u * (1 / dt - (1 - IMPLICITNESS) * k2 / RE)
+    explicit = explicit + (1 - IMPLICITNESS) * rhs(u)
+    new = u
+    for _ in range(60):
+        old = new
+        new = (explicit + IMPLICITNESS * rhs(old)) / (
+            1 / dt + IMPLICITNESS * k2 / RE
+        )
+        if np.max(np.abs(new - old)) < 1e-16:
+            break
+    return new
 
 
 def main() -> None:
@@ -152,10 +221,22 @@ def main() -> None:
         )
         failed += 0 if ok else 1
 
+    # One step, relative to the change it makes.  The stepper donates
+    # its argument.
+    for dt in (DT, 0.37 * DT):
+        if dt != DT:
+            set_dt(dt)
+        want = _reference_step(u, dt)
+        got = np.asarray(predict_and_fully_correct(jnp.copy(state))[0])
+        rel = np.max(np.abs(got - want)) / np.max(np.abs(want - u))
+        ok = rel < 1e-11
+        print(f"  {'PASS' if ok else 'FAIL'}  step of {dt}: rel {rel:.2e}")
+        failed += 0 if ok else 1
+
     if failed:
         print(f"\n{failed} check(s) failed.")
         sys.exit(1)
-    print("\nAll monochromatic stats checks passed.")
+    print("\nAll monochromatic checks passed.")
 
 
 if __name__ == "__main__":

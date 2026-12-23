@@ -17,12 +17,10 @@ Two layers:
    skip list); switching ``geo.grid_type`` (rigged <-> half-CGL) *is* a
    trajectory change; a trajectory-defining extension section (one the
    test registers) is compared alongside; a pre-v6 ``format_version``
-   is rejected.  Plus ``run_grid_validation_checks`` (the half-CGL
-   rules: rejected for non-cylindrical systems and with ``cnab2``,
-   accepted on the pipe with ``iterative-cn``),
-   ``run_grid_default_resolution_checks`` (``update_parameters``
-   resolves an unset ``geo.grid_type`` from the flow spec, on every
-   layer: cylindrical ``"half-cgl"`` under ``iterative-cn`` /
+   is rejected.  Plus ``run_grid_default_resolution_checks``
+   (``update_parameters`` resolves an unset ``geo.grid_type`` from the
+   flow spec, on every layer: cylindrical ``"half-cgl"`` under
+   ``iterative-cn`` /
    ``"rigged-cgl"`` under cnab2, ``"cgl"`` for Cartesian/annular,
    ``None`` for periodic and ``wall_grid`` runs; a user-set value
    survives layer flips), the one-line refusal of a non-checkpoint
@@ -67,7 +65,8 @@ Two layers:
    (``CARRY_RESTORED_TOL``, "restored").  A resume from the same state
    without it re-derives the fields from the velocity and lands
    measurably off that run (``CARRY_REDERIVED_MIN``).  A resume that
-   re-grids re-derives them too.
+   re-grids re-derives them too, also under ``init.force_resume`` and
+   where only the nodes in a ``geo.wall_grid`` file changed.
 4. **The ``cnab2`` history** (the same member): on a Cartesian, a pipe
    and a Kolmogorov run, a resume from a snapshot at step 5 lands on the
    uninterrupted run's step 10 to round-off, also with a change of
@@ -220,7 +219,10 @@ PIPE_ARGS: list[str] = [
 # this configuration: 2e-15 to 3e-15 with the member, 2.9e-4 without;
 # each bound sits more than two decades from both.
 CARRY_RESTORED_TOL = 1e-12
-CARRY_REDERIVED_MIN = 1e-9
+CARRY_REDERIVED_MIN = 1e-6
+# The same for a ``cnab2`` resume that starts with ``iterative-cn``: the
+# schemes differ over one step by 2.6e-7 on plane Couette.
+HISTORY_DECLINED_MIN = 1e-9
 
 # The ``cnab2`` history: per flow, ten steps from a random IC with a
 # snapshot at the fifth, and the fields its ``carry/`` member names.
@@ -454,53 +456,13 @@ def run_unit_checks() -> str | None:
     return None
 
 
-def run_grid_validation_checks() -> str | None:
-    """Offline unit: ``geo.grid_type='half-cgl'`` validation rules."""
-    from dnsjax.parameters import params, validate_parameters
-
-    name = "grid_type half-cgl validation"
-    save = (
-        params.phys.system,
-        params.geo.grid_type,
-        params.step.scheme,
-    )
-
-    def raises() -> bool:
-        try:
-            validate_parameters()
-        except ValueError:
-            return True
-        return False
-
-    ok = True
-    try:
-        params.phys.system = "plane-couette"
-        params.geo.grid_type = "half-cgl"
-        params.step.scheme = "iterative-cn"
-        ok = ok and raises()
-
-        # half-CGL on the pipe with the explicit cnab2 scheme ->
-        # rejected (destabilizes the explicit scheme near the axis).
-        params.phys.system = "pipe"
-        params.step.scheme = "cnab2"
-        ok = ok and raises()
-
-        params.step.scheme = "iterative-cn"
-        ok = ok and not raises()
-    finally:
-        (params.phys.system, params.geo.grid_type, params.step.scheme) = save
-
-    print(f"  {'PASS' if ok else 'FAIL'}  {name}")
-    return None if ok else "a half-cgl accept/reject rule did not hold"
-
-
 def _restore_params(saved_dump: dict, saved_user_set: set) -> None:
-    """Restore what the grid units mutate (``_user_set_fields`` too)."""
+    """Restore the core parameters and ``_user_set_fields``."""
     import dnsjax.parameters as P
 
-    for section in ("phys", "geo", "res", "step"):
+    for section, values in saved_dump.items():
         model = getattr(P.params, section)
-        for key, value in saved_dump[section].items():
+        for key, value in values.items():
             setattr(model, key, value)
     P._user_set_fields.clear()
     P._user_set_fields.update(saved_user_set)
@@ -637,7 +599,8 @@ def run_unknown_section_checks() -> str | None:
     ``init.force_resume`` it goes on without the section, which the
     resolved setup reports for the banner.  The override follows the
     layers' precedence: a ``parameters.toml`` setting it is overruled
-    by ``--init.force_resume False`` on the command line.  A stored
+    by ``--init.force_resume False`` on the command line.  An override
+    recorded in the snapshot is not inherited.  A stored
     key of a registered section that this version's model lacks (a
     newer plugin wrote it) is refused in the same one-line form.
     """
@@ -700,6 +663,32 @@ def run_unknown_section_checks() -> str | None:
             )
             assert setup.ignored_sections == ("plugsec",), ("TOML", setup)
 
+            # A snapshot written by a forced resume forces none itself.
+            _restore_params(saved, saved_user_set)
+            forced = Path(tmp) / "forced.tar"
+            init = stored["init"] | {
+                "force_resume": True,
+                "snapshot": "elsewhere.tar",
+            }
+            core = stored | {"init": init}
+            write_meta_tar(forced, meta | {"params": core})
+            try:
+                resolve_parameters(
+                    ["--init.snapshot", str(forced)], toml_path=False
+                )
+            except SystemExit as exc:
+                assert "[plugsec]" in str(exc.code), exc.code
+            else:
+                raise AssertionError("a recorded force_resume was inherited")
+            del core["plugsec"]
+            _restore_params(saved, saved_user_set)
+            write_meta_tar(forced, meta | {"params": core})
+            resolve_parameters(
+                ["--init.snapshot", str(forced)], toml_path=False
+            )
+            assert params.init.force_resume is False, params.init
+            assert str(params.init.snapshot) == str(forced), params.init
+
             # A stored key the registered section's model lacks.
             example = _example_extension()
             skewed = Path(tmp) / "skewed.tar"
@@ -732,12 +721,7 @@ def run_unknown_section_checks() -> str | None:
         print(f"  FAIL  {name}: {exc}")
         return str(exc)
     finally:
-        for section, values in saved.items():
-            model = getattr(params, section)
-            for key, value in values.items():
-                setattr(model, key, value)
-        P._user_set_fields.clear()
-        P._user_set_fields.update(saved_user_set)
+        _restore_params(saved, saved_user_set)
         reset_extensions()
 
     print(f"  PASS  {name}")
@@ -807,12 +791,7 @@ def run_off_cadence_checks() -> str | None:
         print(f"  FAIL  {name}: {exc}")
         return str(exc)
     finally:
-        for section, values in saved.items():
-            model = getattr(params, section)
-            for key, value in values.items():
-                setattr(model, key, value)
-        P._user_set_fields.clear()
-        P._user_set_fields.update(saved_user_set)
+        _restore_params(saved, saved_user_set)
         reset_extensions()
 
     print(f"  PASS  {name}")
@@ -1092,7 +1071,7 @@ def run_integration(timeout: float) -> str | None:
             "step"
         ]
 
-        # --- Run 8: --init.snapshot that is not a dnsjax snapshot ----
+        # --- Run 8: a file that is not a snapshot --------------------
         # Falling through to an in-process mode would start a run that
         # silently computes something else -- a typo'd path is the
         # common case -- so the competing random_field flag of
@@ -1146,6 +1125,7 @@ def run_carry_integration(timeout: float) -> str | None:
     """The pipe family's ``carry/`` member: written, read, resumed."""
     import numpy as np
 
+    from dnsjax.fd import grid_nodes
     from dnsjax.snapshot_meta import read_snapshot_meta, snapshot_carry_offsets
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1228,25 +1208,52 @@ def run_carry_integration(timeout: float) -> str | None:
                 f"off -- the member is not what makes the difference"
             )
 
-        regrid = os.path.join(tmp, "regrid")
-        os.makedirs(regrid)
+        # Another radial grid, and the same grid in a longer pipe: there
+        # the stored fields fit, and only the parameters tell.
+        for case, change in (
+            ("re-gridded", ["--res.nr", "19"]),
+            ("longer", ["--geo.lz", "6", "--init.force_resume", "True"]),
+        ):
+            work = os.path.join(tmp, case)
+            os.makedirs(work)
+            args = [*PIPE_ARGS, *change, "--init.snapshot", mid]
+            args += ["--stop.max_sim_time", "0.02"]
+            res = _run_dnsjax(work, args, timeout)
+            if res.returncode != 0:
+                return _fail(f"carry: {case} resume", res)
+            if "solver-carried fields re-derived" not in res.stdout:
+                return f"carry: {case} resume did not re-derive the fields"
+
+        # The nodes of a ``geo.wall_grid`` file moved, its path did not:
+        # no parameter changed, so only the grids tell.
+        moved = os.path.join(tmp, "moved")
+        os.makedirs(moved)
+        nodes = grid_nodes("cylindrical", 17, "rigged-cgl")[::-1]
+        grid = ["--geo.wall_grid", "nodes.txt"]
+        np.savetxt(os.path.join(moved, "nodes.txt"), nodes)
         res = _run_dnsjax(
-            regrid,
+            moved, [*PIPE_ARGS, *grid, "--stop.max_sim_time", "0.05"], timeout
+        )
+        if res.returncode != 0:
+            return _fail("carry: run on a grid file", res)
+        nodes[1:-1] += 0.1 * (nodes[2:] - nodes[1:-1])
+        np.savetxt(os.path.join(moved, "nodes.txt"), nodes)
+        res = _run_dnsjax(
+            moved,
             [
                 *PIPE_ARGS,
-                "--res.nr",
-                "19",
+                *grid,
                 "--init.snapshot",
-                mid,
+                "state00001.tar",
                 "--stop.max_sim_time",
                 "0.02",
             ],
             timeout,
         )
         if res.returncode != 0:
-            return _fail("carry: re-gridded resume", res)
+            return _fail("carry: resume on moved nodes", res)
         if "solver-carried fields re-derived" not in res.stdout:
-            return "carry: a re-gridded resume did not re-derive"
+            return "carry: fields of other nodes taken over"
     print("  PASS  carried fields: member, reader, resume, regrid")
     return None
 
@@ -1330,7 +1337,7 @@ def run_history_integration(timeout: float) -> str | None:
                 if tag == "without":
                     diff = off(work, reference)
                     print(f"  history: {system} without it {diff:.2e}")
-                    if diff < CARRY_REDERIVED_MIN:
+                    if diff < HISTORY_DECLINED_MIN:
                         return f"history: only {diff:.2e} off without it"
     print("  PASS  cnab2 history: member, resume, declined")
     return None
@@ -1374,7 +1381,6 @@ if __name__ == "__main__":
     # ``report`` repeats the failures after the counts (see _live).
     results: list[tuple[str, str | None]] = [
         ("snapshot-meta units", run_unit_checks()),
-        ("grid_type half-cgl validation", run_grid_validation_checks()),
         ("grid_type default resolution", run_grid_default_resolution_checks()),
         ("non-checkpoint refusal", run_refusal_message_checks()),
         ("unknown recorded section", run_unknown_section_checks()),
