@@ -290,9 +290,7 @@ class ViscoelasticAnnularFlow(AnnularFlow):
         6 field-GEMMs instead of 12, one fewer
         ``(6, N_r, N_m, N_{k_z})`` transient, and -- this stack being
         component-leading -- two of the four field-sized transposes
-        ``apply_y_matrix`` emits at ``component_axis = 0``.  Kept on
-        those grounds, not on a timing: it buys no measurable wall time
-        on CPU (the A/B, which covers this flow too: the
+        ``apply_y_matrix`` emits at ``component_axis = 0`` (the
         :mod:`~dnsjax_lab.geometries.wall_bounded.cylindrical_viscoelastic`
         Design notes, "Fusing `$A_{\mathrm{base}}$` on the tensor slots").
         """

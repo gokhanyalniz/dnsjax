@@ -393,8 +393,7 @@ class ViscoelasticCylindricalFlow(CylindricalFlow):
         the premise of
         :func:`~dnsjax.geometries.wall_bounded.cylindrical._build_A_base`.
         6 full-width field-GEMMs instead of 12, and one fewer
-        ``(N_r, 6, N_m, N_{k_z})`` transient, kept although it buys no
-        measurable CPU time (Design notes:
+        ``(N_r, 6, N_m, N_{k_z})`` transient (Design notes:
         "Fusing `$A_{\mathrm{base}}$` on the tensor slots").
         """
         par = _parity_signs(TENSOR_SPIN, fourier_)
