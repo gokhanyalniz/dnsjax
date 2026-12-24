@@ -123,8 +123,9 @@ Four evaluation classes, the first three FFT-free:
   physical field.  Pairs are grouped by `$\mathbf{c}$` (one gradient
   set each) with the three advector fields' physical forms cached:
   69 single-field transforms per sample, the fewest for this form
-  (Design notes: "Why 69 transforms").  A sample costs one to two
-  twin steps (Design notes: "Cost of a budget sample").
+  (Design notes: "Why 69 transforms"), against the 36 of a twin step
+  under ``iterative-cn`` and the 18 under ``cnab2`` (Design notes:
+  "Cost of a budget sample").
 
 `$U^{(1)}$` and `$\Delta U$` are needed only as `$(3, N_y)$`
 profiles in the a/b/c mean slots (no advecting-`$U^{(1)}$` term
@@ -480,12 +481,11 @@ def _twin_energies_jit(
     ``bins`` is **static**: the two column sets are separate compiled
     programs, and the flag is pinned in ``twin.json`` so a resume
     cannot append one to the other.  With it off, the two masked
-    copies (``delta * m_*``) -- the pair of full-state temporaries
-    that make this call a few percent of a twin step at
-    ``it_energy = 1`` -- are never built.  The scale-resolved
-    successor is :func:`twin_yspectra`, from which all three bin
-    energies are recoverable (module docstring, "Wall-normal-resolved
-    spectra").
+    copies (``delta * m_*``) -- a pair of full-state temporaries, at
+    every step under ``it_energy = 1`` -- are never built.  The
+    scale-resolved successor is :func:`twin_yspectra`, from which all
+    three bin energies are recoverable (module docstring,
+    "Wall-normal-resolved spectra").
 
     Keys are chosen so their *sorted* order (the ``twin.dat`` column
     order -- dicts returned through ``jit`` are canonicalized, see

@@ -85,9 +85,8 @@ the default $y$-resolved streams already return all three bins
 (`analysis.twin.bin_energies`), the plane adding only the $k_z$
 resolution of $E_{\Delta u_1}$ and $E_{\Delta u_2}$
 (`twin/diagnostics.py`, "Wall-normal-resolved spectra"). Off, the bins
-save a few percent of every step (two masked full-state copies) and the
-plane a third of each wall-normal-resolved record and of its
-collective.
+save two masked full-state copies per energy sample and the plane a
+third of each wall-normal-resolved record and of its collective.
 
 Some knobs are not priced by cadence alone (`twin/driver.py`, Design
 notes, "What the [twin] cadences cost"). `it_budget` and `it_ybudget`
