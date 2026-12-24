@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+from unittest import mock
 
 from _live import run_live
 from _one_device import configure as one_device
@@ -523,10 +524,20 @@ def worker(system: str, case: dict) -> None:
         params.step.corrector_tolerance = 1e-12
         params.step.max_corrector_iterations = 30
         build = getattr(gmod, builder)
+        # A split corrector that does not converge hands the step to the
+        # unsplit one, which would then be compared with itself.  The
+        # fallback branch alone prints, so its print records the hand-over.
+        fell_back: list[bool] = []
+
+        def record(*_args, **_kwargs) -> None:
+            jax.debug.callback(lambda: fell_back.append(True))
+
         try:
             params.step.split_corrector = True
             split_pfc = build(fmod.flow)[1]
-            s_split, err_split, c_split, *_ = split_pfc(jnp.copy(state))
+            with mock.patch.object(jax.debug, "print", record):
+                s_split, err_split, c_split, *_ = split_pfc(jnp.copy(state))
+            jax.effects_barrier()
             params.step.split_corrector = False
             unsplit_pfc = build(fmod.flow)[1]
             s_plain, err_plain, c_plain, *_ = unsplit_pfc(jnp.copy(state))
@@ -537,6 +548,7 @@ def worker(system: str, case: dict) -> None:
                 params.step.split_corrector,
             ) = saved
 
+        assert not fell_back, f"{system}: the split corrector did not converge"
         assert int(c_split) >= 1, (
             f"{system}: split corrector loop never entered "
             "(equivalence check vacuous)"
