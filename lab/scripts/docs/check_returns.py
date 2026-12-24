@@ -14,13 +14,11 @@ For each function of the tracked Python tree:
 
 import ast
 import re
-import subprocess
+import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]  # the repository root
-files = subprocess.run(
-    ["git", "ls-files", "*.py"], cwd=ROOT, capture_output=True, text=True
-).stdout.split()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _tree import ROOT, tracked  # noqa: E402
 
 
 def tuple_arity(ann):
@@ -69,7 +67,7 @@ def ret_arity(r):
 
 DOC_RET = re.compile(r"(?:Returns?|->)\s*``\(([^`]*)\)``", re.S)
 
-for f in files:
+for f in tracked(ROOT, "*.py"):
     tree = ast.parse((ROOT / f).read_text())
     for fn in ast.walk(tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):

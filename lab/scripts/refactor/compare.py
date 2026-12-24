@@ -24,7 +24,9 @@ the reported line): they are listed, but do not fail the comparison.
 ``--reorder REGEX`` accepts a text whose lines are the same lines in
 another order, for the texts it names (a flow list that changed order,
 say).  ``--only REGEX`` restricts the report to the runs and texts it
-names.  Exit status 1 on any unallowed difference.
+names.  Exit status 1 on any unallowed difference, and where there is
+nothing to compare: no text or run that the captures hold and ``--only``
+names.
 
 ``--logs`` compares what each run printed as well (``out.log``, both
 streams), line by line, once :data:`LOG_MASKS` has blanked what differs
@@ -144,6 +146,11 @@ def _text_diff(a: str, b: str, where: str) -> list[str]:
     if _NUMBER.sub("#", a).split() != _NUMBER.sub("#", b).split():
         return ["text differs"]
     if where.endswith(".dat"):
+        heads = [
+            [ln for ln in t.splitlines() if ln[:1] == "#"] for t in (a, b)
+        ]
+        if heads[0] != heads[1]:
+            return ["header differs"]
         rows = [
             [ln.split() for ln in t.splitlines() if ln[:1] != "#" and ln]
             for t in (a, b)
@@ -443,9 +450,10 @@ def compare(ref: Path, new: Path) -> list[str]:
                 continue
             if not (rdir / rel).exists():
                 diffs.append(f"run {name}: {rel} new file")
-    for name in mn["runs"]:
-        if name not in mr["runs"]:
-            diffs.append(f"run {name}: new run")
+    for kind in ("text", "run"):
+        for name in mn[f"{kind}s"]:
+            if name not in mr[f"{kind}s"]:
+                diffs.append(f"{kind} {name}: new {kind}")
     return diffs
 
 
@@ -474,8 +482,20 @@ def main() -> int:
     allow = [re.compile(p) for p in a.allow]
     ROOTS.extend([str(a.ref.resolve()), str(a.new.resolve())])
     diffs = compare(a.ref, a.new)
+    only = re.compile(a.only or "")
+    names = [
+        name
+        for capture in (a.ref, a.new)
+        for kind, entries in json.loads(
+            (capture / "manifest.json").read_text()
+        ).items()
+        if kind in ("texts", "runs")
+        for name in entries
+    ]
+    if not any(only.search(name) for name in names):
+        print("nothing to compare")
+        return 1
     if a.only:
-        only = re.compile(a.only)
         diffs = [
             d
             for d in diffs

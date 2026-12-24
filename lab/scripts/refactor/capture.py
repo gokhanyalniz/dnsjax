@@ -43,6 +43,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -532,7 +533,9 @@ def _exe(tree: Path, cmd: list[str]) -> list[str]:
 
 def run_one(tree: Path, out: Path, spec: dict, hlo: bool) -> dict:
     rdir = out / "runs" / spec["name"]
-    rdir.mkdir(parents=True, exist_ok=True)
+    # What an earlier capture into OUT left would mix with this run's.
+    shutil.rmtree(rdir, ignore_errors=True)
+    rdir.mkdir(parents=True)
     if "profiles_from" in spec:
         _write_profiles(Path(spec["profiles_from"]), rdir / "profiles.npz")
     if "profile" in spec:

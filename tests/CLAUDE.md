@@ -139,6 +139,10 @@ inert default, modify after every save and at second order under
 `test_probes.py`, `test_forcing.py` (each `--unit-only`) and
 `test_streamio.py` (the lab's rate-capped stream reads).
 
+Repository tools: the lab's `test_repo_tools.py` (`lab/scripts/docs/`,
+`refactor/`, `release/`: most refuse a planted fault and pass a sound
+input).
+
 Twin (all in `lab/tests/`): `test_twin_dense.py` (`--only`; every
 diagnostic against NumPy sums), `test_twin_unit.py`,
 `test_twin_driver.py` (`--only`), `test_twin_budget.py` (`--only`,

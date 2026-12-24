@@ -288,7 +288,7 @@ def _git(*args: str, cwd: Path = REPO) -> str:
     return out.stdout.strip()
 
 
-def _cut(version: str, date: str, dry_run: bool) -> int:
+def _cut(version: str, date: datetime.date, dry_run: bool) -> int:
     tag = f"v{version}"
     if _git("status", "--porcelain"):
         raise SystemExit("the working tree is not clean")
@@ -380,7 +380,11 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     cut = sub.add_parser("cut")
     cut.add_argument("version")
-    cut.add_argument("--date", default=datetime.date.today().isoformat())
+    cut.add_argument(
+        "--date",
+        type=datetime.date.fromisoformat,
+        default=datetime.date.today(),
+    )
     cut.add_argument("--dry-run", action="store_true")
     strip = sub.add_parser("strip")
     strip.add_argument("--tree", type=Path, default=REPO)

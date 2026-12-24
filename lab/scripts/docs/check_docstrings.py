@@ -14,39 +14,19 @@ D. tone words (`banned_words.TONE`) in docstrings and comments.
 import ast
 import io
 import re
-import subprocess
 import sys
 import tokenize
 from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _tree import ROOT, docstring_nodes, tracked  # noqa: E402
 from banned_words import TONE  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[3]  # the repository root
-files = subprocess.run(
-    ["git", "ls-files", "*.py"], cwd=ROOT, capture_output=True, text=True
-).stdout.split()
 # The checkers quote the patterns they look for: leave them out.
-files = [f for f in files if not f.startswith("lab/scripts/docs/")]
-
-
-def docstring_nodes(tree):
-    out = []
-    for node in ast.walk(tree):
-        if isinstance(
-            node,
-            (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
-        ):
-            body = node.body
-            if (
-                body
-                and isinstance(body[0], ast.Expr)
-                and isinstance(body[0].value, ast.Constant)
-                and isinstance(body[0].value.value, str)
-            ):
-                out.append(body[0])
-    return out
+files = [
+    f for f in tracked(ROOT, "*.py") if not f.startswith("lab/scripts/docs/")
+]
 
 
 #: Inline math, `` `$...$` ``, which may wrap but not across a blank line.
@@ -136,9 +116,12 @@ for f in files:
                 dashes.append((f, d.lineno + j, line.strip()[:100]))
     masked = without_math(src).split("\n")
     for i, line in enumerate(lines, 1):
-        for m in re.finditer(r"\b(\w+)\s+\1\b", masked[i - 1]):
-            w = m.group(1)
+        for m in re.finditer(r"(?i)\b(\w+)\s+\1\b", masked[i - 1]):
+            w, again = m.group(1), m.group(0).split()[-1]
             if w.lower() in {"that", "had"} or w.isdigit():
+                continue
+            # "The the" doubles a word; "--ref REF" and "U u" do not.
+            if again != w and (again != w.lower() or len(w) == 1):
                 continue
             doubled.append((f, i, line.strip()[:100]))
         if re.search(r"\b(TODO|FIXME|XXX|HACK)\b", line):
@@ -167,7 +150,7 @@ print("A. non-raw docstrings containing a backslash:", len(nonraw))
 for x in nonraw:
     print("  ", x)
 print("\nB. math form issues:", len(math_issues))
-for x in math_issues[:80]:
+for x in math_issues:
     print("  ", x)
 print("\nC1. doubled words:", len(doubled))
 for x in doubled:

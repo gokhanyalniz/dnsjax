@@ -1511,7 +1511,7 @@ def run(
         # the measured program's one consumer).  Iterative-CN only:
         # under cnab2 both cnab2 programs are primed above, and
         # iteration 0's iterative-CN start falls outside the benchmark
-        # window (``bench_start`` is set at ``it == it0 + 1``).
+        # window, which opens with the second iteration.
         if (
             not is_cnab2
             and params.outs.it_steps != 1

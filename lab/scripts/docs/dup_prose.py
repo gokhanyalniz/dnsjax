@@ -25,11 +25,13 @@ import argparse
 import ast
 import io
 import re
-import subprocess
 import sys
 import tokenize
 from collections import defaultdict
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _tree import DOCUMENTED, ROOT, tracked  # noqa: E402
 
 SKIP = re.compile(r"(^|/)CLAUDE\.md$|^\.claude/|^docs/pypi/")
 
@@ -43,15 +45,7 @@ def passages(path: str, src: str, n: int) -> list[tuple[int, str, str]]:
         except SyntaxError:
             return []
         for node in ast.walk(tree):
-            if isinstance(
-                node,
-                (
-                    ast.Module,
-                    ast.FunctionDef,
-                    ast.AsyncFunctionDef,
-                    ast.ClassDef,
-                ),
-            ):
+            if isinstance(node, DOCUMENTED):
                 doc = ast.get_docstring(node, clean=False)
                 if not doc:
                     continue
@@ -104,19 +98,14 @@ def passages(path: str, src: str, n: int) -> list[tuple[int, str, str]]:
 
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument(
-        "--root", type=Path, default=Path(__file__).resolve().parents[3]
-    )
+    ap.add_argument("--root", type=Path, default=ROOT)
     ap.add_argument("--words", type=int, default=8)
     ap.add_argument("--min-shared", type=int, default=8)
     ap.add_argument("--only")
     a = ap.parse_args(argv)
     root = a.root.resolve()
-    files = subprocess.run(
-        ["git", "ls-files"], cwd=root, capture_output=True, text=True
-    ).stdout.split()
     items = []
-    for f in files:
+    for f in tracked(root):
         if SKIP.search(f) or not f.endswith((".py", ".md")):
             continue
         src = (root / f).read_text(encoding="utf-8")

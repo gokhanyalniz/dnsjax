@@ -36,8 +36,8 @@ The tree scanned for references is every tracked ``.py``, ``.md``,
 ``.toml``, ``.yml`` and shell file, the agent notes included, plus each
 PATH given with ``--also`` (a file, or a directory searched for
 ``.md``), for notes outside version control.  *DIR* is the repository
-to read (default: the one holding this script).  The exit status is 0
-either way: the report is input to a review.
+to read (default: the one holding this script).  The report is input
+to a review: the exit status is 0, or 2 where git cannot read a ref.
 """
 
 from __future__ import annotations
@@ -47,11 +47,12 @@ import ast
 import contextlib
 import posixpath
 import re
-import subprocess
 import sys
-import unicodedata
 from collections import Counter
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _tree import ROOT, changed, git, slug, tracked, version  # noqa: E402
 
 UNDER = re.compile(r"^\s*([-~=^])\1{2,}\s*$")
 BOLD = re.compile(
@@ -87,42 +88,12 @@ GENERIC = {
 }
 
 
-def git(root: Path, *args: str) -> str:
-    r = subprocess.run(
-        ["git", *args], cwd=root, capture_output=True, text=True
-    )
-    return r.stdout if r.returncode == 0 else ""
-
-
-def read(root: Path, ref: str | None, path: str) -> str:
-    if ref is None:
-        try:
-            return (root / path).read_text(encoding="utf-8")
-        except (FileNotFoundError, UnicodeDecodeError, IsADirectoryError):
-            return ""
-    return git(root, "show", f"{ref}:{path}")
-
-
 def norm(text: str) -> str:
     """Lower case, markup and string-literal joins dropped, one space."""
     text = re.sub(r"[\"']\s*\n?\s*#?\s*[\"']", "", text)
     text = re.sub(r"[*`$]", "", text)
     text = re.sub(r"\s*#:?\s+", " ", text)
     return " ".join(text.lower().split())
-
-
-def slug(text: str) -> str:
-    """GitHub's link slug for a heading text."""
-    text = re.sub(r"`([^`]*)`", r"\1", text)
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"<[^>]+>", "", text).strip().lower()
-    out = []
-    for ch in text:
-        if ch == " ":
-            out.append("-")
-        elif ch in "-_" or unicodedata.category(ch)[0] in "LN":
-            out.append(ch)
-    return "".join(out)
 
 
 def named_items(path: str, src: str) -> tuple[set[str], Counter, list]:
@@ -171,11 +142,11 @@ def named_items(path: str, src: str) -> tuple[set[str], Counter, list]:
 def scan_files(root: Path, ref: str | None, also: list[Path]) -> dict:
     """``name -> text`` of the tree scanned for references."""
     if ref is None:
-        names = git(root, "ls-files").split()
+        names = tracked(root)
     else:
-        names = git(root, "ls-tree", "-r", "--name-only", ref).split()
+        names = git(root, "ls-tree", "-r", "--name-only", ref).splitlines()
     out = {
-        n: read(root, ref, n)
+        n: version(root, ref, n) or ""
         for n in names
         if n.endswith(TEXT_KINDS) or n == ".gitattributes"
     }
@@ -214,8 +185,10 @@ def compare(root, base, new, files, also) -> None:
     for path in files:
         if not path.endswith(TEXT_KINDS):
             continue
-        t_old, n_old, s_old = named_items(path, read(root, base, path))
-        t_new, n_new, s_new = named_items(path, read(root, new, path))
+        t_old, n_old, s_old = named_items(
+            path, version(root, base, path) or ""
+        )
+        t_new, n_new, s_new = named_items(path, version(root, new, path) or "")
         gone = sorted(t_old - t_new)
         renum = sorted(
             k for k in set(n_old) | set(n_new) if n_old[k] != n_new[k]
@@ -329,7 +302,7 @@ def names_here(
 def inbound(root: Path, files: list[str], also: list[Path]) -> None:
     tree = scan_files(root, None, also)
     for path in files:
-        src = read(root, None, path)
+        src = version(root, None, path) or ""
         exact, short = pointer_patterns(path, src)
         titles, _, _ = named_items(path, src)
         keys = [
@@ -364,9 +337,7 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("base", nargs="?")
     ap.add_argument("new", nargs="?")
-    ap.add_argument(
-        "--root", type=Path, default=Path(__file__).resolve().parents[3]
-    )
+    ap.add_argument("--root", type=Path, default=ROOT)
     ap.add_argument("--also", nargs="*", type=Path, default=[])
     ap.add_argument("--inbound", action="store_true")
     a = ap.parse_args(argv)
@@ -377,8 +348,7 @@ def main(argv: list[str]) -> int:
     if a.base is None:
         ap.error("BASE is required without --inbound")
     if not files:
-        rng = [a.base] + ([a.new] if a.new else [])
-        files = git(root, "diff", "--name-only", *rng).split()
+        files = changed(root, a.base, a.new)
     compare(root, a.base, a.new, files, a.also)
     return 0
 

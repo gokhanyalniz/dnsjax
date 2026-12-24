@@ -1,36 +1,24 @@
 """Check relative links and #anchors in Markdown files (GitHub slugs).
 
 Usage: python check_links.py FILE.md [...]
+
+The exit status is 1 on any broken link, 2 when no file is named.
 """
 
 import re
 import sys
-import unicodedata
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]  # the repository root
-LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
-IMG = re.compile(r"!\[[^\]]*\]\(([^)\s]+)\)")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _tree import slug  # noqa: E402
+
+LINK = re.compile(r"\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 HEAD = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 
 
-def slug(text):
-    text = re.sub(r"`([^`]*)`", r"\1", text)
-    text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    text = re.sub(r"<[^>]+>", "", text)
-    text = text.strip().lower()
-    out = []
-    for ch in text:
-        cat = unicodedata.category(ch)
-        if ch in " -":
-            out.append("-" if ch == " " else ch)
-        elif ch == "_" or cat[0] in "LN":
-            out.append(ch)
-    return "".join(out)
-
-
-def anchors(path):
-    seen = {}
+def anchors(path: Path) -> set[str]:
+    """The fragments *path* defines: its headings' slugs and HTML anchors."""
+    seen: dict[str, int] = {}
     res = set()
     in_code = False
     for line in path.read_text().splitlines():
@@ -50,23 +38,35 @@ def anchors(path):
     return res
 
 
-bad = 0
-for name in sys.argv[1:]:
-    p = Path(name)
-    text = p.read_text()
-    text = re.sub(r"```.*?```", "", text, flags=re.S)
-    text = re.sub(r"`[^`\n]*`", "", text)  # a link in inline code is text
-    for m in list(LINK.finditer(text)) + list(IMG.finditer(text)):
-        target = m.group(1)
-        if re.match(r"[a-z]+:", target) or target.startswith("mailto"):
+def broken(path: Path) -> list[str]:
+    """The relative links of *path*, images included, that lead nowhere."""
+    text = re.sub(r"```.*?```", "", path.read_text(), flags=re.S)
+    # A link in a code span is text; a code span in a link's text is not
+    # looked at, only the target after it.
+    text = re.sub(r"`[^`\n]*`", "", text)
+    out = []
+    for target in LINK.findall(text):
+        if re.match(r"[a-z]+:", target):
             continue
         path_part, _, frag = target.partition("#")
-        dest = (p.parent / path_part).resolve() if path_part else p.resolve()
-        if path_part and not dest.exists():
-            print(f"{name}: missing path {target}")
-            bad += 1
-            continue
-        if frag and dest.suffix == ".md" and frag not in anchors(dest):
-            print(f"{name}: missing anchor {target}")
-            bad += 1
-print(f"{bad} problem(s)")
+        dest = path.parent / path_part if path_part else path
+        if not dest.exists():
+            out.append(f"missing path {target}")
+        elif frag and dest.suffix == ".md" and frag not in anchors(dest):
+            out.append(f"missing anchor {target}")
+    return out
+
+
+def main(names: list[str]) -> int:
+    if not names:
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    problems = [(n, p) for n in names for p in broken(Path(n))]
+    for name, problem in problems:
+        print(f"{name}: {problem}")
+    print(f"{len(problems)} problem(s)")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

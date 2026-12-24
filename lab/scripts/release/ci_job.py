@@ -80,6 +80,15 @@ def main() -> int:
         raise SystemExit(f"job {a.job!r} needs a GitHub context to run")
     base = _env(workflow.get("env"), job.get("env"))
 
+    # Here, where a branch has its name: the clone holds HEAD's alone.
+    commit = subprocess.run(
+        ["git", "rev-parse", "--verify", f"{a.commit}^{{commit}}"],
+        cwd=REPO,
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout.strip()
+
     made = a.work is None
     work = a.work or Path(tempfile.mkdtemp(prefix=f"ci-{a.job}-"))
     work = work.expanduser().resolve()
@@ -92,7 +101,7 @@ def main() -> int:
         check=True,
     )
     subprocess.run(
-        ["git", "-C", str(clone), "checkout", "-q", "--detach", a.commit],
+        ["git", "-C", str(clone), "checkout", "-q", "--detach", commit],
         check=True,
     )
     print(f"{a.workflow} {a.job} at {a.commit} in {clone}", flush=True)

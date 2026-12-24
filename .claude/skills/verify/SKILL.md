@@ -14,7 +14,7 @@ run a test well (logs, one suite at a time): the root `CLAUDE.md`,
 
 | Changed | Check |
 |---|---|
-| docstrings, comments, type hints | no run: `uv run python lab/scripts/docs/docs_only.py HEAD` proves that nothing else changed, `check_docstrings.py` and `check_refs.py` beside it read the prose |
+| docstrings, comments, type hints | no run: `uv run python lab/scripts/docs/prose_only.py HEAD` proves that nothing else changed (name a file whose type hints changed after `--allow-annotations`), `check_docstrings.py` and `check_refs.py` beside it read the prose |
 | Markdown | `uv run python lab/scripts/docs/check_links.py FILE.md ...` and `uv run python lab/scripts/docs/md_lint.py HEAD` |
 | one module of the solver or the lab | the script that `tests/CLAUDE.md`, "Which script a change reaches", names for it |
 | stepping, a base flow, a wall solve | the 1D laminar smoke below, then the module's script |

@@ -5,11 +5,11 @@ CLI flags, repo paths and titled Design notes that do not exist in the
 current tree: every
 tracked ``.py`` and ``.md`` file but the agent notes and this directory,
 from the repository root this file sits in.  Importing the module builds
-the index (``pyfiles``, ``mdfiles``, ``fields``, ``all_names``, ``top``,
-``module_names``, ``TICK``), which ``check_snake.py`` reuses.  Known
-false positives: a plugin field the section models hold only with the
-lab installed, an external name, an attribute written like a module
-path.
+the index (``pyfiles``, ``mdfiles``, ``fields``, ``all_names``,
+``mentioned``, ``module_names``, ``TICK``), which
+``check_snake.py`` reuses.  Known false positives: an external name, an
+attribute written like a module path.  The report is input to a review:
+the exit status is 0.
 
 Usage::
 
@@ -19,23 +19,22 @@ Usage::
 import ast
 import io
 import re
-import subprocess
 import sys
 import tokenize
 from collections import defaultdict
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]  # the repository root
-tracked = subprocess.run(
-    ["git", "ls-files"], cwd=ROOT, capture_output=True, text=True
-).stdout.split()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _tree import ROOT, docstring_nodes, tracked  # noqa: E402
+
+files = tracked(ROOT)
 # The checkers quote the patterns they look for: index them, never
 # scan them.
 SELF = "lab/scripts/docs/"
-pyfiles = [f for f in tracked if f.endswith(".py")]
+pyfiles = [f for f in files if f.endswith(".py")]
 mdfiles = [
     f
-    for f in tracked
+    for f in files
     if f.endswith(".md")
     and not f.endswith("CLAUDE.md")
     and not f.startswith(".claude/")
@@ -58,6 +57,10 @@ module_names = {m.rsplit(".", 1)[-1] for m in modules}
 top = defaultdict(set)  # file -> top-level names
 members = defaultdict(set)  # (file, class) -> member names
 all_names = set()
+# Every name, attribute and identifier in a string but a docstring: more
+# than the tree defines, such as what it calls in a library.
+mentioned = set()
+WORD = re.compile(r"[A-Za-z_]\w*")
 classes_anywhere = defaultdict(set)  # class name -> member names
 for f in pyfiles:
     tree = ast.parse((ROOT / f).read_text())
@@ -91,7 +94,18 @@ for f in pyfiles:
                 elif isinstance(sub, (ast.Import, ast.ImportFrom)):
                     for a in sub.names:
                         top[f].add((a.asname or a.name).split(".")[0])
+    docs = {id(d.value) for d in docstring_nodes(tree)}
     for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            mentioned.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            mentioned.add(node.attr)
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docs
+        ):
+            mentioned.update(WORD.findall(node.value))
         if isinstance(node, ast.ClassDef):
             mem = set()
             for sub in node.body:
@@ -160,214 +174,31 @@ for sec, (f, cls) in SECTION_CLASS.items():
 fields["res"] |= {"nr", "ntheta"}
 fields["geo"] |= {"lz"}
 fields["lowres"] |= {"nr", "ntheta"}
+# The fields the lab adds to the core's sections.
+LAB_FIELDS = "lab/src/dnsjax_lab/parameters.py"
+for sec, cls in (
+    ("phys", "_Physics"),
+    ("geo", "_Geometry"),
+    ("init", "_Initiation"),
+    ("outs", "_Outputs"),
+):
+    fields[sec] |= members[(LAB_FIELDS, cls)]
+for sec, known in fields.items():
+    if not known:
+        raise SystemExit(f"check_refs.py: no field of [{sec}] found")
 DERIVED = members[("src/dnsjax/parameters.py", "DerivedParameters")]
 PADDED = members[("src/dnsjax/parameters.py", "PaddedResolution")]
 
-EXTERNAL = {
-    "jax",
-    "jnp",
-    "np",
-    "numpy",
-    "lax",
-    "scipy",
-    "pl",
-    "plgpu",
-    "pltpu",
-    "pydantic",
-    "ts",
-    "tensorstore",
-    "zarr",
-    "plt",
-    "matplotlib",
-    "os",
-    "sys",
-    "math",
-    "subprocess",
-    "tarfile",
-    "json",
-    "time",
-    "signal",
-    "functools",
-    "dataclasses",
-    "typing",
-    "collections",
-    "itertools",
-    "MPI",
-    "mpi4py",
-    "xla",
-    "jaxlib",
-    "triton",
-    "tomllib",
-    "pathlib",
-    "Path",
-    "argparse",
-    "shutil",
-    "tempfile",
-    "struct",
-    "hashlib",
-    "datetime",
-    "timedelta",
-    "re",
-    "io",
-    "contextlib",
-    "threading",
-    "multiprocessing",
-    "socket",
-    "uv",
-    "pytest",
-    "ruff",
-    "self",
-    "cls",
-    "mpl",
-    "string",
-    "random",
-    "warnings",
-    "traceback",
-    "inspect",
-    "importlib",
-    "resource",
-    "psutil",
-    "gc",
-    "atexit",
-    "enum",
-    "abc",
-    "operator",
-    "builtins",
-    "ctypes",
-    "platform",
-    "logging",
-    "csv",
-    "glob",
-    "fnmatch",
-    "copy",
-    "textwrap",
-    "difflib",
-    "numbers",
-    "array",
-    "mmap",
-    "select",
-    "errno",
-    "stat",
-    "weakref",
-    "types",
-    "heapq",
-    "bisect",
-    "statistics",
-    "fractions",
-    "decimal",
-    "cmath",
-    "pickle",
-    "base64",
-    "zlib",
-    "gzip",
-    "zipfile",
-    "urllib",
-    "http",
-    "email",
-    "xml",
-    "html",
-    "unittest",
-    "doctest",
-    "pdb",
-    "cProfile",
-    "pstats",
-    "timeit",
-    "sched",
-    "queue",
-    "asyncio",
-    "concurrent",
-    "fcntl",
-    "termios",
-    "tty",
-    "pty",
-    "pwd",
-    "grp",
-    "posix",
-    "nt",
-    "msvcrt",
-    "winreg",
-    "getpass",
-    "locale",
-    "gettext",
-    "codecs",
-    "unicodedata",
-    "stringprep",
-    "readline",
-    "rlcompleter",
-    "sqlite3",
-    "dbm",
-    "shelve",
-    "marshal",
-    "copyreg",
-    "configparser",
-    "netrc",
-    "plistlib",
-    "secrets",
-    "hmac",
-    "uuid",
-    "ipaddress",
-    "ssl",
-    "selectors",
-    "asyncore",
-    "asynchat",
-    "mailbox",
-    "mimetypes",
-    "binascii",
-    "quopri",
-    "uu",
-    "webbrowser",
-    "cgi",
-    "wsgiref",
-    "ftplib",
-    "poplib",
-    "imaplib",
-    "smtplib",
-    "socketserver",
-    "xmlrpc",
-    "audioop",
-    "wave",
-    "colorsys",
-    "imghdr",
-    "sndhdr",
-    "curses",
-    "turtle",
-    "cmd",
-    "shlex",
-    "tkinter",
-    "typing_extensions",
-    "pyvista",
-    "vtk",
-    "dask",
-    "xarray",
-    "h5py",
-    "flax",
-    "optax",
-    "equinox",
-    "chex",
-    "numba",
-    "torch",
-    "tf",
-    "cupy",
-    "jax_triton",
-    "mosaic",
-    "Mosaic",
-    "ml_dtypes",
-    "opt_einsum",
-    "fsspec",
-    "srun",
-    "sbatch",
-    "mpirun",
-    "mpiexec",
-    "nvidia",
-    "cuda",
-    "nccl",
-    "gloo",
-    "PRRTE",
-    "OMPI",
-    "SLURM",
-    "PMIX",
-    "PMI",
-}
+EXTERNAL = sys.stdlib_module_names | {
+    "cls", "cuda", "cupy", "fsspec", "gloo", "h5py", "jax", "jax_triton",
+    "jaxlib", "jnp", "lax", "matplotlib", "ml_dtypes", "Mosaic", "mosaic",
+    "MPI", "mpi4py", "mpiexec", "mpirun", "mpl", "nccl", "np", "numpy",
+    "nvidia", "OMPI", "opt_einsum", "Path", "pl", "plgpu", "plt", "pltpu",
+    "pltriton", "PMI", "PMIX", "PRRTE", "psutil", "pydantic", "pytest",
+    "pyvista", "ruff", "sbatch", "scipy", "self", "SLURM", "srun",
+    "tensorstore", "timedelta", "triton", "ts", "uv", "vtk", "xarray",
+    "xla", "zarr",
+}  # fmt: skip
 
 
 def resolve_dotted(ref, here):
@@ -461,11 +292,6 @@ def resolve_dotted(ref, here):
     return "unresolved"
 
 
-PATH_RE = re.compile(
-    r"^(?:\.\./)*[\w./{}*,-]+\.(?:py|md|toml|cff|yml|yaml|csv|svg|webp)$"
-)
-
-
 def resolve_path(ref, here):
     if "*" in ref or "{" in ref or "<" in ref:
         return None
@@ -492,7 +318,7 @@ def resolve_path(ref, here):
         return None
     # basename anywhere
     base = Path(ref).name
-    if any(Path(t).name == base for t in tracked):
+    if any(Path(t).name == base for t in files):
         return None
     return "missing path"
 

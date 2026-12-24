@@ -42,14 +42,16 @@ PATTERN = (
 )
 
 
+#: Comments, strings, and the text of f-strings (tokens of their own).
+PROSE = (tokenize.COMMENT, tokenize.STRING, tokenize.FSTRING_MIDDLE)
+
+
 def prose_hits(path: Path, pattern: re.Pattern) -> list[tuple[int, str]]:
     """``(line, text)`` of every prose line in *path* matching."""
     hits = []
     source = io.StringIO(path.read_text()).readline
     for tok in tokenize.generate_tokens(source):
-        if tok.type not in (tokenize.COMMENT, tokenize.STRING) and (
-            tok.type != getattr(tokenize, "FSTRING_START", -1)
-        ):
+        if tok.type not in PROSE:
             continue
         for k, line in enumerate(tok.string.splitlines()):
             if pattern.search(line):

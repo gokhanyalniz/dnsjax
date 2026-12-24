@@ -394,7 +394,7 @@ def _get_rhs_core(
     divergence reuses rather than forming its own, and at the default
     ``solver.rhs_transform_chunks = 1`` the inverse/forward transforms
     are each a **single batched** FFT over all fields (pinned by
-    ``test_fused_rhs_transform_count``).
+    ``test_viscoelastic.py``).
 
     **Memory vs throughput** (``solver.rhs_transform_chunks``): this
     36-field inverse transform dominates a viscoelastic step's peak

@@ -3,7 +3,8 @@
 Usage::
 
     uv run python lab/scripts/docs/prose_only.py BASE [NEW]
-        [--root DIR] [--allow-new PATH ...] [-- FILE ...]
+        [--root DIR] [--allow-new PATH ...]
+        [--allow-annotations PATH ...] [-- FILE ...]
 
 Compares each FILE (default: every file changed between BASE and NEW)
 in the BASE version with the NEW version: a git ref, or the working
@@ -12,18 +13,20 @@ the one holding this script), so a copy kept outside the tree can
 check any worktree.  One line per file, ``OK`` or ``DIFF`` with the
 reasons; the exit status is 1 on any ``DIFF``, on a new or untracked
 file not named after ``--allow-new``, or on a changed file of a kind
-the check does not know.
+the check does not know, and 2 where git cannot read a ref.
 
 What must be unchanged, by kind:
 
-- Python: the AST once docstrings are dropped (as ``docs_only.py``
-  compares), and further the token stream without comments, blank-line
-  tokens and docstrings; the directive comments (``# noqa``,
-  ``# type:``, ``# fmt:``, ``# pragma``, ``# ruff:``, ``# isort:``), in
-  order, each with the code on its line, since the formatter and the
-  linter act on them; the shebang and coding lines; the strings under a
-  ``description=`` or ``help=`` keyword, which ``--help`` prints; and
-  the docstring structure read at run time: where the file uses
+- Python: the AST once docstrings are dropped, and in a file named
+  after ``--allow-annotations`` the type hints of its functions'
+  arguments and results; the token stream without comments, blank-line
+  tokens and docstrings (not compared in such a file); the directive
+  comments (``# noqa``, ``# type:``, ``# fmt:``, ``# pragma``,
+  ``# ruff:``, ``# isort:``), in order, each with the code on its line,
+  since the formatter and the linter act on them; the shebang and
+  coding lines; the strings under a ``description=`` or ``help=``
+  keyword, which ``--help`` prints; and the docstring structure read at
+  run time: where the file uses
   ``__doc__.splitlines()[0]``, a non-empty first line ending in a full
   stop or colon; where it uses ``__doc__.split("\\n\\n")[k]``,
   paragraph *k* as in BASE; where it passes ``description=__doc__``, no
@@ -36,9 +39,6 @@ What must be unchanged, by kind:
 - Notebooks: every code cell (source, outputs, execution count), the
   cell kinds and order, and the metadata; Markdown cells may change.
 - Markdown: prose throughout, always ``OK``.
-
-``docs_only.py`` is the quick whole-tree check; this one is
-file-scoped and stricter.
 """
 
 from __future__ import annotations
@@ -48,11 +48,19 @@ import ast
 import io
 import json
 import re
-import subprocess
 import sys
 import tokenize
 import tomllib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _tree import (  # noqa: E402
+    ROOT,
+    changed,
+    docstring_nodes,
+    untracked,
+    version,
+)
 
 #: Directive comments the tools act on: kept, with their line's code.
 DIRECTIVE = re.compile(r"#\s*(noqa|type:|fmt:|pragma|ruff:|isort:)")
@@ -62,50 +70,14 @@ SPLIT_PARA = re.compile(r"__doc__\.split\(\s*[\"']\\n\\n[\"']\s*\)\[(\d+)\]")
 COMMENT_LINE_KINDS = (".yml", ".yaml", ".sh", ".slurm", ".gitattributes")
 
 
-def git(root: Path, *args: str) -> str:
-    """Stdout of a git command in *root* (empty on failure)."""
-    r = subprocess.run(
-        ["git", *args], cwd=root, capture_output=True, text=True
-    )
-    return r.stdout if r.returncode == 0 else ""
-
-
-def version(root: Path, ref: str | None, path: str) -> str | None:
-    """*path* at *ref*, or in the working tree; ``None`` if absent."""
-    if ref is None:
-        p = root / path
-        return p.read_text(encoding="utf-8") if p.exists() else None
-    r = subprocess.run(
-        ["git", "show", f"{ref}:{path}"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-    )
-    return r.stdout if r.returncode == 0 else None
-
-
-def _docstring_nodes(tree: ast.AST) -> list[ast.Expr]:
-    out = []
-    for node in ast.walk(tree):
-        if isinstance(
-            node,
-            (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
-        ):
-            body = node.body
-            if (
-                body
-                and isinstance(body[0], ast.Expr)
-                and isinstance(body[0].value, ast.Constant)
-                and isinstance(body[0].value.value, str)
-            ):
-                out.append(body[0])
-    return out
-
-
 class _Blank(ast.NodeTransformer):
-    """Drop docstrings; collect and blank ``description=``/``help=``."""
+    """Drop docstrings; collect and blank ``description=``/``help=``.
 
-    def __init__(self) -> None:
+    With *annotations*, drop those of arguments and results too.
+    """
+
+    def __init__(self, annotations: bool = False) -> None:
+        self.annotations = annotations
         self.kw_strings: list[str] = []
 
     def _drop(self, node):
@@ -123,7 +95,18 @@ class _Blank(ast.NodeTransformer):
         return node
 
     visit_Module = visit_ClassDef = _drop
-    visit_FunctionDef = visit_AsyncFunctionDef = _drop
+
+    def _function(self, node):
+        if self.annotations:
+            node.returns = None
+        return self._drop(node)
+
+    visit_FunctionDef = visit_AsyncFunctionDef = _function
+
+    def visit_arg(self, node):
+        if self.annotations:
+            node.annotation = None
+        return node
 
     def visit_keyword(self, node):
         if node.arg in ("description", "help"):
@@ -162,16 +145,19 @@ def _tokens(src: str, doc_starts: set[tuple[int, int]]):
     return code, directives, magic
 
 
-def check_python(old: str, new: str) -> list[str]:
-    """Reasons *new* differs from *old* beyond prose (empty: none)."""
+def check_python(old: str, new: str, annotations: bool = False) -> list[str]:
+    """Reasons *new* differs from *old* beyond prose (empty: none).
+
+    Beyond prose and type hints, with *annotations*.
+    """
     why = []
     try:
         t_old, t_new = ast.parse(old), ast.parse(new)
     except SyntaxError as exc:
         return [f"does not parse: {exc}"]
-    d_old = {(d.lineno, d.col_offset) for d in _docstring_nodes(t_old)}
-    d_new = {(d.lineno, d.col_offset) for d in _docstring_nodes(t_new)}
-    b_old, b_new = _Blank(), _Blank()
+    d_old = {(d.lineno, d.col_offset) for d in docstring_nodes(t_old)}
+    d_new = {(d.lineno, d.col_offset) for d in docstring_nodes(t_new)}
+    b_old, b_new = _Blank(annotations), _Blank(annotations)
     a_old = ast.dump(b_old.visit(ast.parse(old)), include_attributes=False)
     a_new = ast.dump(b_new.visit(ast.parse(new)), include_attributes=False)
     if a_old != a_new:
@@ -180,7 +166,7 @@ def check_python(old: str, new: str) -> list[str]:
         why.append("description=/help= strings changed")
     c_old, dir_old, mag_old = _tokens(old, d_old)
     c_new, dir_new, mag_new = _tokens(new, d_new)
-    if c_old != c_new and a_old == a_new:
+    if c_old != c_new and a_old == a_new and not annotations:
         why.append("code tokens changed")
     if dir_old != dir_new:
         why.append("directive comments changed")
@@ -268,11 +254,13 @@ def check_notebook(old: str, new: str) -> list[str]:
     return why
 
 
-def check(path: str, old: str, new: str) -> list[str] | None:
+def check(
+    path: str, old: str, new: str, annotations: bool = False
+) -> list[str] | None:
     """Reasons for a ``DIFF``, ``[]`` for ``OK``, ``None`` if unknown."""
     name = Path(path).name
     if path.endswith(".py"):
-        return check_python(old, new)
+        return check_python(old, new, annotations)
     if path.endswith(".toml"):
         return check_toml(old, new)
     if path.endswith(".ipynb"):
@@ -294,19 +282,15 @@ def main(argv: list[str]) -> int:
     )
     ap.add_argument("base")
     ap.add_argument("new", nargs="?")
-    ap.add_argument(
-        "--root", type=Path, default=Path(__file__).resolve().parents[3]
-    )
+    ap.add_argument("--root", type=Path, default=ROOT)
     ap.add_argument("--allow-new", nargs="*", default=[])
+    ap.add_argument("--allow-annotations", nargs="*", default=[])
     a = ap.parse_args(argv)
     root = a.root.resolve()
     if not files:
-        rng = [a.base] + ([a.new] if a.new else [])
-        files = git(root, "diff", "--name-only", *rng).split()
+        files = changed(root, a.base, a.new)
         if a.new is None:
-            files += git(
-                root, "ls-files", "--others", "--exclude-standard"
-            ).split()
+            files += untracked(root)
     bad = 0
     for path in sorted(set(files)):
         old = version(root, a.base, path)
@@ -322,7 +306,7 @@ def main(argv: list[str]) -> int:
             continue
         if old == new:
             continue
-        why = check(path, old, new)
+        why = check(path, old, new, path in a.allow_annotations)
         if why is None:
             print(f"DIFF {path}  [a kind this check does not know]")
             bad += 1

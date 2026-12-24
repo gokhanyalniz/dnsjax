@@ -2,14 +2,14 @@
 
 A ``snake_case`` word in backticks reads as an identifier; one that
 names no function, class, variable, attribute or argument of the
-tree's Python (``check_refs.all_names``), no module or package
-(``check_refs.module_names``, each one's last dotted part), no
-top-level name or import of its own file (``check_refs.top``) and no
-parameter field is a stale name or a misspelling.  Scans the prose
+tree's Python (``check_refs.all_names``), nothing its code mentions, a
+library's name or a string included (``check_refs.mentioned``), no
+module or package (``check_refs.module_names``, each one's last dotted
+part) and no parameter field is a stale name or a misspelling.  Scans the prose
 :mod:`check_refs` scans, through the index it builds at import, and
 prints ``file:line: token (xN)`` with each token's count.  Review by
-hand: an external library's name or a shell/TOML key is a legitimate
-hit.
+hand: an external name that the tree does not use, or a name built at
+run time, is a legitimate hit.  The exit status is 0.
 
 Usage::
 
@@ -28,9 +28,9 @@ from check_refs import (
     docstrings_and_comments,
     fields,
     mdfiles,
+    mentioned,
     module_names,
     pyfiles,
-    top,
 )
 
 SNAKE = re.compile(r"^_?[a-z][a-z0-9]*(?:_[a-z0-9]+)+$")
@@ -48,7 +48,8 @@ def main() -> int:
                 and tok not in all_names
                 and tok not in known_fields
                 and tok not in module_names
-                and tok not in top.get(here, set())
+                and tok not in mentioned
+                and f"test_{tok}" not in module_names
             ):
                 found.append((here, lineno, tok))
 

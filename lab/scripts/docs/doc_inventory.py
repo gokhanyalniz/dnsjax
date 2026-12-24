@@ -11,23 +11,20 @@ classes' outside the tests, ``tests/`` and ``lab/tests/``).
 
 import ast
 import io
-import subprocess
 import sys
 import tokenize
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[3]  # the repository root
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _tree import ROOT, tracked  # noqa: E402
+
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "dump")
 OUT.mkdir(parents=True, exist_ok=True)
-
-files = subprocess.run(
-    ["git", "ls-files", "*.py"], cwd=ROOT, capture_output=True, text=True
-).stdout.split()
 
 tot_doc = tot_com = tot_lines = 0
 missing = []
 rows = []
-for f in files:
+for f in tracked(ROOT, "*.py"):
     src = (ROOT / f).read_text()
     lines = src.splitlines()
     tree = ast.parse(src)

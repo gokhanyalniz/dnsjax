@@ -55,6 +55,9 @@ _SCRIPTS: list[Row] = [
     ("test_param_surface.py", (), (), 1800),
     ("test_probes.py", ("--unit-only",), NO_MPI_ONLY, 1800),
     ("test_quasi_keplerian.py", (), (), 1800),
+    # The documentation checks, refactor gate and release tools, on small
+    # good and bad inputs; seconds.
+    ("test_repo_tools.py", (), (), 1800),
     ("test_resume.py", (), (), 1800),
     # ~1 min: the natural run (the twin's parent) and one one-process
     # twin launch; the mpirun tier is its own row below.

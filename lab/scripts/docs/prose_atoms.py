@@ -29,8 +29,8 @@ Two reports, for a review of a trim to account for line by line:
 prose and absent from all of the NEW tree's.  The prose of the agent
 notes (``CLAUDE.md``, ``.claude/``) and of the generated PyPI README is
 left out.  *DIR* is the repository to read (default: the one holding
-this script).  The exit status is 0 either way: the report is input to
-a review, not a verdict.
+this script).  The report is input to a review, not a verdict: the exit
+status is 0, or 2 where git cannot read a ref.
 """
 
 from __future__ import annotations
@@ -40,11 +40,13 @@ import ast
 import difflib
 import io
 import re
-import subprocess
 import sys
 import tokenize
 from collections import Counter
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _tree import ROOT, changed, git, tracked, version  # noqa: E402
 
 #: A character of a span that may wrap: anything but a blank line.
 _WRAP = r"(?:[^\n]|\n(?![ \t]*\n))"
@@ -88,24 +90,6 @@ QUALIFIERS = re.compile(
     re.I,
 )
 SKIP = re.compile(r"(^|/)CLAUDE\.md$|^\.claude/|^docs/pypi/")
-
-
-def git(root: Path, *args: str) -> str:
-    r = subprocess.run(
-        ["git", *args], cwd=root, capture_output=True, text=True
-    )
-    return r.stdout if r.returncode == 0 else ""
-
-
-def read(root: Path, ref: str | None, path: str) -> str:
-    """*path* at *ref* (the working tree when ``None``); ``""`` if none."""
-    if ref is None:
-        p = root / path
-        try:
-            return p.read_text(encoding="utf-8")
-        except (FileNotFoundError, UnicodeDecodeError):
-            return ""
-    return git(root, "show", f"{ref}:{path}")
 
 
 def paragraphs(path: str, src: str) -> list[str]:
@@ -207,13 +191,13 @@ def lost_qualifiers(old: list[str], new: list[str]) -> list[str]:
 
 def tree_prose(root: Path, ref: str | None) -> dict[str, str]:
     if ref is None:
-        names = git(root, "ls-files").split()
+        names = tracked(root)
     else:
-        names = git(root, "ls-tree", "-r", "--name-only", ref).split()
+        names = git(root, "ls-tree", "-r", "--name-only", ref).splitlines()
     out = {}
     for n in names:
         if n.endswith((".py", ".md")) and not SKIP.search(n):
-            out[n] = "\n\n".join(paragraphs(n, read(root, ref, n)))
+            out[n] = "\n\n".join(paragraphs(n, version(root, ref, n) or ""))
     return out
 
 
@@ -234,9 +218,7 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("base")
     ap.add_argument("new", nargs="?")
-    ap.add_argument(
-        "--root", type=Path, default=Path(__file__).resolve().parents[3]
-    )
+    ap.add_argument("--root", type=Path, default=ROOT)
     ap.add_argument("--tree", action="store_true")
     a = ap.parse_args(argv)
     root = a.root.resolve()
@@ -251,17 +233,16 @@ def main(argv: list[str]) -> int:
         print(f"{len(gone)} atom(s) gone from the tree", file=sys.stderr)
         return 0
     if not files:
-        rng = [a.base] + ([a.new] if a.new else [])
         files = [
             f
-            for f in git(root, "diff", "--name-only", *rng).split()
+            for f in changed(root, a.base, a.new)
             if f.endswith((".py", ".md")) and not SKIP.search(f)
         ]
     total = 0
     for path in files:
         md = not path.endswith(".py")
-        p_old = paragraphs(path, read(root, a.base, path))
-        p_new = paragraphs(path, read(root, a.new, path))
+        p_old = paragraphs(path, version(root, a.base, path) or "")
+        p_new = paragraphs(path, version(root, a.new, path) or "")
         c_old = atoms("\n\n".join(p_old), md)
         c_new = atoms("\n\n".join(p_new), md)
         dropped = sorted(k for k in c_old if c_new[k] < c_old[k])

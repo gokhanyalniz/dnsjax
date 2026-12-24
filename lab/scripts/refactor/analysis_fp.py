@@ -103,7 +103,8 @@ def compare(prefix_a: str, prefix_b: str) -> list[str]:
     out += [
         f"array {k}: differs"
         for k in sorted(set(za.files) & set(zb.files))
-        if not np.array_equal(za[k], zb[k])
+        if (za[k].dtype, za[k].shape, za[k].tobytes())
+        != (zb[k].dtype, zb[k].shape, zb[k].tobytes())
     ]
     sa = json.loads(Path(f"{prefix_a}.json").read_text())
     sb = json.loads(Path(f"{prefix_b}.json").read_text())
