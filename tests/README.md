@@ -1,8 +1,8 @@
 # Tests
 
-45 standalone scripts for the solver, and 39 more in
-[`lab/tests/`](../lab/tests/) for the repository's lab package. Each one
-is a program with a `__main__` runner, runnable on its own:
+Standalone scripts: the solver's here, the lab package's in
+[`lab/tests/`](../lab/tests/). Each one is a program with a `__main__`
+runner, runnable on its own:
 
 ```bash
 uv run python tests/test_cartesian.py

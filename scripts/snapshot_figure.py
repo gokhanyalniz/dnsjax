@@ -57,13 +57,14 @@ axial-first order, so there the streamwise (azimuthal) velocity is
 component 2 (`$u_\theta$`) and 0 is the spanwise `$u_z$` (see
 ``docs/scaling.md``).
 
-Producing the README figures
-----------------------------
-Both come from one plane-Poiseuille run at ``re = 4200``
+Producing the animations of the docs
+------------------------------------
+The README's and the one in ``docs/snapshots.md`` come from one
+plane-Poiseuille run at ``re = 4200``
 (`$Re_\tau \approx 180$`), and both are animations over its snapshot
 series -- several snapshot arguments switch the script from a figure to
 one, written as ``.webp``, ``.gif`` or ``.png`` (APNG) after the output
-suffix.  The opener stacks three planes, one near each wall at
+suffix.  The README's stacks three planes, one near each wall at
 `$y^+ \approx 15$` and one at the centreline::
 
     uv run --group plots python scripts/snapshot_figure.py \
@@ -71,7 +72,7 @@ suffix.  The opener stacks three planes, one near each wall at
         --dpi 150 --refine 2 --width-px 800 --quality 42 \
         --out docs/figures/channel-planes.webp
 
-and the second, further down, is the near-wall plane on its own::
+and that of ``docs/snapshots.md`` is the near-wall plane on its own::
 
     uv run --group plots python scripts/snapshot_figure.py \
         <run>/state*.tar --y -0.9167 --lab-frame \

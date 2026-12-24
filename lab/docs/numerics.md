@@ -14,10 +14,10 @@ Dean, streamwise for the viscoelastic pipe and the curved pipe. The
 quasi-Keplerian flow evolves a perturbation about Taylor–Couette's
 circular-Couette profile, which it shares.
 
-The **curved pipe** is the one system whose metric is not the identity: a
-pipe bent onto a circle of radius $R_c$, with curvature
-$\kappa = a/R_c$ (`geo.curvature`) and zero torsion, whose scale factors
-are $(1, r, h)$ with $h = 1 + \kappa r\cos\theta$. It solves the same
+The **curved pipe** is the one flow with a metric of its own: a pipe of
+radius $a$ bent onto a circle of radius $R_c$, with curvature $a/R_c$
+(`geo.curvature`) and zero torsion, whose scale factors are $(1, r, h)$
+with $h = 1 + (a/R_c)\ r\cos\theta$, $r$ in units of $a$. It solves the same
 equations in that metric on the *straight* pipe's operators: carrying
 $h u_s$ in place of $u_s$ leaves the curl, the pressure projection, the
 influence matrix and every Helmholtz solve untouched, so no operator
@@ -27,7 +27,7 @@ the two places curvature does survive, are derived in the
 docstring. Curvature also reaches the dealiasing: the nonlinear term
 carries $1/h^2$, whose harmonics never end, so the 3/2 rule alone
 leaves it aliased, and `phys.curvature_padding`, on by default, adds a
-fixed number of azimuthal points, set by $\kappa$ and the working
+fixed number of azimuthal points, set by the curvature and the working
 precision, that puts that aliasing below roundoff at any resolution
 (that docstring's "Dealiasing"). Both initial conditions, the random
 field and the localized rolls, are mapped onto the toroidal continuity
@@ -61,21 +61,18 @@ docstring).
 
 ## Conventions
 
-- **Reynolds number.** The viscoelastic flows expose no `re`: it is
-  derived as $Re = Wi/El$ (below). The curved pipe keeps the pipe's
-  normalization, so under a held flux its `re` is the
-  bulk-velocity–diameter Reynolds number of the toroidal-pipe
-  literature, with Dean number $De = Re\sqrt{\kappa}$, and under the
-  default constant pressure gradient the *nominal* value of the same
-  driving (the `dnsjax_lab/flows/wall_bounded/specs/curved_pipe.py`
-  module docstring).
-- **Driving.** The curved pipe, like the pipe, accepts
-  `phys.driving = "constant_bulk_velocity"`; the annular flows, like
-  Taylor–Couette, can pin their axial mean velocity to zero
-  (`phys.block_mean_spanwise_velocity`). The moving frame's default
-  speed is $1/2$ for the curved and viscoelastic pipes (the straight
-  pipe's laminar bulk velocity) and zero for the annular flows (Dean's
-  driving is azimuthal, so its axial bulk vanishes).
+- **Reynolds number.** The viscoelastic flows expose no `re`: it is derived as
+  $Re = Wi/El$ (below). The curved pipe keeps the pipe's normalization, so
+  under a held flux its `re` is the bulk-velocity–diameter Reynolds number of
+  the toroidal-pipe literature, with Dean number $De = Re\sqrt{a/R_c}$, and
+  under a constant pressure gradient the *nominal* value of the same driving
+  (the `dnsjax_lab/flows/wall_bounded/specs/curved_pipe.py` module docstring).
+- **Driving.** The curved pipe takes the pipe's two drivings, but holds the
+  bulk velocity by default; the annular flows, like Taylor–Couette, can pin
+  their axial mean velocity to zero (`phys.block_mean_spanwise_velocity`). The
+  moving frame's default speed is $1/2$ for the curved and viscoelastic pipes
+  (the straight pipe's laminar bulk velocity) and zero for the annular flows
+  (Dean's driving is azimuthal, so its axial bulk vanishes).
 - **Quasi-Keplerian rotation.** The quasi-Keplerian flow is
   Taylor–Couette's annulus parameterized by `re1`, the rotation number
   `r_omega` on the quasi-Keplerian half-line $R_\Omega \lt -1$, and

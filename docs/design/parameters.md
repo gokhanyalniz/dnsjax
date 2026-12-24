@@ -14,8 +14,10 @@ nodes was `(128, n)`: the largest `np0` dividing the rank count that pads the
 rest on `np1`, whose groups of `n` consecutive ranks still fall inside a node.
 The node-aligned `(n, 128)` was the slowest that fit, 22 to 25 % behind on two
 and four nodes (one node: `(2, 64)` 30 % behind `(128, 1)`), and `(1, 256)` did
-not fit in two nodes' memory. `(128, n)` kept its lead to 32 nodes, `(64, 2n)`
-2 to 8 % behind it from 2 to 16 nodes.
+not fit in two nodes' memory. `(128, n)` had the fastest mean on 1 to 16 nodes,
+`(64, 2n)` 2 to 8 % behind it from 2 to 16. On 32 nodes `(128, 32)` led in
+three of its four runs (80.6 to 86.5 s per time unit against 86.9 and 87.1);
+the fourth, an outlier at 116.1, puts its mean at 92.0.
 
 ## Memory per exchange partner
 

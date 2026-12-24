@@ -17,14 +17,26 @@ equations,
 
 ```math
 \partial_t \mathbf{u} + (\mathbf{u} \cdot \nabla)\mathbf{u}
-  = -\nabla p + \frac{1}{Re}\nabla^2 \mathbf{u},
-\qquad \nabla \cdot \mathbf{u} = 0 .
+  = -\nabla p + \frac{1}{Re}\nabla^2 \mathbf{u} + \mathbf{f},
+\qquad \nabla \cdot \mathbf{u} = 0 ,
 ```
 
-Every flow here evolves the **perturbation** $\mathbf{u}'$ about an analytical
-laminar profile $\mathbf{U}$, with the self-advection in the **rotational
-form** and, in the wall-bounded flows, the linear coupling to the profile in
-the **convective form**:
+where $\mathbf{f}$ is the force that drives the flow, if any: Kolmogorov
+flow's sine force, or the mean pressure gradient of the pipe and of
+plane-Poiseuille flow. Every flow here evolves the **perturbation**
+$\mathbf{u}'$ about an analytical laminar profile $\mathbf{U}$, which that
+force or the moving walls sustain:
+
+```math
+\partial_t \mathbf{u}' = \mathrm{NL} - \nabla p'
+  + \frac{1}{Re}\nabla^2 \mathbf{u}',
+\qquad \nabla \cdot \mathbf{u}' = 0 ,
+```
+
+with one more uniform streamwise force where the bulk velocity is held
+fixed ([Conventions](#conventions)). The self-advection is in the
+**rotational form** and, in the wall-bounded flows, the linear coupling to
+the profile in the **convective form**:
 
 ```math
 \mathrm{NL} = \mathbf{u}' \times \boldsymbol{\omega}'
@@ -106,23 +118,29 @@ same influence-matrix implicit solve:
 
 The `implicitness` knob $c$ is the Crank–Nicolson weight, with
 `corrector_tolerance` and `max_corrector_iterations` governing the fixed
-point. $c = 0.5$ is the trapezoidal rule, which barely damps the stiffest
-viscous modes: those on the first grid points off a wall flip sign every
-step and shrink by only $4/(\nu \Delta t \Lambda_{\max})$, less on every
-refinement of the wall grid. The default $c = 0.5001$ keeps that damping
-above about $4(c - \tfrac12)$ per step at any resolution, with a
-first-order error term below the second-order one at any practical step
-(the temporal-order test holds it to the trapezoidal rule's accuracy).
-An **opt-in split corrector** (`split_corrector`, off by default)
-iterates the linear coupling FFT-free between full right-hand-side
-refreshes; it helps only when the step is pushed near the
-corrector iteration cap and is otherwise slower. A related
-`implicit_mean_coupling` (on by default) folds the instantaneous
-mean-flow coupling into the implicit term of the two FFT-free
-correctors, the wall-bounded `cnab2` one and the split `iterative-cn`
-one; the default unsplit corrector has no such term. The knobs: the
-`TimeStepping` docstring in `src/dnsjax/parameters.py`; the
-measurements: [Defaults and parameters](design/parameters.md).
+point. A viscous mode of eigenvalue $-\nu\Lambda$ that is stiff enough to
+flip sign every step, $x = \nu \Delta t \Lambda \gt 1/(1-c)$, loses the
+fraction
+
+```math
+\frac{2 + (2c - 1)x}{1 + c x}
+```
+
+of its amplitude per step. At $c = 0.5$, the trapezoidal rule, that is
+$4/(2 + x)$: the stiffest modes, on the first grid points off a wall, are
+barely damped, and less so on every refinement of the wall grid. The default
+$c = 0.5001$ keeps the loss above $(2c - 1)/c \approx 4 \times 10^{-4}$ at any
+resolution, with a first-order error term below the second-order one at any
+practical step (the temporal-order test holds it to the trapezoidal rule's
+accuracy). An **opt-in split corrector** (`split_corrector`, off by default)
+iterates the linear coupling FFT-free between full right-hand-side refreshes;
+it helps only when the step is pushed near the corrector iteration cap and is
+otherwise slower. A related `implicit_mean_coupling` (on by default) folds the
+instantaneous mean-flow coupling into the implicit term of the two FFT-free
+correctors, the wall-bounded `cnab2` one and the split `iterative-cn` one; the
+default unsplit corrector has no such term. The knobs: the `TimeStepping`
+docstring in `src/dnsjax/parameters.py`; the measurements:
+[Defaults and parameters](design/parameters.md).
 
 A second opt-in, `corrector_iterations` (0 by default), runs a **fixed**
 number of corrections instead of iterating to tolerance, which makes a
@@ -197,33 +215,32 @@ small set of homogeneous responses once, so that each time step recovers the
 boundary condition with a tiny per-mode solve, after which the velocity is
 corrected by linearity. It enforces the wall conditions exactly — but a
 stepped state's discrete divergence keeps a truncation-level residual,
-amplified at the walls and converging under refinement (a few per cent of
-the divergence sum's terms at 25 wall-normal points, $10^{-5}$ to $10^{-3}$
-at 97), rather than zero. The measurements behind this section:
+amplified at the walls and converging under refinement: 1 to 29 % of the
+divergence sum's terms at 25 wall-normal points, $10^{-5}$ to
+$2 \times 10^{-3}$ of them at 97. The measurements behind this section:
 "Consistent influence matrix" in
 [Defaults and parameters](design/parameters.md).
 
-The solver therefore ships a reformulation that removes it by construction,
-and it is **the default** (`res.consistent_imm`): advance the wall-normal
-velocity and vorticity instead of the three velocity components, reconstruct
-the tangential pair from them, and no discrete pressure appears anywhere.
+The solver therefore ships a reformulation that removes it by construction, and
+it is **the default** (`res.consistent_imm`): advance the wall-normal velocity
+and vorticity instead of the three velocity components, reconstruct the
+tangential pair from them, and no discrete pressure appears anywhere.
 Continuity becomes an algebraic identity — exact at every row including the
 walls, for any operator, grid or axis fit — so a stepped state's divergence
-sits at round-off *at any resolution*, and tangential no-slip is never
-imposed but *emerges* from the reconstruction. It costs nothing to buy:
-the same banded operators at the same bandwidth, less operator storage
-(fewer boundary-response vectors everywhere, and one banded operator family
-fewer in the pipe and annular geometries), and a solve fewer per mode in the
-plane and annular ones. The pipe is the exception — its axis forces an exact
-diagonalization that doubles the scalars it evolves, so it pays one solve
-more. Half of those scalars are differences that the velocity does not
-determine, so they are carried from step to step rather than re-derived from
-it; re-deriving them would make the pipe first order in time at coarse
-radial resolution. Snapshots store them next to the velocity
-([`snapshots.md`](snapshots.md#what-is-stored)). The wall boundary condition is
-still recovered by the same tiny per-mode capacitance solve as before —
-$1 \times 1$ for the pipe's single wall, $2 \times 2$ for the two-walled
-Cartesian and annular geometries.
+sits at round-off *at any resolution*, and tangential no-slip is never imposed
+but *emerges* from the reconstruction. It uses the same banded operators at the
+same bandwidth, with less operator storage (fewer boundary-response vectors
+everywhere, and one banded operator family fewer in the pipe and annular
+geometries), and a solve fewer per mode in the plane and annular ones. The pipe
+is the exception — its axis forces an exact diagonalization that doubles the
+scalars it evolves, so it pays one solve more. Half of those scalars are
+differences that the velocity does not determine, so they are carried from step
+to step rather than re-derived from it; re-deriving them would make the pipe
+first order in time at coarse radial resolution. Snapshots store them next to
+the velocity ([`snapshots.md`](snapshots.md#what-is-stored)). The wall boundary
+condition is still recovered by the same tiny per-mode capacitance solve as
+before — $1 \times 1$ for the pipe's single wall, $2 \times 2$ for the
+two-walled Cartesian and annular geometries.
 
 What the reformulation gives up is the tangential momentum combination,
 which it no longer imposes: a truncation-level residual that refines with
@@ -251,7 +268,9 @@ Conventions across the flow surfaces:
   the spanwise mean in the channels, the axial mean in the annulus.
 - **Taylor–Couette rotation.** `re1` and `re2` are the inner and outer
   cylinder Reynolds numbers on a unit gap, with `re1 >= 0` and `re2` free to
-  be negative. The sign pattern selects the configuration: inner-driven
+  be negative. The viscosity is $\nu = 1/Re$ with `re1` for $Re$, or `re2`
+  when `re1 = 0`, and velocities are in units of that cylinder's surface
+  speed. The sign pattern selects the configuration: inner-driven
   (`re1 > 0, re2 = 0`), outer-driven (`re1 = 0, re2 > 0`), co-rotating (same
   signs), or counter-rotating (`re2 < 0`); `eta = r_1/r_2` is the radius
   ratio.

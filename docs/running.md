@@ -38,10 +38,10 @@ ignored knob ([`configuration.md`](configuration.md)).
 ## Reading the example
 
 The example above runs a **100-diameter pipe at Re = 2300**, started from
-a compact localized-roll perturbation, on a single CPU device. Every
-problem-defining parameter — the physics, the geometry, the resolution,
-and the time integrator — is written out explicitly, so nothing depends
-on a default you have not seen.
+a compact localized-roll perturbation, on a single CPU device. Three
+settings that define the flow keep their defaults: a constant mean pressure
+gradient (`phys.driving`), a frame moving at the laminar bulk velocity,
+$1/2$ (`phys.u_grid`), and the full circle (`geo.m0`).
 
 It is a production-scale run: seven million real degrees of freedom
 carried over 500 advective time units. For something that finishes while
@@ -122,25 +122,22 @@ max_sim_time = 500.0
 
 ## Start modes
 
-`--init.localized_rolls` is one of **four start modes**, resolved in a
-fixed precedence: a supplied `init.snapshot` wins over everything, then
-`start_from_laminar` (the analytical base state), then
-`localized_rolls`, then `random_field` — which is the **default**, so a
-run with no snapshot and no explicit mode starts from a random
-divergence-free field. The random builder takes
-`--init.random_amplitude` / `_smoothness` / `_seed`, the wall-normal
-pair `_wall_smoothness` / `_wall_confinement`; the roll builder adds
-`--init.localized_rolls_wavelength` to the amplitude and width shown
-above (accepted but ignored by the pipe, whose cross-section is the
-lowest azimuthal mode). On the two plane channels the random field can
-also perturb the $(k_x, k_z) = (0, 0)$ mean profile
-(`--init.random_mean_flow`, off by default), conditioned on that mode's
-conservation laws (`dnsjax.ic.mean_mode`); every other flow declares the
-field and refuses it, rather than appearing to offer something it does
-not implement. A path given to `--init.snapshot` that is not a dnsjax
-snapshot **aborts** rather than falling through to the random default,
-so a typo cannot quietly start a different calculation. The precedence
-and the knobs: the `parameters.Initiation` docstring.
+`--init.localized_rolls` is one of **four start modes**, resolved in a fixed
+precedence: a supplied `init.snapshot` wins over everything, then
+`start_from_laminar` (the analytical base state), then `localized_rolls`, then
+`random_field` — which is the **default**, so a run with no snapshot and no
+explicit mode starts from a random divergence-free field. The random builder
+takes `--init.random_amplitude` / `_smoothness` / `_seed`, the wall-normal pair
+`_wall_smoothness` / `_wall_confinement`; the roll builder adds
+`--init.localized_rolls_wavelength` to the amplitude and width shown above
+(accepted but ignored by the pipe, whose cross-section is the lowest azimuthal
+mode). On the two plane channels the random field can also perturb the
+$(k_x, k_z) = (0, 0)$ mean profile (`--init.random_mean_flow`, off by default),
+conditioned on that mode's conservation laws (`dnsjax.ic.mean_mode`); every
+other flow refuses the option. A path given to `--init.snapshot` that is not a
+dnsjax snapshot **aborts** rather than falling through to the random default,
+so a typo cannot quietly start a different calculation. The precedence and the
+knobs: the `parameters.Initiation` docstring.
 
 ## Seeds
 

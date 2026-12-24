@@ -119,9 +119,10 @@ class Distribution(BaseModel):
        (`$(N-g)/N^2 = (n-1)/(nN)$` per device, for `$N$` devices in
        `$g$`-device groups on `$n$` nodes).  On CPU that argument
        loses to rule 1's: on ARCHER2 the largest ``np0`` that pads the
-       wall-normal points least, the rest on ``np1``, was fastest from
-       one node to 32, and the node-aligned grid the slowest that fit
-       (the strong scaling to 64 nodes: ``docs/scaling.md``, "Strong
+       wall-normal points least, the rest on ``np1``, had the fastest
+       mean on 1 to 16 nodes, and on 32 it led in three of its four
+       runs; the node-aligned grid was the slowest that fit (the
+       strong scaling to 64 nodes: ``docs/scaling.md``, "Strong
        scaling on ARCHER2").  Splitting on ``np1`` alone across nodes
        is the one arrangement to avoid: it puts the `$3/2$`-sized
        exchange on the network.  Untested across GPU nodes.
@@ -1231,20 +1232,26 @@ class TimeStepping(BaseModel):
     --------------------------------------
     The trapezoidal rule is A-stable but not L-stable.  A mode of
     viscous eigenvalue `$-\nu\Lambda$` is multiplied per step by
-    `$\mu = (1 - (1-c)x)/(1 + cx)$` with `$x = \nu\,\Delta t\,\Lambda$`,
-    which at ``c = 0.5`` tends to `$-1 + 4/x$` as the mode stiffens.
-    The stiffest discrete viscous modes sit on the first grid points
-    off each wall, where `$\Lambda_{\max}$` grows like the fourth
-    power of the wall resolution; so at ``c = 0.5`` they flip sign every
-    step and lose only `$4/x$` of their amplitude, less on every
-    refinement, at lower ``Re`` and at larger ``dt``.  A smooth flow
-    barely excites such a mode, but a grid-scale wall residual injected
-    every step accumulates in it -- as an iterate residual carried
-    across steps can (the ``_cylindrical_stepping`` Design notes).
+    `$\mu = (1 - (1-c)x)/(1 + cx)$` with `$x = \nu\,\Delta t\,\Lambda$`.
+    A mode with `$x > 1/(1-c)$` flips sign every step and loses the
+    fraction
 
-    Off-centring bounds it: `$|\mu| \to (1-c)/c$` as `$x \to \infty$`,
-    so ``1 - |mu|`` stays above about ``4 (c - 1/2)`` at any resolution,
-    ``4e-4`` per step at the default.  The price is a first-order error
+    .. math::
+        1 - |\mu| = \frac{2 + (2c - 1)\,x}{1 + c\,x}
+
+    of its amplitude, a fraction that falls as the mode stiffens.  The
+    stiffest discrete viscous modes sit on the first grid points off
+    each wall, where `$\Lambda_{\max}$` grows like the fourth power of
+    the wall resolution; so at ``c = 0.5`` they lose only
+    `$4/(2 + x)$` per step, less on every refinement, at lower ``Re``
+    and at larger ``dt``.  A smooth flow barely excites such a mode,
+    but a grid-scale wall residual injected every step accumulates in
+    it -- as an iterate residual carried across steps can (the
+    ``_cylindrical_stepping`` Design notes).
+
+    Off-centring bounds it: the loss stays above its limit for
+    `$x \to \infty$`, `$(2c - 1)/c$`, at any resolution: about ``4e-4``
+    per step at the default.  The price is a first-order error
     ``B (c - 1/2) dt``, which at the default stays below the
     second-order error at any practical ``dt``; ``c = 0.5`` restores
     the exact trapezoidal rule, which the temporal-order studies pin

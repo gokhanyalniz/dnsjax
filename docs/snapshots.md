@@ -179,7 +179,8 @@ angle: pass `None` instead of `"even"`. Inside a script that already runs the
 solver, `geometries.wall_bounded.cylindrical.interpolate_to_axis` does the
 same for an array of any shape.
 
-Both README figures are made this way — no JAX and no solver runtime:
+The animation below and the README's are made this way, with neither JAX
+nor the solver:
 the read takes a snapshot and NumPy, the drawing matplotlib
 (`scripts/snapshot_figure.py`, in the `plots` group):
 
