@@ -14,14 +14,17 @@ cannot see is checked here, for ``viscoelastic-dean`` and
    ``lab/tests/test_laminar_smoke.py`` steps the pair);
 3. the corrector's norm of the conformation is the Frobenius norm of the
    tensor, on physical and on spin components;
-4. the right-hand side transforms its ~36 fields in one batch each way,
-   and ``solver.rhs_transform_chunks`` does not change it;
-5. the random start stretches the laminar conformation without costing
+4. the closed form of a tensor's smallest eigenvalue returns that of
+   tensors built from known ones, in both precisions;
+5. the right-hand side transforms its fields in one batch each way (36
+   and 9), and ``solver.rhs_transform_chunks`` splits the first without
+   changing the result;
+6. the random start stretches the laminar conformation without costing
    it its positive definiteness, between the grid points too;
-6. the probe stream, which converts columns rather than whole states,
+7. the probe stream, which converts columns rather than whole states,
    crosses the component-basis boundary and labels its components as the
    snapshot does;
-7. the pipe refuses the half-CGL grid under ``cnab2``, as ``pipe`` does.
+8. the pipe refuses the half-CGL grid under ``cnab2``, as ``pipe`` does.
 
 Usage::
 
@@ -164,6 +167,11 @@ def _check_transforms(mod, geometry, noise) -> None:
     whole = np.asarray(rhs(noise))
     for chunks in (3, 5):
         params.solver.rhs_transform_chunks = chunks
+        jax.clear_caches()  # the count is read when the program is traced
+        split, *_ = count_ffts(jax.make_jaxpr(rhs)(noise).jaxpr)
+        # The knob splits the inverse batch, not the forward one.
+        want = (chunks + 1) * count // 2
+        assert split == want, f"{split} transforms in {chunks} chunks"
         error = np.abs(np.asarray(rhs(noise)) - whole).max()
         assert error <= 1e-14 * np.abs(whole).max(), (
             f"{chunks} chunks change the right-hand side by {error:.1e}"

@@ -49,7 +49,7 @@ _SCRIPTS: list[Row] = [
     # ~3 min, no mpirun.
     ("test_curved_pipe.py", (), (), 1800),
     ("test_cylindrical.py", (), (), 1800),
-    # Eleven cases, three processes at once, on forced CPU devices.
+    # Twelve cases, three processes at once, on forced CPU devices.
     ("test_dense_step.py", (), (), 1800),
     ("test_forcing.py", ("--unit-only",), NO_MPI_ONLY, 1800),
     ("test_localized_rolls.py", (), (), 1800),
@@ -62,8 +62,8 @@ _SCRIPTS: list[Row] = [
     # good and bad inputs; seconds.
     ("test_repo_tools.py", (), (), 1800),
     ("test_resume.py", (), (), 1800),
-    # ~1 min: the natural run (the twin's parent) and one one-process
-    # twin launch; the mpirun tier is its own row below.
+    # ~1 min: the natural run (the twin's parent) and three one-process
+    # twin launches; the mpirun tier is its own row below.
     ("test_run_status.py", ("--no-mpi",), (), 1800),
     # The offline gating check plus three single-process launches (a
     # parent run, a fresh twin start and its paired resume); no mpirun.

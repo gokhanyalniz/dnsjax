@@ -9,11 +9,9 @@ All offline (no solver runs; the solver-side kick machinery is
    roundoff, ``identify_generator`` recovers ``L``, and the
    causality entry stays at the planted lag-0 level (within 10x of
    it, scaled by ``1/eps``).
-2. **Discrete Lyapunov**: the eigendecomposition closed form (the
-   tests' independent check of SciPy) matches
-   ``solve_discrete_lyapunov``, and ``predicted_forced_variance``
-   matches a long kicked-linear-system simulation (pre-kick sampling
-   convention) to 5 %; an unstable ``A`` is rejected.
+2. **Forced variance**: ``predicted_forced_variance`` equals the summed
+   responses to every earlier kick (samples are taken before their
+   kick); an unstable ``A`` is rejected.
 3. **File pipeline (statistical)**: a kicked linear system with an
    independent stochastic background, simulated on a real
    transient-growth operator bundle and written as
@@ -98,19 +96,6 @@ DT = float(params.step.dt)
 DELTA = IT_PROBES * DT
 
 
-def _discrete_lyapunov_eig(e_mat: np.ndarray, q: np.ndarray) -> np.ndarray:
-    r"""Eigendecomposition closed form of `$X = E X E^H + Q$`.
-
-    With `$E = S\Lambda S^{-1}$`: `$\tilde{X}_{ij} = \tilde{Q}_{ij}
-    / (1 - \lambda_i\bar{\lambda}_j)$` in the eigenbasis.
-    """
-    lam, s = np.linalg.eig(e_mat)
-    s_inv = np.linalg.inv(s)
-    q_t = s_inv @ q @ s_inv.conj().T
-    x_t = q_t / (1.0 - lam[:, None] * np.conj(lam)[None, :])
-    return s @ x_t @ s.conj().T
-
-
 def _stable_generator(m: int, seed: int) -> np.ndarray:
     rng = np.random.default_rng(seed)
     a = rng.standard_normal((m, m)) + 1j * rng.standard_normal((m, m))
@@ -167,37 +152,29 @@ def test_estimator_exactness() -> None:
     assert_allclose(pairs2[0][1], b_mats[2], atol=1e-12)
 
 
-# ── Lyapunov helpers ─────────────────────────────────────────────────
+# ── The predicted forced variance ────────────────────────────────────
 
 
-def test_discrete_lyapunov() -> None:
-    """Eig closed form == Bartels-Stewart; prediction == simulation."""
-    from scipy.linalg import expm, solve_discrete_lyapunov
+def test_predicted_forced_variance() -> None:
+    r"""The prediction is the sum over every earlier kick's response.
 
-    m = 4
+    A sample taken before its kick is `$\sum_{k \ge 1} E^k
+    \varepsilon P \mathbf{w}_{n-k}$` with independent `$\mathbf{w}$`
+    of unit variance, so its variance on the basis is
+    `$\varepsilon^2 \sum_{k \ge 1} \|P^H E^k P\|_F^2$`.
+    """
+    from scipy.linalg import expm
+
+    m, eps, dt_force = 4, 0.05, 0.3
     a = _stable_generator(m, seed=3)
-    e_mat = expm(0.3 * a)
-    rng = np.random.default_rng(4)
-    c = rng.standard_normal((m, m)) + 1j * rng.standard_normal((m, m))
-    q = c @ c.conj().T
-    assert_allclose(
-        _discrete_lyapunov_eig(e_mat, q),
-        solve_discrete_lyapunov(e_mat, q),
-        atol=1e-10,
-    )
-
-    # predicted_forced_variance vs a long kicked simulation with
-    # pre-kick sampling (no background).
-    eps, dt_force, n = 0.05, 0.3, 200_000
-    p, _ = np.linalg.qr(rng.standard_normal((m, 2)))
-    e_f = expm(dt_force * a)
-    x = np.zeros(m, dtype=complex)
-    acc, rng2 = 0.0, np.random.default_rng(5)
-    for _ in range(n):
-        acc += float(np.sum(np.abs(p.conj().T @ x) ** 2))  # pre-kick
-        x = e_f @ (x + eps * (p @ _cn_noise(rng2, 2)))
-    var_pred = predicted_forced_variance(a, p, eps, dt_force)
-    assert np.isclose(acc / n, var_pred, rtol=0.05), (acc / n, var_pred)
+    p, _ = np.linalg.qr(np.random.default_rng(4).standard_normal((m, 2)))
+    e_mat = expm(dt_force * a)
+    kicked, want = p.astype(complex), 0.0
+    for _ in range(200):  # |E|^400 is below 1e-50
+        kicked = e_mat @ kicked
+        want += eps**2 * float(np.sum(np.abs(p.conj().T @ kicked) ** 2))
+    got = predicted_forced_variance(a, p, eps, dt_force)
+    assert_allclose(got, want, rtol=1e-12)
 
     # Unstable A is rejected.
     try:

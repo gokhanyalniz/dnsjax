@@ -15,7 +15,8 @@ written by hand with NumPy (no solver), covering:
   for blocks of one record and blocks larger than the stream, with a
   seam on a block boundary and a truncated trailing record, capped or
   not; a ``t_min`` / ``t_max`` window is the same records inside it;
-  an empty window and a re-run segment inside the window are refused;
+  an empty window is refused, and of a stretch a resume went back over
+  the later run's records are kept;
 - the ``MIN_FORMAT_VERSION`` reject of an older sidecar;
 - ``mean_profile``: laminar-profile addition, tilt projection, and
   the ``t_min`` transient cut;
@@ -134,9 +135,9 @@ def test_read_probes_paths_and_values() -> None:
 
 
 def test_read_probes_truncated_and_nonmonotonic() -> None:
-    """A partial trailing record is dropped; overlapping timestamps warn.
+    """Two drops, each noted: a partial record, and what a resume redid.
 
-    Overlapping timestamps (a resumed re-run) only warn.
+    Where the times go back, the later run's records stand.
     """
     with tempfile.TemporaryDirectory() as tmp:
         _write_stream(tmp, np.array([0.0, 0.01, 0.005]), truncate_bytes=100)

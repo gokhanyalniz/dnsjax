@@ -19,17 +19,20 @@ import _repo  # noqa: F401 -- the core suite's helpers
 from _cuda_lowering import cli
 
 CASES: dict[str, dict] = {
-    "dean": {"phys": {"re": 100.0}, "geo": {"eta": 0.5}},
+    "dean": {"kernels": 6, "phys": {"re": 100.0}, "geo": {"eta": 0.5}},
     "curved-pipe": {
+        "kernels": 9,
         "phys": {"re": 1800.0},
         "geo": {"lx": 5.0, "curvature": 0.3},
         "schemes": ("iterative-cn",),
     },
     "viscoelastic-dean": {
+        "kernels": 9,
         "phys": {"wi": 20.0, "el": 20.0},
         "geo": {"lx": 5.0},
     },
     "viscoelastic-pipe": {
+        "kernels": 12,
         "phys": {"wi": 20.0, "el": 0.02},
         "geo": {"lx": 5.0},
     },

@@ -44,6 +44,8 @@ singletons, `$\kappa$` among them, are captured at import.
     directed outward and returns along the walls, the solution is
     symmetric about the `$\theta = 0$` plane, and the flux under a
     fixed pressure gradient is *reduced* against the straight pipe.
+    The driving inferred from such a state (``_applied_driving``)
+    accounts for the measured rate of its mean momentum.
 
 Usage::
 
@@ -159,7 +161,7 @@ def _check_metric(kappa: float) -> str:
             err = float(np.abs(got - want).max())
             if want:
                 worst_nb = max(worst_nb, err)
-            elif k < n_true and abs(int(m_vals[k])) != abs(int(m_vals[j])):
+            else:
                 worst_zero = max(worst_zero, err)
         # the top mode must LEAVE the set, not wrap to -M
         if int(m_vals[j]) == int(m_vals[top]):
@@ -293,7 +295,7 @@ def _check_continuity(kappa: float, tol: float = 1e-9) -> str:
     # bounded by the accepted iterate's distance from the fixed point.
     # Measured: 2.3, 2.1 and 2.4 times the tolerance at 1e-6, 1e-9 and
     # 1e-12 (kappa = 0.055, nr = 24).
-    assert rel < 1e4 * tol + 1e-15, (
+    assert rel < 30 * tol, (
         f"continuity residual {rel:.2e} at tolerance {tol:.0e}"
     )
     return f"tol={tol:.0e} err={err:.1e} -> relative divergence {rel:.2e}"
@@ -327,7 +329,11 @@ def _check_dealias(kappa: float, variant: str, out: str) -> str:
 
 
 def _check_dean(kappa: float) -> str:
-    """Steady-state structure at a Dean number where it is unambiguous."""
+    """The structure at a Dean number where it is unambiguous.
+
+    After 60 time units the mean momentum changes at 1e-3 of the driving,
+    which the inferred driving has to account for.
+    """
     _configure(
         kappa,
         phys={
@@ -340,6 +346,7 @@ def _check_dean(kappa: float) -> str:
     )
     import dnsjax_lab.flows.wall_bounded.curved_pipe as cp
     import numpy as np
+    from jax import numpy as jnp
 
     from dnsjax.harmonics import complex_harmonics
     from dnsjax.operators import pad_harmonics
@@ -347,6 +354,23 @@ def _check_dean(kappa: float) -> str:
     from dnsjax.sharding import sharding
 
     s, err, _nc = _steps(cp, cp.to_solver_basis(cp.init_state()), 6000)
+
+    # The driving a held flux would need, inferred on this state, against
+    # the constant one: they differ by the mean momentum's own rate, a
+    # centred difference over two steps.  With FORCE_S unset the inference
+    # finds what is needed beside the constant already in the RHS.
+    after, _, _ = _steps(cp, jnp.array(s), 1)
+    last, _, _ = _steps(cp, jnp.array(after), 1)
+    applied, cp.FORCE_S = cp.FORCE_S, 0.0
+    short = float(cp._applied_driving(after, cp.fourier, cp.flow))
+    cp.FORCE_S = applied
+    means = [
+        2 * np.asarray(cp.flow.y_weights) @ np.asarray(q)[0, :, 0, 0].real
+        for q in (s, last)
+    ]
+    rate = (means[1] - means[0]) / (2 * params.step.dt)
+    off = abs(rate + short) / applied
+    assert off < 1e-6, f"the inferred driving is off by {off:.1e}"
     u = np.asarray(cp.from_solver_basis(s))
     stats = cp.get_stats(cp.from_solver_basis(s))
     rs = np.asarray(cp.flow.rs)
@@ -385,7 +409,8 @@ def _check_dean(kappa: float) -> str:
         f"De={params.phys.re * np.sqrt(kappa):.0f}: max u_s at "
         f"r={rs[i_r]:.2f}, theta={np.degrees(th[i_th]):.0f} deg (outer "
         f"wall); core u_r {outward:+.3f} out / {inward:+.3f} in; "
-        f"Ub={bulk:.4f} < 0.5; symmetry {sym:.1e}"
+        f"Ub={bulk:.4f} < 0.5; symmetry {sym:.1e}; inferred driving "
+        f"off by {off:.1e} at a rate of {rate / applied:.1e}"
     )
 
 
@@ -430,6 +455,9 @@ def _run_case(case: tuple[str, str, list[str]], kappa: float, tmp: str):
 
 def main(only: str | None, kappa: float) -> int:
     cases = [c for c in CASES if not only or only in c[0] or only == c[1]]
+    if not cases:
+        print(f"--only {only}: no such case or check", file=sys.stderr)
+        return 2
     with tempfile.TemporaryDirectory() as tmp:
         with ThreadPoolExecutor(JOBS) as pool:
             done = list(pool.map(lambda c: _run_case(c, kappa, tmp), cases))
@@ -446,7 +474,9 @@ def main(only: str | None, kappa: float) -> int:
             def gap(v: str) -> float:
                 return float(np.abs(rhs[v] - ref).max() / np.abs(ref).max())
 
-            ok = gap("on") < DEALIAS_TOL
+            # Without the padding the error must show, or the state holds
+            # nothing for it to remove.
+            ok = gap("on") < DEALIAS_TOL and gap("off") > 1e-9
             print(
                 f"  {'PASS' if ok else 'FAIL'}  dealiasing: RHS vs the "
                 f"reference grid {gap('on'):.1e} with the curvature "
@@ -454,7 +484,8 @@ def main(only: str | None, kappa: float) -> int:
             )
             passed += ok
             if not ok:
-                failures.append(("dealiasing", f"{gap('on'):.2e}"))
+                gaps = f"{gap('on'):.2e} on, {gap('off'):.2e} off"
+                failures.append(("dealiasing", gaps))
     return report(passed, failures)
 
 

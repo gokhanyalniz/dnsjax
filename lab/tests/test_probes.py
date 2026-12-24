@@ -568,7 +568,9 @@ def test_mpi_pipe_probes_vs_snapshot() -> None:
 
 
 def test_mpi_random_probes_np2() -> None:
-    """A random-IC run on 2 MPI processes probes the second shard's mode."""
+    """Two MPI processes probe each shard's modes as in the snapshots."""
+    from dnsjax.analysis import read_state
+
     with tempfile.TemporaryDirectory() as tmp:
         _run_solver(
             Path(tmp),
@@ -597,9 +599,24 @@ def test_mpi_random_probes_np2() -> None:
             ],
         )
         data = read_probes(tmp)
-        assert np.isfinite(data.u).all()
-        for k, (i2, i3) in enumerate(data.modes.tolist()):
-            assert np.abs(data.u[:, k]).max() > 0, f"mode ({i2},{i3})"
+        snapshots = sorted(Path(tmp).glob("state*.tar"))
+        assert len(snapshots) == 2, snapshots
+        for sample, path in zip((0, -1), snapshots, strict=True):
+            spec = read_state(
+                path, return_physical=False, return_spectral=True
+            ).spectral
+            for k, (i2, i3) in enumerate(data.modes.tolist()):
+                column = np.stack([c[:, i2, i3] for c in spec])
+                # The start leaves the mean alone; the flow moves it.
+                if sample or (i2, i3) != (0, 0):
+                    assert np.abs(column).max() > 0, f"mode ({i2},{i3})"
+                assert_allclose(
+                    data.u[sample, k],
+                    column,
+                    rtol=0,
+                    atol=1e-14,
+                    err_msg=f"{path.name}, mode ({i2},{i3})",
+                )
         assert np.isfinite(re_tau(data))
 
 

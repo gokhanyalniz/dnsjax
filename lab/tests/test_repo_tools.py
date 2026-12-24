@@ -545,7 +545,8 @@ def test_release() -> None:
         more = tar("y.tar", "a.py", "d/b.py", "lab/c.py")
         out = run(REPO, tool, "files", sdist, more, status=1)
         assert "only in the archive: lab/c.py" in out, out
-        run(REPO, tool, "cut", "0.0.0", "--date", "tomorrow", status=2)
+        out = run(REPO, tool, "cut", "0.0.0", "--date", "tomorrow", status=2)
+        assert "argument --date: invalid" in out, out
     sys.path.insert(0, str(REPO / RELEASE))
     from prepare_release import strip_pyproject
     from pypi_readme import plain_math

@@ -1168,9 +1168,15 @@ def test_build_twin() -> None:
         assert result.returncode == 0 and not tree.exists()
         assert "m0001" in result.stdout
         # Range-checked by the driver's own model, at build time.
-        for bad in (["--wall-smoothness", "1.5"], ["--re-tau", "0"]):
-            result = run_live([*build_args, *bad, "--dry-run"], cwd=_REPO)
-            assert result.returncode != 0 and not tree.exists(), bad
+        for option, value, field in (
+            ("--wall-smoothness", "1.5", "wall_smoothness"),
+            ("--re-tau", "0", "re_tau"),
+        ):
+            bad = [*build_args, option, value, "--dry-run"]
+            result = run_live(bad, cwd=_REPO)
+            assert result.returncode != 0 and not tree.exists(), option
+            said = result.stdout + result.stderr
+            assert "TwinParams" in said and field in said, (option, said)
 
         result = run_live(build_args, cwd=_REPO)
         assert result.returncode == 0
@@ -1670,7 +1676,13 @@ def test_calibration_fit() -> None:
 
     mu, a_0, grid, _ = fit_mu([member(t), member(t)], target, w)
     assert_allclose(a_0, 1.0 / np.sqrt(1.8), rtol=1e-12)
-    assert 0.33 < mu < 0.4 and np.array_equal(grid, t), mu
+    # Over the fitted band the overlap is not yet 1, and the slope of
+    # ln(1 - A) there is the band's own.
+    overlap = 1.0 / np.sqrt(1.0 + 0.8 * np.exp(-0.4 * t))
+    band = (overlap >= 0.5) & (overlap <= 0.98)
+    want = -np.polyfit(t[band], np.log(1.0 - overlap[band]), 1)[0]
+    assert_allclose(mu, want, rtol=1e-9)
+    assert np.array_equal(grid, t)
     for times in (2.0 * t, t[:-3]):
         try:
             fit_mu([member(t), member(times)], target, w)

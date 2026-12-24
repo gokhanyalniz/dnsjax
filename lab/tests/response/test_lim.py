@@ -20,8 +20,8 @@ operator bundle comes from a real transient-growth
    lifting basis coordinates through a real operator bundle;
    ``identify_lim`` recovers a synthetic generator from a noiseless
    stream (to 1e-6, ``demean=False``), and the CLI, demeaning an OU
-   stream of the restricted reference generator, writes
-   ``G_id ~= G_ref`` (within 25 %).
+   stream of the restricted reference generator, writes a ``G_id``
+   that departs from ``G_ref`` by less than a fifth of the growth.
 4. **projected_fluctuations units**: ``t_min`` cut, demeaning, the
    projection on a complex basis, and the non-uniform-sample
    rejection.
@@ -386,8 +386,11 @@ def test_identify_lim_files_and_cli() -> None:
         with np.load(out) as z:
             assert z["G_id"].shape == z["G_ref"].shape == z["t_grid"].shape
             assert bool(z["stable"])
-            rel = np.max(np.abs(z["G_id"] - z["G_ref"]) / z["G_ref"])
-            assert rel < 0.25, rel
+            # G_ref rises by 2 % only, so the error is measured against
+            # that rise: 0.005 to 0.13 over six seeds, 1 for G_id = 1.
+            err = np.max(np.abs(z["G_id"] - z["G_ref"]))
+            rel = err / (np.max(z["G_ref"]) - 1.0)
+            assert rel < 0.2, rel
 
 
 # ── Runner ───────────────────────────────────────────────────────────

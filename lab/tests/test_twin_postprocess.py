@@ -108,6 +108,7 @@ import numpy as np  # noqa: E402
 from _live import run_live  # noqa: E402
 from dnsjax_lab.analysis.twin import (  # noqa: E402
     bin_energies,
+    integrate_y,
     read_dat,
     read_twin,
     read_twin_ybudget,
@@ -456,9 +457,17 @@ def test_guards() -> None:
     # Pre-existing output is refused rather than appended to, and
     # --recon.overwrite replaces it.
     assert "already holds twin.dat" in _recon(member, expect=1)
+    before = {
+        p.name: p.read_bytes()
+        for p in (member / "recon").iterdir()
+        if p.suffix in (".dat", ".bin")
+    }
+    assert "twin.dat" in before and "twin_yspectra.bin" in before
     assert "replacing existing output" in _recon(
         member, ["--recon.overwrite", "True"]
     )
+    for name, content in before.items():
+        assert (member / "recon" / name).read_bytes() == content, name
 
     # The run directory itself is never a legal target.
     assert "the run directory itself" in _recon(
@@ -604,6 +613,36 @@ def test_member_check() -> None:
     records["e_x"][1] *= 1.001
     records.tofile(altered / "twin_yspectra.bin")
     assert len(_consistency_failures(altered)) >= 2
+
+
+def test_member_check_balance() -> None:
+    """The budget must add up to the energy's rate, with its sign.
+
+    The balance of these grids does not close, so the energy of a copy
+    is replaced by one that moves at the recorded budget's own sum.
+    """
+    member = _SESSION / "balanced"
+    shutil.copytree(
+        _MEMBERS["plain"], member, ignore=shutil.ignore_patterns("recon*")
+    )
+    data = read_twin_ybudget(member)
+    assert data.t.size == 5  # the middle one has two neighbours a side
+    rate = sum(
+        integrate_y(data, f"{term}_x")[2].sum()
+        for term in ("P_U", "P_r", "T_ref", "T_self", "V", "Wp")
+    )
+    path = member / "twin.dat"
+    lines = path.read_text().splitlines()
+    column = lines[0].lstrip("#").split().index("E_d")
+    for sign, closes in ((1, True), (-1, False)):
+        rows = [line.split() for line in lines[1:]]
+        for k, row in enumerate(rows):
+            row[column] = repr(float(1.0 + sign * rate * k * DT))
+        path.write_text(
+            "\n".join([lines[0], *(" ".join(row) for row in rows)]) + "\n"
+        )
+        failed = any("balance" in f for f in _consistency_failures(member))
+        assert failed != closes, (sign, failed)
 
 
 def test_member_check_empty_streams() -> None:

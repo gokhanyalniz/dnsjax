@@ -25,6 +25,7 @@ Run as a script::
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 
@@ -340,7 +341,8 @@ def case_entry_smoke() -> None:
     )
     twin_flags = {f"--twin.{name}" for name in r.stdout.split()}
     r = run("--help", module="dnsjax_lab.twin")
-    missing = sorted(f for f in twin_flags if f not in r.stdout)
+    # Whole names: one flag may begin with another.
+    missing = sorted(twin_flags - set(re.findall(r"--twin\.\w+", r.stdout)))
     check(
         r.returncode == 0 and twin_flags and not missing,
         "dnsjax-twin --help lists every [twin] field",

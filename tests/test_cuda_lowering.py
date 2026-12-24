@@ -16,9 +16,14 @@ from __future__ import annotations
 from _cuda_lowering import cli
 
 CASES: dict[str, dict] = {
-    "plane-couette": {"phys": {"re": 400.0}, "geo": {"lx": 6.0, "lz": 3.0}},
-    "pipe": {"phys": {"re": 1800.0}, "geo": {"lx": 5.0}},
+    "plane-couette": {
+        "kernels": 6,
+        "phys": {"re": 400.0},
+        "geo": {"lx": 6.0, "lz": 3.0},
+    },
+    "pipe": {"kernels": 9, "phys": {"re": 1800.0}, "geo": {"lx": 5.0}},
     "taylor-couette": {
+        "kernels": 6,
         "phys": {"re1": 100.0, "re2": 0.0},
         "geo": {"eta": 0.5},
     },

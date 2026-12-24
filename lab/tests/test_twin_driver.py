@@ -20,8 +20,7 @@ scope, in temporary member directories:
    member's ``parent_it``, from which ``probes.bin``'s cadence counts.
 2. Off-phase parent: a member harvested from a snapshot whose ``it``
    is not a multiple of the sample cadence still records on its own
-   uniform relative grid -- the four streams whose gates are separate,
-   from one launch.
+   uniform relative grid: four streams, from one launch.
 3. ``twin.e0 = 0``: the partner is an exact copy stepped by the same
    jitted stepper, so every ``E_d`` row is exactly zero and, with the
    three per-state streams on, each ``*_twin.dat`` is byte-identical
@@ -208,9 +207,10 @@ PARENT = _SESSION / "parent.tar"
 PARENT_FORCED = _SESSION / "parent_forced.tar"
 #: The same state three steps on the clock, so its ``it`` is *not* a
 #: multiple of the cadences the tests use.  Everything else here
-#: harvests a parent at ``PARENT_IT = 100``, which every cadence
-#: divides, and a run from such a parent cannot tell member-counted
-#: cadences from absolute ones (:func:`test_offphase_parent_grid`).
+#: harvests a parent at ``PARENT_IT = 100``, which their
+#: cadences divide, and a run from such a parent cannot tell
+#: member-counted cadences from absolute ones
+#: (:func:`test_offphase_parent_grid`).
 PARENT_OFFPHASE = _SESSION / "parent_offphase.tar"
 OFFPHASE_STEPS = 3
 
@@ -944,15 +944,26 @@ def test_cubes_and_lowres() -> None:
                 *extra,
             ],
         )
-        assert read_twin_spectra3d(member).it.tolist() == [
-            PARENT_IT + k for k in (0, 2, 4, 6, 8)
-        ]
+        steps = [PARENT_IT + k for k in (0, 2, 4, 6, 8)]
+        for read in (
+            read_twin_spectra3d,
+            read_twin_spectra3d_ref,
+            read_twin_budget3d,
+        ):
+            assert read(member).it.tolist() == steps, read.__name__
+        for name, cadence in (("lowres_delta", 2), ("lowres", 3)):
+            files = (member / name).iterdir()
+            got = sorted(int(p.stem.rsplit("_", 1)[1]) for p in files)
+            want = [PARENT_IT + k for k in range(0, 9, cadence)]
+            assert got == want, (name, got)
 
     # e0 = 0: an exact copy, so every difference output is exactly 0.
     with tempfile.TemporaryDirectory() as tmp:
         member = Path(tmp)
         _run_twin(member, [*_twin_args(1.02, e0=0.0), *extra])
-        assert not np.any(read_twin_spectra3d(member)["e_u"])
+        for read in (read_twin_spectra3d, read_twin_budget3d):
+            cubes = read(member).fields
+            assert not any(np.any(c) for c in cubes.values()), read.__name__
         assert np.any(read_twin_spectra3d_ref(member)["r_u"])
         for path in (member / "lowres_delta").iterdir():
             st = read_state(path, return_physical=False, return_spectral=True)
@@ -1024,7 +1035,11 @@ def test_nan_guard_exit3() -> None:
             ],
             expect=3,
         )
-        _expect_error(result, "FATAL: non-finite")
+        _expect_error(result, "FATAL: non-finite diagnostic in twin.dat: E_d")
+        assert (result.stdout + result.stderr).count("FATAL") == 1
+        # The state that blew up is not written.
+        states = sorted(p.name for p in Path(tmp).glob("state*.tar"))
+        assert states == ["state00000.tar", "state00000_twin.tar"], states
     print("non-finite guard (exit 3): OK")
 
 

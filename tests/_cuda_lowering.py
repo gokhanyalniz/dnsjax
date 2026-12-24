@@ -10,7 +10,8 @@ picks there.  This lowers the step program a run calls, with the
 ``fourier`` and ``flow`` singletons as arguments, to StableHLO for
 ``cuda`` with every one of those chosen, the Triton kernels compiled to
 their GPU form on the way.  Per case, scheme and mesh, the plain and the
-measured step must both lower and both hold Triton kernels.  An
+measured step must both lower and hold the case's number of Triton
+kernels.  An
 operation that JAX cannot lower for the platform, a kernel the Triton
 lowering refuses and a sharding that does not type-check on the Explicit
 mesh each fail here.  Nothing is compiled past StableHLO or executed, so
@@ -28,8 +29,9 @@ platform.
 
 Each combination needs its own process: the parameter singletons, the
 mesh and the stored factors are fixed at import.  A case is the system
-(its name), its ``phys`` / ``geo`` overrides and, for a flow that
-refuses one of :data:`SCHEMES`, the ``schemes`` it takes.
+(its name), its ``phys`` / ``geo`` overrides, the ``kernels`` in the
+program of its iterative-cn step (cnab2's holds twice as many) and, for a
+flow that refuses one of :data:`SCHEMES`, the ``schemes`` it takes.
 """
 
 from __future__ import annotations
@@ -149,7 +151,12 @@ def _worker(case: dict, system: str, scheme: str, mesh: tuple) -> None:
         finally:
             sharding.mesh = host_mesh
         kernels = text.count(KERNEL)
-        assert kernels, f"{name}{suffix}: no Triton kernel in the program"
+        # Each corrector pass, the predictor's own included, solves every
+        # system by the kernel: one that fell back would leave fewer.
+        want = case["kernels"] * (2 if scheme == "cnab2" else 1)
+        assert kernels == want, (
+            f"{name}{suffix}: {kernels} Triton kernels, not {want}"
+        )
         ffts = len(re.findall(r"= \"?stablehlo\.fft\b", text))
         print(f"RESULT {name}{suffix}: {kernels} kernels, {ffts} FFTs")
 

@@ -6,7 +6,7 @@ guards -- on one plane-Couette configuration with no driving knob set.
 This script guards the *physics* of the difference-field budget
 (:mod:`dnsjax_lab.twin.diagnostics`) where that one cannot reach: on
 plane-Poiseuille, and with the mean-mode driving constraints active.
-Three code paths reach a twin run only through these configurations --
+Three code paths reach the closure only through these configurations --
 the moving frame ``phys.u_grid = 2/3`` (whose cancellation the
 "Frame invariance" note argues but does not measure), a *curved* base
 flow inside ``rU`` (plane-Couette's ``dU/dy`` is constant), and an
@@ -459,6 +459,11 @@ MIN_SAMPLES = 15
 # ── The wall-normal-resolved budget on the same ladder ───────────────
 
 
+def _worst(a: float, b: float) -> float:
+    """The larger of two residuals; ``nan``, which ``max`` may drop, wins."""
+    return float(np.maximum(a, b))
+
+
 def _yresolved(member: Path) -> dict[str, float]:
     r"""Relate ``twin_ybudget.bin`` to ``twin_budget.dat``.
 
@@ -496,6 +501,7 @@ def _yresolved(member: Path) -> dict[str, float]:
     t_b = np.round(budget["t"], 10)
     index = {t: i for i, t in enumerate(t_b)}
     out = dict.fromkeys(["P_exact", "V_exact", "pi_flux", "T_bins"], 0.0)
+    assert data.t.size > 1, "no (y, k) budget sample past the start"
 
     def bins(name: str, k: int) -> np.ndarray:
         x0 = integrate_y(data, f"{name}_x0")[k]
@@ -512,34 +518,29 @@ def _yresolved(member: Path) -> dict[str, float]:
         )
 
     for k, t in enumerate(np.round(data.t, 10)):
-        i = index.get(t)
-        if i is None:  # the driver's unconditional final row
-            continue
+        i = index[t]  # one cadence, so every sample has its row
         v_sum = -integrate_y(data, "V_z")[k].sum()
         e_ref = max(abs(budget["eps_tot"][i]), 1e-300)
-        out["V_exact"] = max(
-            out["V_exact"], abs(v_sum - budget["eps_tot"][i]) / e_ref
-        )
+        off = abs(v_sum - budget["eps_tot"][i]) / e_ref
+        out["V_exact"] = _worst(out["V_exact"], off)
 
         p_sum = (
             integrate_y(data, "P_U_x")[k].sum()
             + integrate_y(data, "P_r_x")[k].sum()
         )
-        out["P_exact"] = max(
-            out["P_exact"],
-            abs(p_sum - budget["P_tot"][i])
-            / max(abs(budget["P_tot"][i]), 1e-300),
-        )
+        p_ref = max(abs(budget["P_tot"][i]), 1e-300)
+        off = abs(p_sum - budget["P_tot"][i]) / p_ref
+        out["P_exact"] = _worst(out["P_exact"], off)
         want = transport_bins(i)
         got = bins("T_ref", k) + bins("T_self", k)
         scale = max(np.abs(want).max(), 1e-300)
-        out["T_bins"] = max(out["T_bins"], np.abs(got - want).max() / scale)
+        off = np.abs(got - want).max() / scale
+        out["T_bins"] = _worst(out["T_bins"], off)
 
         pi = np.abs(integrate_y(data, "Wp_x")[k])
         visc = np.abs(integrate_y(data, "V_x")[k])
-        out["pi_flux"] = max(
-            out["pi_flux"], pi.max() / max(visc.max(), 1e-300)
-        )
+        off = pi.max() / max(visc.max(), 1e-300)
+        out["pi_flux"] = _worst(out["pi_flux"], off)
     return out
 
 
@@ -599,7 +600,7 @@ def run_config(cfg: dict, args: argparse.Namespace) -> str | None:
             for seed in seeds:
                 resid, yres = _measure(cfg, ny, root, seed, spin, horizon)
                 for name, value in resid.components.items():
-                    worst[name] = max(worst.get(name, 0.0), value)
+                    worst[name] = _worst(worst.get(name, 0.0), value)
                 comp = resid.components
                 print(
                     f"  ny={ny:3d} seed={seed}  "
@@ -609,7 +610,7 @@ def run_config(cfg: dict, args: argparse.Namespace) -> str | None:
                     flush=True,
                 )
                 for name, value in yres.items():
-                    worst[name] = max(worst.get(name, 0.0), value)
+                    worst[name] = _worst(worst.get(name, 0.0), value)
                 print(
                     "           (y,k): "
                     + " ".join(f"{k}={yres[k]:.2e}" for k in sorted(yres)),

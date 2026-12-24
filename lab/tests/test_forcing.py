@@ -494,6 +494,14 @@ def test_profile_bundle_validation() -> None:
                 profiles_5_0=arr,
                 profiles_3_1=arr,
             ),
+            # The solver's own basis: the shape and the grid are right.
+            "holds profiles in components": dict(
+                system="plane-poiseuille",
+                code_grid=good_grid,
+                component_labels=np.asarray(["u_z", "u_+", "u_-"]),
+                profiles_5_0=arr,
+                profiles_3_1=arr,
+            ),
             "profiles_3_1": dict(  # missing forced-mode key
                 system="plane-poiseuille",
                 code_grid=good_grid,

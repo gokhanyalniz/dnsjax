@@ -324,14 +324,6 @@ def test_validate_hook() -> None:
 # ── Wall-normal-resolved spectra and budget ──────────────────────────
 
 
-def _fold(a: np.ndarray) -> np.ndarray:
-    """Host-side ``_fold_kz`` on a stripped ``k_z`` axis."""
-    npos = params.res.nz // 2
-    out = a[..., :npos].copy()
-    out[..., 1:] += a[..., npos:][..., ::-1]
-    return out
-
-
 def test_marginal_bins_need_even_nz() -> None:
     r"""``marginal_bin_counts`` refuses an odd ``res.nz``.
 
@@ -452,7 +444,7 @@ def test_yspectra_fold_is_two_sided() -> None:
     unfolded = (0.5 * np.abs(half) ** 2 * km[None, None, None, :] / vf).sum(
         axis=3
     )
-    naive = _fold(unfolded) * 0 + unfolded[..., :npos]
+    naive = unfolded[..., :npos]
     rel = np.abs(naive - ref_x).max() / ref_x.max()
     assert rel > 0.1, f"the unfolded marginal is not visibly wrong ({rel:.1e})"
     print(f"fold == two-sided marginal (unfolded is {rel:.0%} off): OK")

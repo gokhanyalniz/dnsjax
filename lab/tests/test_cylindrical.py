@@ -1,6 +1,6 @@
 r"""The forcing kick's carried slots, on the pipe geometry.
 
-The lab's part of ``tests/test_cylindrical.py``, whose case 8b pins a
+The lab's part of ``tests/test_cylindrical.py``, whose case 7 pins a
 kick's share of the two carried spin-quad differences on columns it
 builds itself.  Here a ``[force]`` kick's forcer builds them column by
 column (``StochasticForcer._carried_kick``: ``column_differences`` over

@@ -193,6 +193,7 @@ def test_harvest_build_and_aggregate() -> None:
     with tempfile.TemporaryDirectory() as tmpname:
         tmp = Path(tmpname)
         tree = _build_tree(tmp)
+        vec = np.load(tmp / "vec.npy")
 
         with open(tree / "members.json") as f:
             spec = json.load(f)
@@ -213,11 +214,18 @@ def test_harvest_build_and_aggregate() -> None:
             plus, t_p, _ = load_snapshot(tree / f"m{k:04d}_p" / "seed.tar")
             minus, t_m, _ = load_snapshot(tree / f"m{k:04d}_m" / "seed.tar")
             assert t_p == t_m == parent_t
-            assert_allclose(
-                np.asarray(plus) - parent,
-                -(np.asarray(minus) - parent),
-                atol=0,
-            )
+            kick = np.asarray(plus) - parent
+            assert_allclose(kick, -(np.asarray(minus) - parent), atol=0)
+            # Along the injected profile, in its own mode and nowhere else.
+            injected = kick[:, :, 3, 0]
+            along = np.vdot(vec, injected) / np.vdot(vec, vec)
+            off = np.abs(injected - along * vec).max()
+            assert abs(along) > 0 and off < 1e-12, (abs(along), off)
+            # The plane kx = 0 stores the conjugate partner too.
+            partner = kick[:, :, kick.shape[2] - 3, 0]
+            assert_allclose(partner, injected.conj(), atol=0)
+            kick[:, :, [3, -3], 0] = 0.0
+            assert not kick.any()
             toml = (tree / f"m{k:04d}_p" / "parameters.toml").read_text()
             assert "[probes]" in toml
             assert 'modes = "3,0"' in toml

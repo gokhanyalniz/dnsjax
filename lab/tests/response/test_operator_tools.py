@@ -160,13 +160,24 @@ def test_growth_curves() -> None:
     else:
         raise AssertionError("a NaN operator gave a growth curve")
 
-    # Input response of an eigenvector: exp(2 Re(lambda) t); the
-    # envelope bounds it.
+    # Input response of an eigenvector: exp(2 Re(lambda) t).
     r = ot.input_response_curve(
         np.diag([-1.0, -2.0]), np.array([0.0, 1.0]), ts
     )
     assert_allclose(r, np.exp(-4.0 * ts), rtol=1e-12)
-    assert np.all(r <= g + 1e-12)
+    # That of any other input, against the dense reference; the optimal
+    # one of a time reaches the envelope there and stays below elsewhere.
+    _, _, vh = np.linalg.svd(scipy_expm(ts[3] * a_mat))
+    for x in (np.array([0.3, 2.0j]), vh[0].conj()):
+        want = [
+            (np.linalg.norm(scipy_expm(t * a_mat) @ x) / np.linalg.norm(x))
+            ** 2
+            for t in ts
+        ]
+        r = ot.input_response_curve(a_mat, x, ts)
+        assert_allclose(r, want, rtol=1e-11)
+        assert np.all(r <= g * (1.0 + 1e-12))
+    assert_allclose(r[3], g[3], rtol=1e-11)
 
     try:
         ot.input_response_curve(a_mat, np.zeros(2), ts)

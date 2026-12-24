@@ -311,15 +311,17 @@ def test_capped_records_is_a_memory_map() -> None:
 
 def test_fadvise() -> None:
     """Readahead off at open; a throttled read's page span released."""
-    if not sio._FADVISE:
-        print("fadvise: skipped (no os.posix_fadvise here)")
-        return
     calls: list[tuple[int, int, int, int]] = []
-    real = os.posix_fadvise
+    names = ("posix_fadvise", "POSIX_FADV_RANDOM", "POSIX_FADV_DONTNEED")
+    before, had = {n: getattr(os, n, None) for n in names}, sio._FADVISE
+    real = before["posix_fadvise"]
+    if real is None:  # macOS: the calls are recorded without the system's
+        os.POSIX_FADV_RANDOM, os.POSIX_FADV_DONTNEED = 1, 4
+        sio._FADVISE = True
 
     def record(fd, offset, length, advice):
         calls.append((fd, offset, length, advice))
-        return real(fd, offset, length, advice)
+        return None if real is None else real(fd, offset, length, advice)
 
     random_, dontneed = os.POSIX_FADV_RANDOM, os.POSIX_FADV_DONTNEED
     with _stream() as (path, rec):
@@ -358,7 +360,12 @@ def test_fadvise() -> None:
             sio.CappedRecords(path, DTYPE)["a"][3]
             assert [c[1:] for c in calls] == [(0, 0, random_)]
         finally:
-            os.posix_fadvise = real
+            sio._FADVISE = had
+            for name, value in before.items():
+                if value is None:
+                    delattr(os, name)
+                else:
+                    setattr(os, name, value)
     print("fadvise: OK")
 
 

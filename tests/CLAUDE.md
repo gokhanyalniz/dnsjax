@@ -104,7 +104,8 @@ Stepping:
 
 Parameters, bootstrap, mesh, seeds:
 - `test_param_surface.py` (both suites: registry, surfaces and their
-  `--help`, the total-field axis), `test_bootstrap.py`,
+  `--help`, the total-field axis), the lab's `test_quasi_keplerian.py`
+  (its control parameters), `test_bootstrap.py`,
   `test_seeding.py` (both suites, `--unit-only`).
 - `test_device_grid.py` (`--unit-only`): the mesh across nodes, a
   simulated second host under `mpirun`.
@@ -124,8 +125,7 @@ Snapshots, resume, analysis:
 - `test_snapshot.py`, `test_resume.py` (the core half's
   `--unit-only`), `test_snapshot_export.py` (re-run after changing a
   primitive), `test_transient_growth.py` (`--fast`, `--published`), all both suites;
-  `test_snapshot_import.py`, `test_wedge.py` (`geo.m0`; the lab's
-  `test_quasi_keplerian.py` holds its flow's cases),
+  `test_snapshot_import.py`, `test_wedge.py` (`geo.m0`),
   `test_snapshot_info.py` (`dnsjax-info`, no JAX).
 - `test_lowres.py` (both suites: `[lowres]` files, the static
   pressure, the cube container); multi-process `[lowres]` writes: the
