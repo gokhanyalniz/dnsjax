@@ -287,17 +287,14 @@ class Distribution(BaseModel):
     (building the wrapper: ``docs/cpu-collectives.md``); with
     ``JAX_CPU_COLLECTIVES_IMPLEMENTATION`` set, that choice wins
     outright.  By how much MPI wins is a property of the target
-    machine's interconnect, so it is worth timing there (one
-    measurement: the :mod:`dnsjax.bootstrap` Design notes, "MPI
-    collectives on CPU").
+    machine's interconnect, so it is worth timing there.
 
     Selecting MPI also turns CPU async dispatch off, and the mesh opens
     its MPI communicators as it is built -- XLA's MPI backend cannot
     take a communicator request from a thread pool, and the failure is
     load-dependent rather than obvious
     (``bootstrap._select_cpu_collectives``,
-    ``sharding._warm_communicators``).  The measured gain already
-    includes the dispatch cost.  It applies to
+    ``sharding._warm_communicators``).  It applies to
     ``JAX_CPU_COLLECTIVES_IMPLEMENTATION=mpi`` as much as to the
     discovered choice: the two reach the same backend.
 
