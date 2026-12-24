@@ -58,9 +58,10 @@ plane by itself.</a>
   core; a package of your own adds flows, parameter fields and run-loop
   sections through entry points, without editing the solver
   ([Extending](https://github.com/gokhanyalniz/dnsjax/blob/main/README.md#extending)).
-- **Differentiable time steps** — `jax.grad` through a step, opt-in: a
-  fixed-count corrector replaces the one construct that reverse mode
-  cannot traverse, and the banded GPU kernel carries a custom adjoint
+- **Differentiable time steps** — forward mode through any step, and
+  `jax.grad`, opt-in: a fixed-count corrector replaces the one construct
+  that reverse mode cannot traverse. The banded GPU kernel has
+  derivatives of its own, in both modes and twice
   ([`docs/differentiability.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/differentiability.md)).
 - **Non-modal optimal growth built on the solver itself** — linear
   transient growth about an arbitrary wall-normal profile, reusing the
@@ -265,8 +266,8 @@ backs it.
 
 Each test runs on its own (`uv run python tests/test_cartesian.py`) or under
 `uv run pytest`. Several launch real multi-device runs under `mpirun`; none
-needs a GPU, and the GPU kernel is checked in interpret mode and by lowering it
-to CUDA. The suite's layout: [`tests/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/tests/README.md).
+needs a GPU: the GPU kernel's own source is executed on the CPU, and compiled
+for cards that are not at hand. The suite's layout: [`tests/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/tests/README.md).
 
 ## What's in the box
 

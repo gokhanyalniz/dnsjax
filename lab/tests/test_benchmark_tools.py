@@ -60,6 +60,7 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path[:0] = [str(SCRIPTS / "performance"), str(SCRIPTS / "diagnostics")]
 
 import gpu_run  # noqa: E402
+import gpu_tables  # noqa: E402
 import grad_probe  # noqa: E402
 import memory_budget  # noqa: E402
 import memory_watch  # noqa: E402
@@ -396,6 +397,53 @@ def test_kernel_scripts() -> None:
 
     assert times(2) == (1.0, 2.0) and times(0) == (1.0, 1.0)
     print("the kernel scripts: OK")
+
+
+def test_gpu_tables() -> None:
+    problem = {"system": "pipe", "n_streamwise": 64, "n_wall": 32}
+    problem |= {"n_spanwise": 64, "card": "x"}
+    problem |= {"precision": "double", "scheme": "cnab2"}
+
+    def run(arm: str, ms: float | None, mesh=(1, 1), purpose="time") -> dict:
+        got = {"status": "too big"}
+        if ms is not None:
+            got = {"status": "ok", "s_per_step": ms / 1e3, "s_per_rhs": 1.0}
+            got |= {"peak_gib": 3.0, "stepping_typical_gib": 2.0}
+        np0, np1 = mesh
+        got |= {"arm": arm, "purpose": purpose, "np0": np0, "np1": np1}
+        return dict.fromkeys(gpu_tables.COLUMNS, "") | problem | got
+
+    rows = [run("a", 10), run("a", 10.2), run("b", 5), run("b", 6)]
+    rows += [run("a", 99, purpose="memory"), run("c", None)]
+    rows += [run("a", 4, (2, 2)), run("d", 7) | {"status": "FAILED"}]
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / "records.csv"
+        with path.open("w", newline="") as f:
+            writer = csv.DictWriter(f, gpu_tables.COLUMNS)
+            writer.writeheader()
+            writer.writerows(rows)
+        code, said = _main(gpu_tables, str(path), "--reference", "b")
+        assert code == 0, said
+        path.write_text(path.read_text().replace("s_per_rhs", "other", 1))
+        code, refused = _main(gpu_tables, str(path))
+        assert "no column ['s_per_rhs']" in str(code) + refused, refused
+    lines = said.splitlines()
+    # Every run is in the mean but the one that sampled; a wide point says so.
+    assert any("| a | 10.1 | 10–10.2 (2) |" in x for x in lines), said
+    assert any("1.836 |" in x for x in lines if "| a |" in x), said
+    assert any("| b | 5.5\\* |" in x for x in lines), said
+    assert any(x.endswith("b: 5, 6 ms") for x in lines), said
+    assert any("| c | too big |" in x for x in lines), said
+    assert not any("| d |" in x for x in lines), said
+    # Four GPUs against the mean of one: 10.1 / 4, over 4.
+    assert any(x.endswith("| 4 | 2.52 | 0.63 |") for x in lines), said
+    # A table's rows have the cells of its head.
+    for i, x in enumerate(lines):
+        if x.startswith("|---"):
+            body = [y for y in lines[i + 1 :]]
+            body = body[: body.index("")]
+            assert {y.count("|") for y in body} == {lines[i - 1].count("|")}
+    print("gpu_tables: OK")
 
 
 def test_profile_stages() -> None:

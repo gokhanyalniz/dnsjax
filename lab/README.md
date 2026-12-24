@@ -52,6 +52,7 @@ of them changes how a simulation runs:
 | `banded_solve_profile.py` | GPU profile of the banded solve and its share of a step |
 | `kernel_ab.py` | the GPU kernels of the banded solve, and variants of one (tile, warps, trimmed factors, barriers), against each other on one GPU: solutions, solve and step time, memory; picks the fastest of a sweep; `--on-cpu` checks the solutions on a CPU |
 | `gpu_run.py` | the solver with a variant of the GPU kernel, for a set time of stepping, its device memory sampled; `node_benchmark.py` launches it as an arm |
+| `gpu_tables.py` | the docs' tables of GPU runs (time, memory, scaling over GPUs) from a CSV with a row per run |
 | `memory_budget.py` | per-rank memory of the step as run, or of its measured variant, on any layout, from XLA's buffer assignment, offline; `--gpu` compiles it for an NVIDIA GPU, without one, and reads the device memory; keeps the XLA dump on request |
 | `memory_peak.py` | what a compiled program holds at its memory peak, from an XLA dump: the buffers live there, the live memory at each transform batch, and the difference of two dumps, JAX-free |
 | `memory_watch.py` | per-node memory sampler for multi-process runs, with a summary of each node's peak and typical use, JAX-free |
