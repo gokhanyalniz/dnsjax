@@ -23,7 +23,8 @@ runs and nothing is timed:
 7. **``kernel_ab``**: what an arm's name sets, each kernel's fastest
    arm in a table, among those timed on every solve, and how far apart
    round-off can leave two arms' steps.  **``gpu_run``**: the memory line,
-   from samples, as ``node_benchmark`` reads it.
+   from samples, as ``node_benchmark`` reads it, and that only a run which
+   samples makes the kernel launches wait.
    **``banded_solve_profile``**: a pipe pass counts both its ``Hk``
    batches; it imports JAX, hence after the others.
 8. **``banded_solve_profile --cpu-smoke``** runs to its end in a process
@@ -386,6 +387,20 @@ def test_kernel_scripts() -> None:
     assert 1e-13 <= pinned < 1e-7, pinned
     free = kernel_ab.step_limit(1e-11, 0, 1e-5)
     assert 1e-5 < free < 1e-3, free
+
+    seen: list[str | None] = []
+    solver = SimpleNamespace(
+        run=None,
+        main=lambda _: seen.append(os.environ.get("CUDA_LAUNCH_BLOCKING")),
+    )
+    for flags in (["--sample-memory"], []):
+        with (
+            mock.patch.dict(sys.modules, {"dnsjax.__main__": solver}),
+            mock.patch.dict(os.environ),
+        ):
+            os.environ.pop("CUDA_LAUNCH_BLOCKING", None)
+            _main(gpu_run, *flags)
+    assert seen == ["1", None], seen
 
     held = iter([[1, 5 * GIB], [2, 9 * GIB], [3, 4 * GIB], None])
     sampler = gpu_run.Sampler(0.1, lambda: next(held))

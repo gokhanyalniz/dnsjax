@@ -19,11 +19,13 @@ in this process, which can then do what the command line cannot:
 
     both of the device whose peak is largest, the typical figure being the
     median.  The solver's own ``Peak device memory`` covers the whole run,
-    start-up included.  A step's work area is allocated for the step and
-    freed after it, so the samples see it come and go, and a use shorter
-    than their distance can pass between two.  The thread that samples
-    competes with the one that launches the steps: take no timing from
-    such a run.
+    start-up included.  XLA frees a step's work area once the step is
+    launched, for later work on the device runs after it, so that samples
+    between launches would miss the area while the device uses it.  Such a
+    run therefore sets ``CUDA_LAUNCH_BLOCKING=1`` (NVIDIA only), under which
+    each launch waits for its kernel.  A use shorter than the distance of
+    two samples can still pass between them.  Take no timing from such a
+    run.
 
 ``--step-seconds S``
     end the run once its clock has gone *S* seconds, by the solver's own
@@ -152,6 +154,8 @@ def main() -> int:
     ap.add_argument("--step-seconds", type=float, metavar="S")
     args, solver_args = ap.parse_known_args()
     solver_args = [a for a in solver_args if a != "--"]
+    if args.sample_memory:  # read when the driver starts, hence here
+        os.environ["CUDA_LAUNCH_BLOCKING"] = "1"
 
     # Nothing below imports a module that reads the parameters: the solver
     # sets them, and configures JAX, before it calls ``run``.
