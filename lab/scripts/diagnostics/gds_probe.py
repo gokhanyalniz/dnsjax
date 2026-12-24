@@ -28,15 +28,16 @@ Part B  the span-pattern benchmark: the solver layout's ownership
         pattern, which the I/O layout replaces (``nspans`` spans of
         ``span_bytes``, every ``stride``-th block -- ``stride`` is
         ``np1``), written and read by each engine.  Engines:
-        ``blocking`` (what ships), ``pwrite:D`` (queued pwrite at
-        queue depth D), ``contig`` (one whole-buffer call -- the
-        bandwidth ceiling this layout cannot reach), ``host``
-        (device->host copy per span + POSIX pwrite: the no-GDS host
-        fallback's staging), ``buffered`` (the host fallback's
-        buffered ``seek`` + ``write``, from a host buffer) and
-        ``posix`` (POSIX from an already-host buffer -- the
-        storage-only reference).  Every read is verified against the
-        written pattern, so a fast wrong answer cannot pass.
+        ``blocking`` (one call at a time, as the writer makes them),
+        ``pwrite:D`` (queued pwrite at queue depth D), ``contig`` (one
+        whole-buffer call -- the bandwidth ceiling this layout cannot
+        reach), ``host`` (device->host copy per span + POSIX pwrite: the
+        no-GDS host fallback's staging), ``buffered`` (the host
+        fallback's buffered ``seek`` + ``write``, from a host buffer) and
+        ``posix`` (POSIX from an already-host buffer -- the storage-only
+        reference).  Every read is verified against the
+        written pattern.  A wrong one, or a transfer that raises, here
+        or in Part C, ends the run with status 1.
 Part C  ``--end-to-end``: the real ``save_snapshot`` /
         ``load_snapshot`` at a real resolution and mesh, plus the slab
         census of the I/O layout and the write engine timed on its own
@@ -77,11 +78,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
-MB = 1 << 20
-GB = 1 << 30
+MIB = 1 << 20
+GIB = 1 << 30
 
 #: The random IC's seed for Part C's snapshot.  Fixed on purpose, like
 #: every seed in the benchmarks and diagnostics (``init.random_seed``
@@ -248,8 +250,15 @@ def _part_a(outdir: Path) -> dict:
         f"    bool(mode)                    {bool(mode)}   <- what a "
         "bare truth test would have seen"
     )
-    print(f"    _gds_available()              {driver and not_compat}")
-    if not driver:
+    live = have["cupy"] and driver and not_compat
+    print(f"    cupy imports                  {have['cupy']}")
+    print(f"    _gds_available()              {live}")
+    if not have["cupy"]:
+        print(
+            "    VERDICT: no cupy to wrap the device buffers with -> host "
+            "path."
+        )
+    elif not driver:
         print(
             "    VERDICT: no nvidia-fs, so kvikIO would run its compat "
             "shim, not GDS.\n             The host path is the right "
@@ -282,9 +291,10 @@ def _gds_engaged(path: Path, nbytes: int = 1 << 20) -> None:
         print(f"    skipped ({exc})")
         return
     before = _nvfs_counters()
-    buf = cp.ones(nbytes // 8, dtype=cp.float64)
     probe = path / "_gds_engagement_probe.bin"
     try:
+        # Raises where the node's GPUs are hidden from this process.
+        buf = cp.ones(nbytes // 8, dtype=cp.float64)
         with kvikio.CuFile(str(probe), "w") as f:
             f.write(buf)
         with kvikio.CuFile(str(probe), "r") as f:
@@ -383,6 +393,18 @@ def _set_kvikio_threads(n: int) -> str:
     return "FAILED (set KVIKIO_NTHREADS in the environment instead)"
 
 
+def _settle() -> None:
+    """Wait for CuPy's queued work: its copies and fills return early.
+
+    A kvikIO transfer is not ordered with CuPy's stream, so one started
+    before the fill or the copy it depends on is done could move, or be
+    overwritten by, the wrong bytes.
+    """
+    import cupy as cp
+
+    cp.cuda.get_current_stream().synchronize()
+
+
 def _run_write(engine, path, dev, host, offsets, span_elems, depth):
     """One timed write pass; returns seconds."""
     span_bytes = span_elems * 8
@@ -459,8 +481,11 @@ def _run_read(engine, path, dev, host, offsets, span_elems, depth):
     import numpy as np
 
     span_bytes = span_elems * 8
-    if engine in ("posix", "buffered", "host"):
+    if engine in ("posix", "buffered"):
         got = np.zeros_like(host)
+    else:
+        dev.fill(0)
+        _settle()
     t0 = time.perf_counter()
     if engine == "posix":
         fd = os.open(path, os.O_RDONLY)
@@ -488,12 +513,12 @@ def _run_read(engine, path, dev, host, offsets, span_elems, depth):
                     os.pread(fd, span_bytes, off), dtype=np.int64
                 )
                 dev[i * span_elems : (i + 1) * span_elems] = cp.asarray(chunk)
+            _settle()
         finally:
             os.close(fd)
     else:
         import kvikio
 
-        dev.fill(0)
         with kvikio.CuFile(str(path), "r") as f:
             if engine == "contig":
                 f.read(dev)
@@ -528,15 +553,16 @@ def _run_read(engine, path, dev, host, offsets, span_elems, depth):
     return sec, ok
 
 
-def _part_b(outdir: Path, args, have: dict) -> None:
+def _part_b(outdir: Path, args, have: dict) -> bool:
+    """Time every engine on every span pattern; whether all read right."""
+    right = True
     print("\n" + "=" * 72)
     print("PART B -- the span pattern, engine by engine")
     print("=" * 72)
-    print("  A device's snapshot bytes are `nspans` spans of `span` bytes,")
-    print("  every `stride`-th block of the file (stride = np1): the")
-    print("  sharded k_x axis is the file's fastest-varying one, so a")
-    print("  device owns a np1-th of every row.  See snapshot.py's")
-    print("  'I/O granularity' section.")
+    print("  In the solver layout a device's bytes are `nspans` spans of")
+    print("  `span` bytes, every `stride`-th block of the file (stride =")
+    print("  np1): k_x, the file's fastest axis, is sharded.  A snapshot")
+    print("  writes one slab per component instead (Part C).")
     engines = ["posix", "buffered"]
     if have.get("cupy"):
         engines.append("host")
@@ -556,25 +582,21 @@ def _part_b(outdir: Path, args, have: dict) -> None:
             raise SystemExit("span bytes must be a multiple of 8")
         for stride in (int(v) for v in args.strides.split(",") if v.strip()):
             nspans, file_bytes, offsets = _plan(
-                span_bytes, args.total_mb * MB, args.max_spans, stride
+                span_bytes, args.total_mb * MIB, args.max_spans, stride
             )
             vol = nspans * span_bytes
             print(
                 f"\n  span {span_bytes:>8} B   stride {stride}   "
-                f"{nspans} spans   {vol / MB:.1f} MiB   "
-                f"file {file_bytes / MB:.1f} MiB"
+                f"{nspans} spans   {vol / MIB:.1f} MiB   "
+                f"file {file_bytes / MIB:.1f} MiB"
             )
             host = _fill_host(nspans, span_bytes)
             dev = None
-            if have.get("cupy"):
-                import cupy as cp
-
-                dev = cp.asarray(host)
             span_elems = span_bytes // 8
             base_w = base_r = None
             print(
-                f"    {'engine':12} {'write':>10} {'GB/s':>8} "
-                f"{'us/span':>9}   {'read':>10} {'GB/s':>8} "
+                f"    {'engine':12} {'write':>10} {'GiB/s':>8} "
+                f"{'us/span':>9}   {'read':>10} {'GiB/s':>8} "
                 f"{'us/span':>9}  ok"
             )
             for eng in engines:
@@ -582,6 +604,12 @@ def _part_b(outdir: Path, args, have: dict) -> None:
                 if eng == "contig" and stride != 1:
                     continue  # not a layout this pattern can produce
                 offs = [0] if eng == "contig" else offsets
+                if have.get("cupy"):
+                    import cupy as cp
+
+                    # Afresh: a read that fails leaves it part-filled.
+                    dev = cp.asarray(host)
+                    _settle()
                 try:
                     tw = min(
                         _run_write(
@@ -589,41 +617,35 @@ def _part_b(outdir: Path, args, have: dict) -> None:
                         )
                         for _ in range(args.reps)
                     )
-                    _drop_cache(path)
-                    tr, ok = _run_read(
-                        eng, path, dev, host, offs, span_elems, depth
-                    )
-                    for _ in range(args.reps - 1):
+                    reads = []
+                    for _ in range(args.reps):
                         _drop_cache(path)
-                        tr = min(
-                            tr,
+                        reads.append(
                             _run_read(
-                                eng,
-                                path,
-                                dev,
-                                host,
-                                offs,
-                                span_elems,
-                                depth,
-                            )[0],
+                                eng, path, dev, host, offs, span_elems, depth
+                            )
                         )
+                    tr = min(sec for sec, _ in reads)
+                    ok = all(good for _, good in reads)
+                    right &= ok
                 except Exception as exc:
                     print(f"    {eng:12} FAILED {type(exc).__name__}: {exc}")
+                    right = False
                     continue
                 if eng == "blocking":
                     base_w, base_r = tw, tr
                 print(
                     f"    {eng:12} {tw * 1e3:9.2f}ms "
-                    f"{vol / tw / GB:8.2f} {tw / nspans * 1e6:9.2f}   "
-                    f"{tr * 1e3:9.2f}ms {vol / tr / GB:8.2f} "
+                    f"{vol / tw / GIB:8.2f} {tw / nspans * 1e6:9.2f}   "
+                    f"{tr * 1e3:9.2f}ms {vol / tr / GIB:8.2f} "
                     f"{tr / nspans * 1e6:9.2f}  {'OK' if ok else 'BAD'}"
                 )
             if base_w:
                 print(
-                    f"    (blocking = the shipped engine: "
-                    f"{base_w * 1e3:.2f} ms write / "
-                    f"{base_r * 1e3:.2f} ms read is what a queued engine "
-                    f"would improve on)"
+                    f"    (blocking, one call at a time as the snapshot "
+                    f"writer makes them: {base_w * 1e3:.2f} ms write / "
+                    f"{base_r * 1e3:.2f} ms read is what queueing would "
+                    f"improve on)"
                 )
             del host
             if dev is not None:
@@ -632,6 +654,7 @@ def _part_b(outdir: Path, args, have: dict) -> None:
 
                 cp.get_default_memory_pool().free_all_blocks()
     path.unlink(missing_ok=True)
+    return right
 
 
 # ── Part C: the real snapshot path ───────────────────────────────────
@@ -662,16 +685,16 @@ def _span_census(comp_shape) -> str:
     elems *= snap._n_components()
     mean = elems * itemsize / max(n, 1)
     return (
-        f"{n} slabs of {mean / MB:.2f} MiB mean "
+        f"{n} slabs of {mean / MIB:.2f} MiB mean "
         f"({n // max(ndev, 1)} per device; local buffer "
         f"{local[1]} x {local[2]} x {local[3]})"
     )
 
 
-def _reshard_bench(state, reps: int = 3) -> None:
+def _reshard_bench(state, reps: int = 3) -> bool:
     """Is the reshard bound by the fabric, or by how it is expressed?
 
-    Three numbers answer it:
+    Returns whether every route ran.  Three numbers answer the question:
 
     - the shipped path -- one jitted program, one mesh axis per leg;
     - the same two moves **eagerly** (a ``jax.device_put`` per leg),
@@ -681,6 +704,8 @@ def _reshard_bench(state, reps: int = 3) -> None:
     - a **raw device->device copy** of one shard, i.e. what the fabric
       can do.  If the shipped path is near it, there is nothing left
       to win here.
+
+    The rates are per device, each sending what it does not keep.
     """
     import jax
     from jax import numpy as jnp
@@ -692,7 +717,7 @@ def _reshard_bench(state, reps: int = 3) -> None:
 
     ndev = snap._n_devices()
     if ndev == 1:
-        return
+        return True
     nbytes = int(state.size) * state.dtype.itemsize
     a_true = state.shape[1]
     a_pad = snap._a_local(a_true, ndev) * ndev
@@ -702,35 +727,34 @@ def _reshard_bench(state, reps: int = 3) -> None:
     )
     pad_w = [(0, 0)] * state.ndim
     pad_w[1] = (0, a_pad - a_true)
-    # Each device keeps only the intersection of its old and new
-    # blocks, so 1 - 1/ndev of the state crosses the fabric.
-    crossing = nbytes * (1.0 - 1.0 / ndev)
+    # One leg per mesh axis (``snapshot._via_mid``), in each of which a
+    # device keeps one block of its share and sends the others.
+    shape = (sharding.np0, sharding.np1)
+    sent = nbytes / ndev * sum(1.0 - 1.0 / n for n in shape)
 
     def _drain(fn):
         t0 = time.perf_counter()
         jax.block_until_ready(fn())
         return time.perf_counter() - t0
 
-    def _timed(fn, label, moved):
+    def _timed(fn, label, moved) -> bool:
         try:
             jax.block_until_ready(fn())  # warm / compile
             best = min(_drain(fn) for _ in range(max(1, reps)))
         except Exception as exc:
             print(f"    {label:34} FAILED {type(exc).__name__}: {exc}")
-            return
+            return False
         print(
             f"    {label:34} {best * 1e3:8.2f} ms"
-            f"   {moved / best / GB:7.2f} GB/s"
+            f"   {moved / best / GIB:7.2f} GiB/s"
         )
+        return True
 
-    print(
-        "\n  reshard, three ways "
-        f"({crossing / MB:.1f} MiB crosses the fabric):"
-    )
-    _timed(
+    print(f"\n  reshard, three ways ({sent / MIB:.1f} MiB sent per device):")
+    ran = _timed(
         lambda: snap._to_io_layout(state),
         "shipped (one jitted program)",
-        crossing,
+        sent,
     )
 
     def _eager():
@@ -738,20 +762,21 @@ def _reshard_bench(state, reps: int = 3) -> None:
         x = jax.device_put(x, mid_sharding)
         return jax.device_put(x, io_sharding)
 
-    _timed(_eager, "same moves, eager device_put", crossing)
+    ran &= _timed(_eager, "same moves, eager device_put", sent)
 
     devs = list(sharding.mesh.devices.flat)
     src = state.addressable_shards[0].data
     shard_bytes = int(src.size) * src.dtype.itemsize
-    _timed(
+    ran &= _timed(
         lambda: jax.device_put(src, devs[1]),
-        f"raw device->device ({shard_bytes / MB:.0f} MiB)",
+        f"raw device->device ({shard_bytes / MIB:.0f} MiB)",
         shard_bytes,
     )
+    return ran
 
 
-def _part_c(args, outdir: Path) -> None:
-    """Time the real snapshot path, with its span census."""
+def _part_c(args, outdir: Path) -> bool:
+    """Time the real snapshot path; whether it reads back what it wrote."""
     import jax
     import numpy as np
 
@@ -781,7 +806,7 @@ def _part_c(args, outdir: Path) -> None:
     nbytes = int(np.prod(state.shape)) * state.dtype.itemsize
     print(
         f"  system {args.system}  state {tuple(state.shape)} "
-        f"{state.dtype}  {nbytes / MB:.1f} MiB"
+        f"{state.dtype}  {nbytes / MIB:.1f} MiB"
     )
     print(
         f"  mesh np0={params.dist.np0} np1={params.dist.np1}  "
@@ -807,7 +832,7 @@ def _part_c(args, outdir: Path) -> None:
     t_save = time.perf_counter() - t0
     print(
         f"  save_snapshot (skeleton + write)  {t_save * 1e3:9.2f} ms"
-        f"   {nbytes / t_save / GB:6.2f} GB/s"
+        f"   {nbytes / t_save / GIB:6.2f} GiB/s"
     )
 
     # A second save: the first one pays TensorStore's import (the
@@ -818,7 +843,7 @@ def _part_c(args, outdir: Path) -> None:
     t_save_warm = time.perf_counter() - t0
     print(
         f"  save_snapshot (2nd call, warm)    {t_save_warm * 1e3:9.2f} ms"
-        f"   {nbytes / t_save_warm / GB:6.2f} GB/s"
+        f"   {nbytes / t_save_warm / GIB:6.2f} GiB/s"
     )
 
     t0 = time.perf_counter()
@@ -828,7 +853,7 @@ def _part_c(args, outdir: Path) -> None:
     same = bool(np.array_equal(np.asarray(back), np.asarray(state)))
     print(
         f"  load_snapshot                     {t_load * 1e3:9.2f} ms"
-        f"   {nbytes / t_load / GB:6.2f} GB/s   round-trip "
+        f"   {nbytes / t_load / GIB:6.2f} GiB/s   round-trip "
         f"{'OK' if same else 'MISMATCH'}"
     )
 
@@ -851,15 +876,15 @@ def _part_c(args, outdir: Path) -> None:
     t_write = time.perf_counter() - t0
     print(
         f"  {write_fn.__name__:33} {t_write * 1e3:9.2f} ms"
-        f"   {nbytes / t_write / GB:6.2f} GB/s"
+        f"   {nbytes / t_write / GIB:6.2f} GiB/s"
     )
 
     # Everything save_snapshot does that is not the write.  Once the
     # spans are big this is the *dominant* term on a small mesh, so it
     # is attributed rather than lumped: the zarr.json round-trip goes
-    # through TensorStore in a throwaway directory, the metadata dump
-    # shells out for the git hash, the skeleton sparse-reserves the
-    # whole archive, and the offsets come back through ``tarfile``.
+    # through TensorStore in a throwaway directory, the skeleton
+    # sparse-reserves the whole archive, and the offsets come back
+    # through ``tarfile``.
     dtype_name = snap._zarr3_dtype_name()
     on_disk = (snap._n_components(), *comp_shape)
     skel = outdir / "gds_probe_skeleton.tar"
@@ -891,7 +916,7 @@ def _part_c(args, outdir: Path) -> None:
     )
     for label, val in (
         ("zarr.json (TensorStore)", t_zarr),
-        ("metadata (git hash + dump)", t_meta),
+        ("metadata (JSON dump)", t_meta),
         ("tar skeleton (sparse)", t_skel),
         ("component offsets (tarfile)", t_off),
         ("reshard to the I/O layout", t_reshard),
@@ -900,11 +925,12 @@ def _part_c(args, outdir: Path) -> None:
             f"    {label:31} {val * 1e3:8.2f} ms"
             f"  {100.0 * val / max(other, 1e-9):5.1f}% of it"
         )
-    _reshard_bench(state, args.reps)
+    ran = _reshard_bench(state, args.reps)
     back, _t, _it = snap.load_snapshot(path)
     ok = bool(np.array_equal(np.asarray(back), np.asarray(state)))
     print(f"  re-read after the isolated write: {'OK' if ok else 'WRONG'}")
     path.unlink(missing_ok=True)
+    return same and ok and ran
 
 
 def _import_flow(system: str):
@@ -942,8 +968,8 @@ def _configure(args) -> None:
     params.res.nz = args.nz
     params.res.double_precision = True
     update_parameters(Parameters())
-    padded_res.set_padded_resolution(params)
     validate_parameters()
+    padded_res.set_padded_resolution(params)
     configure_jax_platform(args.platform)
 
 
@@ -1057,11 +1083,18 @@ def main() -> None:
         _gds_engaged(outdir)
     if args.env_only:
         return
+    right = True
     if not args.end_to_end_only:
-        _part_b(outdir, args, have)
+        right &= _part_b(outdir, args, have)
     if args.end_to_end or args.end_to_end_only:
         _configure(args)
-        _part_c(args, outdir)
+        right &= _part_c(args, outdir)
+    if not right:
+        print(
+            "\nFAIL: a transfer failed, or a read did not return what was "
+            "written (FAILED, BAD and WRONG above)."
+        )
+        sys.exit(1)
     if args.cpu_smoke:
         print("\n--cpu-smoke PASS: harness runs end-to-end.")
 

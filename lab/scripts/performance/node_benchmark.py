@@ -101,11 +101,13 @@ What is reported
   layout, what the start-up diagnostics would report, without
   launching anything.
 
-Rows that fail (a mesh the mode counts cannot split, an out-of-memory
-kill, a timeout) are reported with their status and the tail of their
-output, and the sweep continues.  Choose a horizon of a few tens of
-steps at least, e.g. with ``--stop.max_wall_time`` so a row on more
-nodes takes more steps in the same time.
+Rows that fail (an out-of-memory kill, a refused parameter, a timeout)
+are reported with their status and the tail of their output, and the
+sweep continues.  ``--workdir`` keeps each row's directory, and takes a
+new one per sweep: the solver appends to the streams it finds.  Choose
+a horizon of a few tens of steps at least, e.g. with
+``--stop.max_wall_time`` so a row on more nodes takes more steps in the
+same time.
 
 Agreement
 ---------
@@ -192,6 +194,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from memory_budget import padded_sizes  # noqa: E402
 from solver_benchmark import (  # noqa: E402
     CIT_PATTERN,
     SPRHS_PATTERN,
@@ -304,7 +307,9 @@ def _cpu_rows(a: argparse.Namespace) -> list[Row]:
     prefix = shlex.split(a.launch_prefix) if a.launch_prefix else []
     rows = []
     if a.launcher == "mpirun":
-        binding = shlex.split(a.mpirun_args) if a.mpirun_args else OMPI_BINDING
+        binding = OMPI_BINDING
+        if a.mpirun_args is not None:
+            binding = shlex.split(a.mpirun_args)
         for n in a.ranks:
             for (np0, np1), (vn, va), (en, ep) in itertools.product(
                 _layouts(n, a.np0, a.np1), variants, exes
@@ -414,7 +419,11 @@ def _gpu_rows(a: argparse.Namespace) -> list[Row]:
     tiles = [tuple(int(x) for x in t.split(",")) for t in a.tiles] or [None]
     rows = []
     for (np0, np1), tile, prec, (vn, va), (en, ep) in itertools.product(
-        _factorizations(a.gpus), tiles, a.precisions, variants, exes
+        _layouts(a.gpus, a.np0, a.np1),
+        tiles,
+        a.precisions,
+        variants,
+        exes,
     ):
         extra = []
         if tile is not None:
@@ -458,43 +467,39 @@ def _gpu_rows(a: argparse.Namespace) -> list[Row]:
 def _padding(a: argparse.Namespace, rows: list[Row]) -> dict:
     """What each layout pads, from the resolved parameters (JAX-free).
 
-    Mirrors :mod:`dnsjax.sharding`: the wall-normal axis and the stored
-    ``kz`` modes padded to multiples of ``np0``, the stored ``kx`` modes
-    to multiples of ``np1``, the oversampled ``z`` rounded to an
-    FFT-friendly multiple of ``np1``.  Returns ``{(np0, np1): text}``.
+    :func:`memory_budget.padded_sizes` against a lone device's.  Returns
+    ``{(variant, np0, np1): text}``: an arm may change the grid.  An
+    arm whose flags this checkout refuses has none, and its rows still
+    run: they report the refusal, or belong to an ``--exe`` that knows
+    the flag.
     """
-    from dnsjax.bootstrap import resolve_parameters
-    from dnsjax.flows.registry import periodic_systems
-    from dnsjax.parameters import PaddedResolution, params, round_up_padded
-
-    resolve_parameters(
-        shlex.split(a.solver_args),
-        toml_path=Path(a.toml) if a.toml else False,
-    )
-    p = params.model_copy(deep=True)
-    nx, ny, nz = p.res.nx, p.res.ny, p.res.nz
-    periodic = p.phys.system in periodic_systems
-
-    def sizes(np0: int, np1: int) -> tuple[int, int, int, int]:
-        q = p.model_copy(deep=True)
-        q.dist.np0, q.dist.np1 = np0, np1
-        pr = PaddedResolution()
-        pr.set_padded_resolution(q)
-        y = pr.ny_padded if periodic else round_up_padded(ny, np0)
-        return (
-            y,
-            pr.nz_padded,
-            round_up_padded(nz - 1, np0),
-            (round_up_padded(nx // 2, np1)),
-        )
-
-    y1, z1, kz1, kx1 = sizes(1, 1)
+    named = dict(_named(a.variant, ("base", "")))
     out = {}
-    for row in rows:
-        key = (row.np0, row.np1)
-        if key in out:
-            continue
-        y, z, kz, kx = sizes(*key)
+    for variant in dict.fromkeys(row.variant for row in rows):
+        layouts = {(r.np0, r.np1) for r in rows if r.variant == variant}
+        argv = shlex.split(f"{a.solver_args} {named[variant]}")
+        for layout, text in _layout_padding(a, argv, layouts).items():
+            out[(variant, *layout)] = text
+    return out
+
+
+def _layout_padding(
+    a: argparse.Namespace, argv: list[str], layouts: set
+) -> dict:
+    """:func:`_padding` of one arm, whose solver flags are *argv*."""
+    from dnsjax.bootstrap import resolve_parameters
+    from dnsjax.parameters import params
+
+    try:
+        resolve_parameters(argv, toml_path=Path(a.toml) if a.toml else False)
+    except (SystemExit, ValueError) as exc:
+        why = "" if isinstance(exc, SystemExit) else f": {exc}"
+        text = f"unknown, this checkout refuses the arm's flags{why}"
+        return dict.fromkeys(layouts, text)
+    y1, z1, kz1, kx1 = padded_sizes(params, 1, 1)
+    out = {}
+    for key in layouts:
+        y, z, kz, kx = padded_sizes(params, *key)
         out[key] = (
             f"y {y1}->{y}, z_pad {z1}->{z}, kz {kz1}->{kz}, "
             f"kx {kx1}->{kx}: physical x{y * z / (y1 * z1):.3f}, "
@@ -707,23 +712,23 @@ def _check_reference(rows: list[Row], tol: float | None) -> bool:
     A row that served as the reference was never compared; with a
     tolerance it stays ``ok`` only if another row shares more than the
     initial state with it and agreed (``ok``).  Otherwise it becomes
-    ``unchecked``.  Returns whether any row was checked against an
-    independent run.
+    ``unchecked``.  Returns whether any row was compared with an
+    independent run, whatever came of it.
     """
-    checked = any(
-        r.result.get("stats_reference") not in (None, "self")
-        and r.result.get("stats_rows", 0) >= 2
-        and r.result.get("status") == "ok"
+    compared = [
+        r.result
         for r in rows
-    )
-    if tol is not None and not checked:
+        if r.result.get("stats_reference") not in (None, "self")
+        and r.result.get("stats_rows", 0) >= 2
+    ]
+    if tol is not None and not any(r["status"] == "ok" for r in compared):
         for r in rows:
             if (
                 r.result.get("stats_reference") == "self"
                 and r.result.get("status") == "ok"
             ):
                 r.result["status"] = "unchecked"
-    return checked
+    return bool(compared)
 
 
 def _dev_text(res: dict) -> str:
@@ -873,20 +878,73 @@ def main() -> int:
         description=__doc__.splitlines()[0],
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    ap.add_argument("--target", choices=("cpu", "gpu"), default="cpu")
+    ap.add_argument(
+        "--target",
+        choices=("cpu", "gpu"),
+        default="cpu",
+        help="CPU ranks, or one process over the node's GPUs (default: cpu)",
+    )
     ap.add_argument("--solver-args", default="", help="the problem")
     ap.add_argument(
         "--toml", default=None, help="copied into each run as parameters.toml"
     )
-    ap.add_argument("--launcher", choices=("mpirun", "srun"), default="mpirun")
-    ap.add_argument("--ranks", type=int, nargs="+", default=[16, 32, 64, 128])
-    ap.add_argument("--mpirun-args", default=None)
-    ap.add_argument("--oversubscribe", action="store_true")
-    ap.add_argument("--nodes", type=int, nargs="+", default=[1])
-    ap.add_argument("--tasks-per-node", type=int, nargs="+", default=[128])
-    ap.add_argument("--cores-per-node", type=int, default=128)
-    ap.add_argument("--cpus-per-task", type=int, nargs="+", default=None)
-    ap.add_argument("--distribution", nargs="+", default=["block:block"])
+    ap.add_argument(
+        "--launcher",
+        choices=("mpirun", "srun"),
+        default="mpirun",
+        help="what starts the CPU ranks (default: mpirun)",
+    )
+    ap.add_argument(
+        "--ranks",
+        type=int,
+        nargs="+",
+        default=[16, 32, 64, 128],
+        help="mpirun: rank counts to sweep (default: 16 32 64 128)",
+    )
+    ap.add_argument(
+        "--mpirun-args",
+        default=None,
+        help="in place of the rank-per-core binding "
+        f"({' '.join(OMPI_BINDING)})",
+    )
+    ap.add_argument(
+        "--oversubscribe",
+        action="store_true",
+        help="mpirun: allow more ranks than cores",
+    )
+    ap.add_argument(
+        "--nodes",
+        type=int,
+        nargs="+",
+        default=[1],
+        help="srun: node counts to sweep (default: 1)",
+    )
+    ap.add_argument(
+        "--tasks-per-node",
+        type=int,
+        nargs="+",
+        default=[128],
+        help="srun: ranks per node to sweep (default: 128)",
+    )
+    ap.add_argument(
+        "--cores-per-node",
+        type=int,
+        default=128,
+        help="srun: cores shared among a node's ranks (default: 128)",
+    )
+    ap.add_argument(
+        "--cpus-per-task",
+        type=int,
+        nargs="+",
+        default=None,
+        help="srun: cores per rank (default: --cores-per-node divided evenly)",
+    )
+    ap.add_argument(
+        "--distribution",
+        nargs="+",
+        default=["block:block"],
+        help="srun: task placements to sweep (default: block:block)",
+    )
     ap.add_argument("--srun-args", default=None, help="extra srun flags")
     ap.add_argument(
         "--launch-prefix",
@@ -899,16 +957,37 @@ def main() -> int:
     ap.add_argument(
         "--np1", nargs="+", default=["all"], help="np1 values to keep"
     )
-    ap.add_argument("--variant", action="append", default=[])
-    ap.add_argument("--exe", action="append", default=[])
-    ap.add_argument("--repeats", type=int, default=1)
-    ap.add_argument("--workdir", default=None, help="keep run dirs here")
+    ap.add_argument(
+        "--variant",
+        action="append",
+        default=[],
+        metavar="NAME=ARGS",
+        help="an arm with these solver flags added; repeatable",
+    )
+    ap.add_argument(
+        "--exe",
+        action="append",
+        default=[],
+        metavar="NAME=PATH",
+        help="an arm that runs this dnsjax; repeatable",
+    )
+    ap.add_argument(
+        "--repeats",
+        type=int,
+        default=1,
+        help="passes over the rows, every second one reversed (default: 1)",
+    )
+    ap.add_argument(
+        "--workdir",
+        default=None,
+        help="keep run dirs here (one holding no earlier sweep's)",
+    )
     ap.add_argument("--csv", default=None, help="write one row per run")
     ap.add_argument(
         "--stats-reference",
         default=None,
         help="stats.dat every row is checked against (default: the "
-        "first row that ran)",
+        "first row whose status is ok)",
     )
     ap.add_argument(
         "--stats-tolerance",
@@ -917,17 +996,42 @@ def main() -> int:
         help="largest deviation a row may show; above it the row "
         "'deviates' and the sweep fails",
     )
-    ap.add_argument("--gpus", type=int, default=4)
-    ap.add_argument("--tiles", nargs="*", default=[])
+    ap.add_argument(
+        "--gpus",
+        type=int,
+        default=4,
+        help="gpu: devices in the mesh (default: 4)",
+    )
+    ap.add_argument(
+        "--tiles",
+        nargs="*",
+        default=[],
+        metavar="M0,M1",
+        help="gpu: Pallas mode tiles to sweep (default: the solver's)",
+    )
     ap.add_argument(
         "--precisions",
         nargs="+",
         choices=("double", "single"),
         default=["double"],
+        help="gpu: precisions to sweep (default: double)",
     )
-    ap.add_argument("--timeout", type=float, default=3600.0)
-    ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--cpu-smoke", action="store_true")
+    ap.add_argument(
+        "--timeout",
+        type=float,
+        default=3600.0,
+        help="seconds a row may take (default: 3600)",
+    )
+    ap.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print each row's command and padding, and run nothing",
+    )
+    ap.add_argument(
+        "--cpu-smoke",
+        action="store_true",
+        help="check the script itself: one and two ranks of a tiny problem",
+    )
     a = ap.parse_args()
 
     if a.cpu_smoke:
@@ -939,10 +1043,17 @@ def main() -> int:
         )
         a.solver_args = a.solver_args or SMOKE_ARGS
         a.timeout = min(a.timeout, 600.0)
+        if a.mpirun_args is None:
+            a.mpirun_args = "--bind-to none"  # macOS cannot bind ranks
         if a.stats_tolerance is None:
             a.stats_tolerance = SMOKE_TOLERANCE
     if not a.solver_args and not a.toml:
         ap.error("--solver-args or --toml is required (the problem)")
+    if a.workdir and any(Path(a.workdir).glob("row[0-9]*")):
+        ap.error(
+            f"--workdir {a.workdir} holds an earlier sweep's rows, whose "
+            "streams the solver would append to: name a new directory"
+        )
     ref = None
     if a.stats_reference:
         stream = _read_stats(Path(a.stats_reference))
@@ -959,12 +1070,15 @@ def main() -> int:
         )
 
     base = _cpu_rows(a) if a.target == "cpu" else _gpu_rows(a)
+    if not base:
+        ap.error("no layout has the --np0 and --np1 asked for")
     pads = _padding(a, base) if a.target == "cpu" else {}
     if a.dry_run:
         for row in base:
             print(f"{row.label}: {shlex.join(row.cmd)}")
-            if (row.np0, row.np1) in pads:
-                print(f"    padding: {pads[(row.np0, row.np1)]}")
+            if (row.variant, row.np0, row.np1) in pads:
+                text = pads[(row.variant, row.np0, row.np1)]
+                print(f"    padding: {text}")
         return 0
 
     rows = []
@@ -976,8 +1090,8 @@ def main() -> int:
     for i, row in enumerate(rows):
         print(f"== [{i + 1}/{len(rows)}] {row.label}", flush=True)
         row.result = _run(row, a, i)
-        if (row.np0, row.np1) in pads:
-            row.result["padding"] = pads[(row.np0, row.np1)]
+        if (row.variant, row.np0, row.np1) in pads:
+            row.result["padding"] = pads[(row.variant, row.np0, row.np1)]
         res = row.result
         ref = _check_row(res, ref, a.stats_tolerance, row.label.strip())
         print(

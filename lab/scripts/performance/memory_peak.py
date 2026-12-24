@@ -764,6 +764,8 @@ def main() -> int:
         s = summary(d, args.min_fields)
         results[name] = s
         _print(s)
+        if args.at is not None and not 0 <= args.at < len(d.sequence):
+            ap.error(f"--at {args.at}: {name} has {len(d.sequence)} indices")
         if args.at is not None:
             total, temp, _ = live_sums(d)
             print(

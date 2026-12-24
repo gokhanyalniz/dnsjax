@@ -85,8 +85,8 @@ A full run also ends with a ``SUMMARY`` line (adds ``imm``/``step``/
 
 On the CPU (the default platform) it profiles the CPU solve path, the
 pure-JAX sweep, through Parts A, B and C: numbers for that path,
-not stand-ins for the Triton kernel's.  ``--cpu-smoke`` runs Parts B
-and C and the solve-only timing once at tiny resolution (numerics
+not stand-ins for the Triton kernel's.  ``--cpu-smoke`` runs Parts
+A2, B and C and the solve-only timing once at tiny resolution (numerics
 only) to validate the harness end-to-end.  ``--steps-only N`` runs
 ``N`` steps and exits, skipping every part: a clean driver to wrap in
 an external profiler (e.g. ``nsys profile --stats=true``).  Save the
@@ -97,7 +97,10 @@ from __future__ import annotations
 
 import argparse
 import importlib
-import time
+import re
+import sys
+from collections import Counter
+from pathlib import Path
 
 import jax
 
@@ -109,6 +112,14 @@ from dnsjax.parameters import (
     params,
     update_parameters,
     validate_parameters,
+)
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from solver_benchmark import (  # noqa: E402
+    bench,
+    bench_step,
+    bench_step_cnab2,
+    make_complex,
 )
 
 #: Datasheet peak HBM bandwidth (B/s) by ``device_kind`` prefix, for
@@ -191,11 +202,11 @@ def _configure_system(
     if solver_overrides:
         solver.update(solver_overrides)
     update_parameters(Parameters(solver=solver))
+    validate_parameters()
     # The 3/2-rule padded sizes for the FFT dealiasing, which the step
     # path needs and ``update_parameters`` does not set (the
     # ``bootstrap`` module docstring, step 1).
     padded_res.set_padded_resolution(params)
-    validate_parameters()
 
 
 def _geom_module(system: str):
@@ -215,75 +226,6 @@ def _import_flow(system: str):
 
 
 # ── timing helpers ───────────────────────────────────────────────────
-
-
-def _bench(fn, args_list, warmup: int = 3) -> float:
-    """Mean per-call time: queue all calls, block on the last.
-
-    *args_list* must hold **distinct** operands so XLA cannot CSE the
-    repeated calls; the per-call wall time is the total drained-stream
-    time over the batch.
-    """
-    f = jax.jit(fn)
-    for a in args_list[: max(1, warmup)]:
-        jax.block_until_ready(f(*a))
-    t0 = time.perf_counter()
-    outs = [f(*a) for a in args_list]
-    jax.block_until_ready(outs[-1])
-    return (time.perf_counter() - t0) / len(args_list)
-
-
-def _bench_step(step, state, n: int, warmup: int = 3):
-    """Time the donating corrector step by chaining ``state``.
-
-    Starts from a copy: the step donates its state argument, and the
-    caller's ``state`` is reused by later benchmark sections.
-    """
-    import jax.numpy as jnp
-
-    s = jnp.copy(state)
-    # The step returns (state, error, num_c, aux); the state and num_c
-    # are read here.
-    for _ in range(warmup):
-        s, _err, _c, *_ = step(s)
-    jax.block_until_ready(s)
-    t0 = time.perf_counter()
-    cc = 0
-    for _ in range(n):
-        s, _err, c, *_ = step(s)
-        cc = c
-    jax.block_until_ready(s)
-    return (time.perf_counter() - t0) / n, int(cc), s
-
-
-def _bench_step_cnab2(step_cnab2, state, n: int, warmup: int = 3):
-    """Time the CN/AB2 step by chaining ``(state, rhs_prev)``.
-
-    Seeds the AB2 history with ``N(u^0)`` via a priming call (the same
-    discarded-priming bootstrap the driver uses), then chains the
-    carry.  Starts from copies (the step donates both arguments).
-    """
-    import jax.numpy as jnp
-
-    from dnsjax.flows.registry import spec_for
-    from dnsjax.parameters import params
-
-    s = jnp.copy(state)
-    # seed rhs_prev = N(u^0); step_cnab2 returns (state, carry,
-    # error, num_c, aux).  RHS-shaped: the flow's physical components,
-    # not a pipe state's trailing carried slots.
-    n_phys = spec_for(params.phys.system).n_components
-    _, rp, *_ = step_cnab2(jnp.copy(s), jnp.zeros_like(s[:n_phys]))
-    for _ in range(warmup):
-        s, rp, _err, _c, *_ = step_cnab2(s, rp)
-    jax.block_until_ready(s)
-    t0 = time.perf_counter()
-    cc = 0
-    for _ in range(n):
-        s, rp, _err, c, *_ = step_cnab2(s, rp)
-        cc = c  # device scalar; host-convert once after the loop
-    jax.block_until_ready(s)
-    return (time.perf_counter() - t0) / n, int(cc), s
 
 
 def _hbm_peak(override: float | None) -> tuple[float | None, str]:
@@ -323,7 +265,7 @@ def _bw(nbytes: int, sec: float) -> str:
     return f"{nbytes / sec / GBPS:7.1f} GB/s"
 
 
-# ── input builders ───────────────────────────────────────────────────
+# ── solve inputs ───────────────────────────────────────────────────
 
 
 def _hk_components(hk) -> int:
@@ -345,18 +287,13 @@ def _hk_components(hk) -> int:
     return 2 if params.res.consistent_imm else 3
 
 
-def _make_complex(shape, seed, sharding, spec):
-    """A distinct device complex array on *spec* (mode-inner field).
+def _hk_batches(flow) -> int:
+    """How many such ``Hk_op`` solves one ``_imm_iteration`` runs.
 
-    *spec* is a bare :class:`PartitionSpec`; it is wrapped in a
-    :class:`NamedSharding` on ``sharding.mesh`` so the placement does not
-    rely on an Explicit mesh being active.
+    The pipe's evolves the spin quad -- the pair for each sign of the
+    spin -- and solves it in two batches; every other pass runs one.
     """
-    import numpy as np
-
-    rng = np.random.default_rng(seed)
-    a = rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
-    return jax.device_put(a, jax.NamedSharding(sharding.mesh, spec))
+    return 2 if getattr(flow, "n_carried", 0) else 1
 
 
 # ── Part A: solve micro-breakdown ────────────────────────────────────
@@ -370,13 +307,10 @@ def _part_a_cpu(op, sharding, reps: int) -> None:
     factors and works on the complex field in place, so the solve has no
     pieces to time apart.
 
-    **The factors are passed as jit arguments, not closed over.**  The
-    real stepper takes ``flow`` as an argument
-    (``_base.build_wall_bounded_stepper`` calls
-    ``_predict_and_fully_correct_jit(state, fourier, flow)``), so the
-    factor arrays are runtime parameters.  Closed over, they become
-    compile-time constants XLA may fold work around, and the solve
-    measures something no run executes.
+    The factors are jit arguments here and in every solve timed below,
+    as they are in the stepper
+    (``_base.build_wall_bounded_stepper``), not constants of the
+    program.
     """
     Nkz, Nkx = sharding.nz_spec, sharding.nx_spec
     N = params.res.ny
@@ -386,12 +320,12 @@ def _part_a_cpu(op, sharding, reps: int) -> None:
         f"diagonal; mode-plane (Nkz,Nkx)=({Nkz},{Nkx})"
     )
     zs = [
-        _make_complex(
+        make_complex(
             (N, Nkz, Nkx), 100 + i, sharding, sharding.spec_scalar_shard
         )
         for i in range(reps)
     ]
-    t = _bench(lambda op_, z: op_.solve(z), [(op, z) for z in zs])
+    t = bench(lambda op_, z: op_.solve(z), [(op, z) for z in zs])
     factors = sum(a.nbytes for a in jax.tree.leaves(op))
     # The field is read and written once by each of the two sweeps.
     print(
@@ -432,7 +366,7 @@ def _part_a(flow, sharding, reps: int, hbm: tuple[float | None, str]) -> None:
 
     # Distinct complex RHS fields, and their pre-split real buffers.
     zs = [
-        _make_complex((N, Nkz, Nkx), 100 + i, sharding, spec)
+        make_complex((N, Nkz, Nkx), 100 + i, sharding, spec)
         for i in range(reps)
     ]
     bs = [
@@ -451,12 +385,12 @@ def _part_a(flow, sharding, reps: int, hbm: tuple[float | None, str]) -> None:
     def _kern(L_, U_, b):
         return _pallas_banded_solve(L_, U_, b, p)
 
-    t_full = _bench(_full, [(L, U, z) for z in zs])
-    t_kern = _bench(_kern, [(L, U, b) for b in bs])
-    t_split = _bench(
+    t_full = bench(_full, [(L, U, z) for z in zs])
+    t_kern = bench(_kern, [(L, U, b) for b in bs])
+    t_split = bench(
         lambda z: jnp.stack([z.real, z.imag], axis=1), [(z,) for z in zs]
     )
-    t_recomb = _bench(
+    t_recomb = bench(
         lambda x: lax.complex(x[:, 0], x[:, 1]), [(b,) for b in bs]
     )
 
@@ -519,9 +453,9 @@ def _part_a(flow, sharding, reps: int, hbm: tuple[float | None, str]) -> None:
             "  => The solve is kernel-bound; the plumbing (and the removed "
             "transpose,\n     fused into it) is ~free, which is why the "
             "contract change cannot speed it\n     up; the split does not "
-            "dominate.  The kernel sits far below peak BW, so it\n     is "
-            "limited by the sequential banded recurrence / occupancy, not "
-            "bandwidth.\n     A faster solve needs the kernel itself: tune "
+            "dominate.  A kernel far below the peak bandwidth is limited"
+            "\n     by the sequential banded recurrence / occupancy."
+            "\n     A faster solve needs the kernel itself: tune "
             "pallas_block_m0/m1, or parallelize along Ny.\n     But first: "
             "Part B -- is the solve even the step's bottleneck?"
         )
@@ -571,8 +505,6 @@ def _crossing_census(label: str, jitted, args) -> dict[str, int]:
     :func:`_part_a2`'s timed arm tests.  The census sizes the *target*
     and says which region owns it.
     """
-    import re
-
     try:
         txt = jitted.lower(*args).compile().as_text()
     except Exception as e:
@@ -664,7 +596,7 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
     )
 
     Rs = [
-        _make_complex(shape, 600 + i, sharding, sharding.spec_vector_shard)
+        make_complex(shape, 600 + i, sharding, sharding.spec_vector_shard)
         for i in range(reps)
     ]
     # A real mode-inner coefficient standing in for om_shift (timing is
@@ -742,8 +674,8 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
         worst = max(worst, float(np.abs(a_ - b_).max()) / scale)
     print(f"  fidelity: agrees to {worst:.1e} relative (bar: ~1e-15)")
 
-    t_ship = _bench(_shipped, args)
-    t_hois = _bench(_hoisted, args)
+    t_ship = bench(_shipped, args)
+    t_hois = bench(_hoisted, args)
     gain = t_ship - t_hois
     print(f"  shipped  Hk.solve -> map -> Lk.solve   {_ms(t_ship)}")
     print(f"  hoisted  (split-real across the map)   {_ms(t_hois)}")
@@ -897,9 +829,9 @@ def _stages_vp(
     )
     arb = jax.block_until_ready(hk_solve(R_stack))
 
-    t_prhs = _bench(poisson_rhs, [(state, nonlin, nonlin)] * reps)
-    t_hrhs = _bench(helmholtz_rhs, [(state, nonlin, nonlin, pP)] * reps)
-    t_infl = _bench(influence_correct, [(state, arb)] * reps)
+    t_prhs = bench(poisson_rhs, [(state, nonlin, nonlin)] * reps)
+    t_hrhs = bench(helmholtz_rhs, [(state, nonlin, nonlin, pP)] * reps)
+    t_infl = bench(influence_correct, [(state, arb)] * reps)
 
     t_sum = t_prhs + t_lk + t_hrhs + t_hk + t_infl
     print(
@@ -1003,8 +935,8 @@ def _stages_vw(
     phi_arb, omega_new = arb[0], arb[1]
     v_arb = jax.block_until_ready(lk_solve(phi_arb))
 
-    t_src = _bench(source_asm, [(state, nonlin, nonlin)] * reps)
-    t_infl = _bench(
+    t_src = bench(source_asm, [(state, nonlin, nonlin)] * reps)
+    t_infl = bench(
         influence_reconstruct, [(state, phi_arb, omega_new, v_arb)] * reps
     )
 
@@ -1030,12 +962,11 @@ def _stages_vw(
         f"_imm_iteration, {100 * n * t_infl / t_step:.1f}% of the step."
     )
     print(
-        "    => The boundary work is still a small share; the rest is the"
-        "\n       implicit CN update (assembly GEMMs + Hk/Lk banded solves)"
-        " that\n       runs every corrector iteration too."
-        "  Note this\n       scheme folds the tangential reconstruction "
-        "into that share, and\n       runs one banded solve fewer per mode"
-        " than the legacy path\n       (--legacy-imm to time that one)."
+        "    The rest is the implicit CN update (assembly GEMMs + Hk/Lk "
+        "banded\n    solves), which runs every corrector iteration too.  "
+        "This scheme folds\n    the tangential reconstruction into the "
+        "boundary share, and runs one\n    banded solve fewer per mode "
+        "than the legacy path (--legacy-imm)."
     )
 
 
@@ -1197,13 +1128,13 @@ def _stages_vw_ann(
         )
     )
 
-    t_bas = _bench(basis, [(state, state, nonlin, nonlin)] * reps)
-    t_src = _bench(source_asm, [b_out] * reps)
-    t_cn = _bench(
+    t_bas = bench(basis, [(state, state, nonlin, nonlin)] * reps)
+    t_src = bench(source_asm, [b_out] * reps)
+    t_cn = bench(
         cn_explicit,
         [(phi_n, omega_n, S_phi, S_omega, A_ut_it, d1_2, b_out[1])] * reps,
     )
-    t_inf = _bench(
+    t_inf = bench(
         influence_reconstruct,
         [(state, phi_arb, omega_new, ur_arb)] * reps,
     )
@@ -1251,7 +1182,7 @@ def _stages_vw_cyl(
        matvec is :func:`~...cylindrical._parity_y_matvec`, a ``pos``
        GEMM plus a ``g``-row ``ghost`` GEMM and a scatter-add;
     3. two ``Hk`` solve batches instead of one (both counted in
-       *t_hk*, which Part B measures on the full stacked RHS).
+       *t_hk*; :func:`_hk_batches`).
 
     :func:`_cyl_extras` prices 1-2 in isolation; this table is where
     they land in the pass.
@@ -1472,13 +1403,13 @@ def _stages_vw_cyl(
         )
     )
 
-    t_bas = _bench(basis, [(velocity, nonlin, nonlin)] * reps)
-    t_quad = _bench(quad_asm, [(carried, state_n, nl)] * reps)
-    t_src = _bench(sources, [(nl, d1_3, d1_4)] * reps)
-    t_cn = _bench(
+    t_bas = bench(basis, [(velocity, nonlin, nonlin)] * reps)
+    t_quad = bench(quad_asm, [(carried, state_n, nl)] * reps)
+    t_src = bench(sources, [(nl, d1_3, d1_4)] * reps)
+    t_cn = bench(
         cn_explicit, [(phi_pm, om_pm_n, S_phi, S_om, velocity)] * reps
     )
-    t_inf = _bench(
+    t_inf = bench(
         influence_reconstruct,
         [(velocity, phi_arb, omega_new, ur_arb, phi_arb_pm, om_pm)] * reps,
     )
@@ -1611,11 +1542,11 @@ def _cyl_extras(flow, fourier, state, nonlin, reps, t_imm) -> None:
     def metric(s):
         return inv_r * s[0] + inv_r2 * s[1]
 
-    t_par = _bench(parity_fd, [(quad, par)] * reps)
-    t_pln = _bench(plain_fd, [(quad,)] * reps)
-    t_qas = _bench(quad_assembly, [(state,)] * reps)
-    t_cro = _bench(crossings, [(state, nonlin)] * reps)
-    t_met = _bench(metric, [(state,)] * reps)
+    t_par = bench(parity_fd, [(quad, par)] * reps)
+    t_pln = bench(plain_fd, [(quad,)] * reps)
+    t_qas = bench(quad_assembly, [(state,)] * reps)
+    t_cro = bench(crossings, [(state, nonlin)] * reps)
+    t_met = bench(metric, [(state,)] * reps)
 
     print("\n    pipe-only mechanisms, isolated (they over-count; rank only):")
     print(
@@ -1641,7 +1572,7 @@ def _cyl_extras(flow, fourier, state, nonlin, reps, t_imm) -> None:
     )
 
 
-def _part_b(geom, m, flow, sharding, reps: int, steps: int) -> None:
+def _part_b(geom, m, flow, sharding, reps: int, steps: int) -> dict:
     from dnsjax.ic.random_field import generate_random_state
     from dnsjax.solvers import PerModeBandedPallasOperator
 
@@ -1662,7 +1593,7 @@ def _part_b(geom, m, flow, sharding, reps: int, steps: int) -> None:
             params.init.random_mean_flow,
         )
     )
-    t_step, c, _ = _bench_step(m.predict_and_fully_correct, state, steps)
+    t_step, c = bench_step(m.predict_and_fully_correct, state, steps)
     n = 2 + c  # RHS evals and IMM applies per step (predict + correct loop)
     print(
         f"  predict_and_fully_correct     {_ms(t_step)}   "
@@ -1678,8 +1609,8 @@ def _part_b(geom, m, flow, sharding, reps: int, steps: int) -> None:
         return _imm_apply(geom, s, r, fourier, flow)
 
     rhs = jax.block_until_ready(jax.jit(f_rhs)(state))
-    t_rhs = _bench(f_rhs, [(state,)] * reps)
-    t_imm = _bench(f_imm, [(state, rhs)] * reps)
+    t_rhs = bench(f_rhs, [(state,)] * reps)
+    t_imm = bench(f_imm, [(state, rhs)] * reps)
     print(f"  _get_rhs       (FFTs)         {_ms(t_rhs)}")
     print(f"  _imm_iteration (lin. alg.)    {_ms(t_imm)}")
 
@@ -1691,20 +1622,20 @@ def _part_b(geom, m, flow, sharding, reps: int, steps: int) -> None:
         N, (Nkz, Nkx) = params.res.ny, lk.L.shape[-2:]
         sspec, vspec = (sharding.spec_scalar_shard, sharding.spec_vector_shard)
         zs = [
-            _make_complex((N, Nkz, Nkx), 200 + i, sharding, sspec)
+            make_complex((N, Nkz, Nkx), 200 + i, sharding, sspec)
             for i in range(reps)
         ]
         nc = _hk_components(hk)
         z3s = [
-            _make_complex((nc, N, Nkz, Nkx), 300 + i, sharding, vspec)
+            make_complex((nc, N, Nkz, Nkx), 300 + i, sharding, vspec)
             for i in range(reps)
         ]
-        t_lk = _bench(lambda z: lk.solve(z), [(z,) for z in zs])
-        t_hk = _bench(lambda z: hk.solve(z), [(z,) for z in z3s])
+        t_lk, t_hk = _solve_times(flow, zs, z3s)
         t_solve = t_lk + t_hk
         print(
             f"    of which banded solve Lk+Hk {_ms(t_solve)}  "
-            f"(Lk {_ms(t_lk)}, Hk {_ms(t_hk)})"
+            f"(Lk {_ms(t_lk)}, Hk {_ms(t_hk)} in {_hk_batches(flow)} "
+            f"batch(es) of {nc})"
         )
 
     # Step composition (each phase runs n times); 'other' is the
@@ -1731,15 +1662,24 @@ def _part_b(geom, m, flow, sharding, reps: int, steps: int) -> None:
     )
 
     shares = {
-        "FFT / nonlinear transforms (cuFFT)": fft,
-        "IMM linear algebra (FD matvec GEMMs + reshard transposes)": imm,
-        "non-kernel overhead (while_loop carry / dispatch)": other,
+        "the FFTs / nonlinear transforms": fft,
+        "the IMM outside its solves (FD matvecs, influence matrix)": imm,
+        "the remainder (while_loop carry / dispatch)": other,
     }
+    if t_solve is not None:
+        shares["the banded solves"] = solve
+        shares[
+            "the IMM outside its solves (FD matvecs, influence matrix)"
+        ] -= solve
     top = max(shares, key=shares.get)
     print(
-        f"\n  => H2: the banded solve is a small slice; the step's largest "
-        f"bucket is\n     {top}.\n     That -- not the Pallas kernel -- is "
-        "the target for a faster step."
+        f"\n  => H2: the step's largest part is {top},\n     "
+        f"{100 * shares[top]:.0f}% of it"
+        + (
+            f"; the banded solves are {100 * solve:.0f}%."
+            if t_solve is not None and top != "the banded solves"
+            else "."
+        )
     )
 
     # Stage-level IMM breakdown, where the non-solve part goes, per
@@ -1769,16 +1709,13 @@ def _part_b(geom, m, flow, sharding, reps: int, steps: int) -> None:
     # predictor + first correction + c coupling iterations, each a full
     # ``_imm_iteration``, plus a (2 + c) FFT-free ``_l_bf`` re-eval.  So
     # cnab2 cuts the FFT-RHS count 2+c -> 1 but pays the same IMM count
-    # as iterative-cn; with IMM ~ FFT on the GPU, that is why the step
-    # speedup is modest, not ~3x.  The IMM cost per apply depends on
-    # ``res.consistent_imm`` (the default runs one banded solve fewer
-    # per mode on this geometry; module docstring).
+    # as iterative-cn: the FFTs' share of the step bounds the gain.
     if hasattr(m, "step_cnab2"):
-        t_cnab2, cc, _ = _bench_step_cnab2(m.step_cnab2, state, steps)
+        t_cnab2, cc = bench_step_cnab2(m.step_cnab2, state, steps)
         n_cn = 2 + cc  # IMM applies and _l_bf evals per cnab2 step
         t_lbf = None
         if hasattr(geom, "_l_bf"):
-            t_lbf = _bench(
+            t_lbf = bench(
                 lambda s: geom._l_bf(s, fourier, flow), [(state,)] * reps
             )
         print(f"\n  scheme A/B (same state, {steps} steps):")
@@ -1802,9 +1739,9 @@ def _part_b(geom, m, flow, sharding, reps: int, steps: int) -> None:
             print(f"    {n_cn}  _l_bf evals (FFT-free)   {_ms(n_cn * t_lbf)}")
             print(
                 "    => cnab2 removes (1 + c) of iterative-cn's FFT RHS "
-                "evals but keeps\n       the same (2 + c) IMM applies; "
-                "with IMM ~ FFT here, the FFT-count\n       cut only "
-                "reaches ~half the step -- the IMM is the other lever."
+                "evals, "
+                f"{100 * (n - 1) * t_rhs / t_step:.0f}% of\n       its step "
+                "here, and keeps the (2 + c) IMM applies."
             )
 
     return {
@@ -1816,6 +1753,21 @@ def _part_b(geom, m, flow, sharding, reps: int, steps: int) -> None:
         "cnab2": t_cnab2,
         "c": c,  # corrector iterations, so n = 2 + c is reusable
     }
+
+
+def _solve_times(flow, zs, z3s) -> tuple[float, float]:
+    """The ``Lk`` and the ``Hk`` time of one ``_imm_iteration``.
+
+    *zs* are single fields and *z3s* one batch's stacks; the ``Hk`` time
+    is of all the pass's batches (:func:`_hk_batches`).
+    """
+
+    def solve(op, z):
+        return op.solve(z)
+
+    t_lk = bench(solve, [(flow.Lk_op, z) for z in zs])
+    t_hk = bench(solve, [(flow.Hk_op, z) for z in z3s])
+    return t_lk, _hk_batches(flow) * t_hk
 
 
 # ── solve-only sweep: isolated solve timing + greppable summary ───────
@@ -1887,16 +1839,15 @@ def _solve_sweep(system: str, args, flow, sharding, reps: int) -> None:
     sspec = sharding.spec_scalar_shard
     vspec = sharding.spec_vector_shard
     zs = [
-        _make_complex((N, pnz, pnx), 400 + i, sharding, sspec)
+        make_complex((N, pnz, pnx), 400 + i, sharding, sspec)
         for i in range(reps)
     ]
     nc = _hk_components(hk)
     z3s = [
-        _make_complex((nc, N, pnz, pnx), 500 + i, sharding, vspec)
+        make_complex((nc, N, pnz, pnx), 500 + i, sharding, vspec)
         for i in range(reps)
     ]
-    t_lk = _bench(lambda z: lk.solve(z), [(z,) for z in zs])
-    t_hk = _bench(lambda z: hk.solve(z), [(z,) for z in z3s])
+    t_lk, t_hk = _solve_times(flow, zs, z3s)
     m0, m1 = params.solver.pallas_block_m0, params.solver.pallas_block_m1
     if jax.default_backend() == "gpu":
         progs = (pnz // m0) * (pnx // m1)
@@ -1910,7 +1861,7 @@ def _solve_sweep(system: str, args, flow, sharding, reps: int) -> None:
         # No kernel grid on CPU, and the stored plane is the true one.
         print(f"  mode plane {pnz}x{pnx} (CPU: pure-JAX sweep, no tiling)")
     print(f"  Lk solve (1 field)   {_ms(t_lk)}")
-    print(f"  Hk solve ({nc} fields)  {_ms(t_hk)}")
+    print(f"  Hk solve ({nc * _hk_batches(flow)} fields)  {_ms(t_hk)}")
     print(f"  Lk+Hk                {_ms(t_lk + t_hk)}")
     _summary_line(
         system, args, flow, {"lk": t_lk, "hk": t_hk, "solve": t_lk + t_hk}
@@ -1921,23 +1872,28 @@ def _solve_sweep(system: str, args, flow, sharding, reps: int) -> None:
 
 
 def _hlo_census(label, jitted, args, hlo_out) -> None:
-    keys = [
+    """Print how often each op of interest occurs in the optimized HLO."""
+    ops = (
         "transpose",
         "copy",
         "bitcast",
         "fusion",
         "custom-call",
         "convert",
-        "triton",
-    ]
+    )
     try:
         txt = jitted.lower(*args).compile().as_text()
     except Exception as e:
         print(f"  [{label}] compile/as_text failed: {type(e).__name__}: {e}")
         return
-    low = txt.lower()
+    # ``%name = shape op(operands)``, a tuple's shape bracketed.
+    count = Counter(re.findall(r" = [^\n]*?[\])}] ([a-z][a-z-]*)\(", txt))
     print(f"  [{label}] optimized-HLO op census:")
-    print("      " + "  ".join(f"{k}={low.count(k)}" for k in keys))
+    print(
+        "      "
+        + "  ".join(f"{op}={count[op]}" for op in ops)
+        + f"  (Triton kernels: {txt.lower().count('xla.gpu.triton')})"
+    )
     if hlo_out:
         with open(hlo_out, "a") as f:
             f.write(f"\n===== {label} =====\n{txt}\n")
@@ -1951,11 +1907,10 @@ def _part_c(geom, flow, m, sharding, trace_dir, hlo_out) -> None:
     print("PART C -- optimized-HLO census (static) + optional trace")
     print("-" * 72)
     print(
-        "  Census is for the ACTIVE backend: on GPU the 'triton' /"
-        " 'custom-call'\n  counts are the solve; a near-absence of a "
-        "standalone 'transpose' feeding\n  it is the point (the transpose "
-        "fused into the mandatory split copy).  On\n  CPU it shows the "
-        "pure-JAX fallback instead (its own mode-outer moveaxes)."
+        "  Census is for the active backend: on a GPU the custom-calls "
+        "are the solve,\n  and few standalone transposes feeding it mean "
+        "that they fused into the\n  mandatory split copy.  On a CPU it is "
+        "the pure-JAX sweep's."
     )
 
     from dnsjax.ic.random_field import generate_random_state
@@ -1981,7 +1936,7 @@ def _part_c(geom, flow, m, sharding, trace_dir, hlo_out) -> None:
     op = flow.Lk_op
     if isinstance(op, PerModeBandedPallasOperator):
         N, (Nkz, Nkx) = params.res.ny, op.L.shape[-2:]
-        z = _make_complex(
+        z = make_complex(
             (N, Nkz, Nkx), 7, sharding, sharding.spec_scalar_shard
         )
         _hlo_census(
@@ -2126,9 +2081,9 @@ def main() -> None:
     ap.add_argument(
         "--cpu-smoke",
         action="store_true",
-        help="GPU-less self-check: run Parts B/C once on CPU at tiny "
-        "resolution (timings meaningless) to validate the harness "
-        "before the cluster run.",
+        help="GPU-less self-check: run Parts A2/B/C and the solve-only "
+        "timing once on CPU at tiny resolution (timings meaningless) to "
+        "validate the harness before the cluster run.",
     )
     ap.add_argument(
         "--hbm-peak",
@@ -2185,7 +2140,7 @@ def main() -> None:
         # included), A2, C and the solve-only timing, validating the
         # harness without a GPU; the timings are meaningless.
         print(
-            "\n--cpu-smoke: exercising Parts B/C + solve-only on CPU at "
+            "\n--cpu-smoke: exercising Parts A2/B/C + solve-only on CPU at "
             f"ny={args.ny} nx={args.nx} nz={args.nz} "
             "(numerics only; ignore the timings).\n"
         )
@@ -2258,14 +2213,14 @@ def main() -> None:
     _part_a2(
         args.system, flow, sharding, args.reps, times["step"], 2 + times["c"]
     )
-    _part_c(geom, flow, m, sharding, args.trace if gpu else None, args.hlo_out)
+    _part_c(geom, flow, m, sharding, args.trace, args.hlo_out)
     _summary_line(args.system, args, flow, times)
     print("\n" + "=" * 72)
     print(
         "Done.  Save the full stdout (e.g. | tee run.log); it is the "
-        "report.\nKey numbers: Part A "
-        "'split+recombine\n% of the solve' (H1; on CPU 'full - sweep') "
-        "and Part B\n'c*(Lk+Hk) / step' (H2)."
+        "report.\nKey numbers: Part A's split+recombine share of the "
+        "solve (H1, on a GPU) and\nPart B's banded-solve share of the step "
+        "(H2)."
     )
     print("=" * 72)
 

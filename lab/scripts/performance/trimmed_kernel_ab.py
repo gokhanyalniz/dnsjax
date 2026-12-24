@@ -273,8 +273,8 @@ def main() -> int:
     args, solver_args = ap.parse_known_args()
 
     resolve_parameters(solver_args, toml_path=False)
-    padded_res.set_padded_resolution(params)
     validate_parameters()
+    padded_res.set_padded_resolution(params)
     configure_jax_platform(
         platform_from_argv(),
         double_precision=params.res.double_precision,

@@ -10,7 +10,7 @@ whole tiles: the ``solvers`` Design notes, "The partial-tile
 miscompile".  It is the regression check: the ``full`` probe (the real
 solve, which pads) passes on partial planes, while the un-padded
 construct micro-kernels still XFAIL there -- the miscompile they
-isolate (see the verdict legend at the end of the run).
+isolate, whose absence the verdict reports.
 
 It runs a ladder of minimal ``pallas_call(interpret=False)`` probes -- each
 exercising one construct the real kernel uses, plus alternative
@@ -76,25 +76,32 @@ from dnsjax.bootstrap import (
     platform_from_argv,
 )
 from dnsjax.parameters import (
+    Parameters,
+    padded_res,
     params,
+    update_parameters,
+    validate_parameters,
 )
 
-# Select the JAX backend from --dist.platform (default cpu) before
-# importing any dnsjax module that captures it (sharding / solvers), so
-# ``... --dist.platform cuda`` executes the probes on a real GPU and the
-# device banner is unambiguous.  Parsed here, ahead of this script's
-# argparse; ``main`` re-declares it for --help.
+# Before importing any dnsjax module that captures them (sharding,
+# solvers): the parameters, of a small wall-bounded system, since the
+# probes build their own arrays, then the backend, from
+# ``--dist.platform`` (``main`` declares it again for ``--help``).
+update_parameters(
+    Parameters(
+        phys={"system": "plane-couette"},
+        res={
+            "nx": 4,
+            "ny": 16,
+            "nz": 4,
+            "fd_order": 4,
+            "double_precision": True,
+        },
+    )
+)
+validate_parameters()
+padded_res.set_padded_resolution(params)
 configure_jax_platform(platform_from_argv())
-
-# Mutate the global params singleton before importing any dnsjax module
-# that captures it.  A small wall-bounded system is enough -- the probes
-# build their own arrays.
-params.phys.system = "plane-couette"
-params.res.nx = 4
-params.res.ny = 16
-params.res.nz = 4
-params.res.fd_order = 4
-params.res.double_precision = True
 
 import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
@@ -440,38 +447,27 @@ PROBES = [
     "full_vmap_shared",
 ]
 
-# Probes that must pass at every config: the real solve (`full` and its
-# shared-operator vmap dispatch `full_vmap_shared`, both of which pad
-# the plane to whole tiles) and the trivial baselines (copy/round-trip
-# survive partial tiles -- lane-local, no cross-lane mixing).
-MUST_PASS = frozenset(
-    {
-        "copy_fori",
-        "copy_static",
-        "copy_slice",
-        "roundtrip_nobar",
-        "roundtrip_bar",
-        "full",
-        "full_vmap_shared",
-    }
-)
 # Probes that exercise the partial-tile miscompile without padding: they
-# are *expected* to fail (XFAIL) on `partial` planes, nondeterministically,
-# and must still PASS on `full` planes (no partial boundary anywhere).
+# are *expected* to fail (XFAIL) where the tile leaves a partial boundary
+# tile, nondeterministically.  Every other probe must pass everywhere: the
+# real solve (`full`, `full_vmap_shared`) pads the plane to whole tiles,
+# and the copies and round trips are lane-local.
 BUG_DEMO = frozenset(
     {"bcast_none", "bcast_auto", "window_carry", "forward_only"}
 )
 
 
-def _expected_fail(probe: str, mlabel: str) -> bool:
+def _expected_fail(
+    probe: str, plane: tuple[int, int], tile: tuple[int, int]
+) -> bool:
     """Whether a probe failure is the expected XFAIL.
 
-    A bug-demo probe on a partial plane is (the observed partial-tile
-    miscompile on GPU, which the real solve pads around).  Any other failure --
-    a must-pass probe, or a bug-demo probe on a full plane -- is a real
-    regression.
+    A bug-demo probe on a *plane* that *tile* does not divide is (the
+    observed partial-tile miscompile on GPU, which the real solve pads
+    around).  Any other failure is a real regression.
     """
-    return probe in BUG_DEMO and mlabel == "partial"
+    partial = any(n % b for n, b in zip(plane, tile, strict=True))
+    return probe in BUG_DEMO and partial
 
 
 # (bm0, bm1)
@@ -559,7 +555,6 @@ def main() -> None:
     runs: dict[str, int] = {pr: 0 for pr in PROBES}
     dumped = False  # dump arrays only on the first *regression*
     first_reg = None
-    results = {}  # (probe, bm0, bm1, mlabel) -> ok
 
     for probe in PROBES:
         for mlabel, Nkz, Nkx in modes:
@@ -585,7 +580,6 @@ def main() -> None:
                     if execute:
                         got = np.asarray(jax.jit(fn)(*inputs))
                         ok, me, nn, ni, loc = _evaluate(got, ref)
-                        results[(probe, bm0, bm1, mlabel)] = ok
                         runs[probe] += 1
                         if ok:
                             print(f"{tag} -> PASS")
@@ -594,7 +588,7 @@ def main() -> None:
                             f"max_err={me:.2e} nan={nn} inf={ni} "
                             f"@ (n,k,kz,kx)={loc}"
                         )
-                        if _expected_fail(probe, mlabel):
+                        if _expected_fail(probe, (Nkz, Nkx), (bm0, bm1)):
                             xfails[probe] += 1
                             print(f"{tag} -> XFAIL {detail}")
                         else:
@@ -620,7 +614,9 @@ def main() -> None:
                     # probe executing on a partial plane (XFAIL); anywhere
                     # else it is a regression, so no error drops out of
                     # the verdict tally.
-                    if execute and _expected_fail(probe, mlabel):
+                    if execute and _expected_fail(
+                        probe, (Nkz, Nkx), (bm0, bm1)
+                    ):
                         xfails[probe] += 1
                         print(
                             f"{tag} -> XFAIL({kind}): "
@@ -632,9 +628,7 @@ def main() -> None:
                             first_reg = tag
                         print(f"{tag} -> {kind}: {type(e).__name__}: {msg}")
 
-    if execute and _summary(
-        xfails, regs, runs, first_reg, results, modes, tiles
-    ):
+    if execute and _summary(xfails, regs, runs, first_reg, interpret):
         raise SystemExit(1)
 
 
@@ -653,26 +647,11 @@ def _dump(probe: str, got: np.ndarray, ref: np.ndarray) -> None:
     print()
 
 
-def _summary(xfails, regs, runs, first_reg, results, modes, tiles) -> int:
+def _summary(xfails, regs, runs, first_reg, interpret: bool) -> int:
     """Print the verdict and the per-probe summary; the regression count."""
     print("\n" + "=" * 72)
     n_reg = sum(regs.values())
-    if n_reg == 0:
-        print("VERDICT: FIX CONFIRMED")
-    else:
-        print(f"VERDICT: REGRESSION ({n_reg})")
-    print(
-        "  must-pass (full + copy/round-trip) green everywhere; bug-demo "
-        "(bcast_*/"
-    )
-    print(
-        "  window_carry/forward_only) XFAIL on partial planes = the observed"
-    )
-    print(
-        "  partial-tile miscompile the real solve pads around (not a "
-        "regression)."
-    )
-
+    print(f"VERDICT: {f'REGRESSION ({n_reg})' if n_reg else 'NO REGRESSION'}")
     print("\nSUMMARY (probe: reg / xfail / runs)")
     for pr in PROBES:
         flag = "   <-- REGRESSION" if regs[pr] else ""
@@ -680,24 +659,21 @@ def _summary(xfails, regs, runs, first_reg, results, modes, tiles) -> int:
             f"  {pr:16s} {regs[pr]} reg / {xfails[pr]} xfail / "
             f"{runs[pr]}{flag}"
         )
-    if first_reg is None:
-        print("\nno regressions -- the kernel fix holds (full passes all).")
-    else:
+    if first_reg is not None:
         print(f"\nfirst regression: {first_reg}")
-
-    print("\nInterpretation (pad-to-full-tiles fix in _pallas_banded_solve):")
-    print(
-        "  * 'full' PASS on partial planes -> dnsjax solve correct "
-        "(pads to full tiles)."
-    )
-    print(
-        "  * bug-demo XFAIL on partial -> observed partial-tile miscompile "
-        "(corrupts even"
-    )
-    print(
-        "    full-tile programs, nondeterministically); these micro-kernels "
-        "do not pad."
-    )
+    if any(xfails.values()):
+        print(
+            "\nXFAIL: the partial-tile miscompile, which the un-padded "
+            "micro-kernels\nshow and the real solve ('full') pads around."
+        )
+    elif interpret:
+        print("\nInterpret mode does not reproduce the miscompile.")
+    else:
+        print(
+            "\nNo probe reproduced the partial-tile miscompile on this "
+            "device and\nthese versions: repeat the run (it is "
+            "nondeterministic) before concluding\nthat it is gone."
+        )
     print("=" * 72)
     return n_reg
 

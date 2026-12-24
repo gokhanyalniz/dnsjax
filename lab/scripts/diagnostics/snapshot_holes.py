@@ -141,29 +141,38 @@ def reports_holes(directory: Path) -> bool:
         return bool(holes(Path(f.name)))
 
 
-def chunks(path: Path) -> tuple[list[Chunk], int, int | None]:
-    """A dnsjax archive's chunks, declared chunk count and device count.
+def chunks(path: Path) -> tuple[list[Chunk], int, int | None, list[str]]:
+    """A dnsjax archive's chunks, declared chunk count and device count,
+    and the JSON members it could not read.
 
     The declared count sums the component counts of the ``zarr.json``
     members, which precede every chunk; ``tarfile`` stops at a zeroed
     header, so a hole reaching one leaves fewer chunks than declared.
     The device count is the writer's mesh size, from the archive's
-    metadata.  ``([], 0, None)`` for a file that is not a dnsjax
-    archive; reads the tar headers and the small JSON members only.
+    metadata.  An unreadable ``zarr.json``, a hole's zeros in it, leaves
+    its array's chunks out of both.  ``([], 0, None, [])`` for a file that
+    is not a dnsjax archive; reads the tar headers and the small JSON
+    members only.
     """
-    arrays, n_devices, members = {}, None, []
+    arrays, n_devices, members, unread = {}, None, [], []
     try:
         with tarfile.open(path, "r:") as tf:
             for member in tf:
                 members.append(member)
-                if member.name == META_MEMBER:
-                    meta = json.load(tf.extractfile(member))
-                    n_devices = meta.get("n_devices")
-                elif member.name.endswith("/zarr.json"):
-                    array = member.name.removesuffix("/zarr.json")
-                    arrays[array] = json.load(tf.extractfile(member))
+                is_array = member.name.endswith("/zarr.json")
+                if member.name != META_MEMBER and not is_array:
+                    continue
+                try:
+                    content = json.load(tf.extractfile(member))
+                except ValueError:
+                    unread.append(member.name)
+                    continue
+                if is_array:
+                    arrays[member.name.removesuffix("/zarr.json")] = content
+                else:
+                    n_devices = content.get("n_devices")
     except tarfile.ReadError:
-        return [], 0, None
+        return [], 0, None, []
     found = []
     for member in members:
         match = _CHUNK.fullmatch(member.name)
@@ -183,7 +192,7 @@ def chunks(path: Path) -> tuple[list[Chunk], int, int | None]:
             )
         )
     declared = sum(zarr["shape"][0] for zarr in arrays.values())
-    return found, declared, n_devices
+    return found, declared, n_devices, unread
 
 
 def locate(
@@ -255,7 +264,9 @@ def main() -> int:
         found_hole = True
         total = sum(length for _, length in file_holes)
         print(f"{path}: {len(file_holes)} hole(s), {total} bytes")
-        found, declared, n_devices = chunks(path)
+        found, declared, n_devices, unread = chunks(path)
+        for name in unread:
+            print(f"  {name} is not JSON: a hole reaches it")
         if not found:
             print(
                 "  no component chunk located: not a dnsjax archive, or a "

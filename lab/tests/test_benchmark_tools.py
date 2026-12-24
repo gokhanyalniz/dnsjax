@@ -1,0 +1,346 @@
+r"""The benchmark and diagnostic scripts judge what they measured.
+
+Each case hands the judging part of a script of ``lab/scripts/
+performance/`` or ``diagnostics/`` a synthetic record of a run, sound and
+with each kind of fault, and checks the verdict; no solver runs and
+nothing is timed:
+
+1. **``solver_benchmark``**: an energy or a statistic off, not finite or
+   missing fails the single-device parity and with it the exit code.
+2. **``node_benchmark``**: a sweep whose rows agree, deviate or cannot be
+   compared; the layouts ``--np0`` / ``--np1`` keep on either target; a
+   ``--workdir`` that holds an earlier sweep, and filters that keep
+   nothing, are refused; an arm's own grid sets its padding, and one
+   whose flags are refused leaves the other arms their rows.
+3. **``memory_budget``**: a layout over the budget reduces ``ny`` to a
+   multiple of ``np0``, and keeps it where the caller says so.
+4. **``memory_watch``**: a node never seen idle has no base to measure a
+   run against.
+5. **``grad_probe``**: only a dynamic corrector may refuse reverse mode,
+   and a gradient must match its central difference.
+6. **``snapshot_holes``**: an archive whose JSON members lie in a hole is
+   still scanned, and says which.
+7. **``pallas_tiling_diagnostic``** and ``pallas_solve_profile``: a
+   failure is expected only where the tile leaves a partial one, and a
+   pipe pass counts both its ``Hk`` batches.  Theirs import JAX, hence
+   last.
+
+Usage::
+
+    uv run python lab/tests/test_benchmark_tools.py
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import io
+import json
+import math
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+
+sys.stdout.reconfigure(line_buffering=True)
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path[:0] = [str(SCRIPTS / "performance"), str(SCRIPTS / "diagnostics")]
+
+import grad_probe  # noqa: E402
+import memory_budget  # noqa: E402
+import memory_watch  # noqa: E402
+import node_benchmark  # noqa: E402
+import snapshot_holes  # noqa: E402
+import solver_benchmark  # noqa: E402
+
+NAN = float("nan")
+GIB = 2**30
+
+
+def _said(fn, *args) -> tuple[object, str]:
+    """``fn(*args)`` and all that it printed; an exit gives its code."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        try:
+            value = fn(*args)
+        except SystemExit as exc:
+            value = exc.code
+    return value, out.getvalue()
+
+
+def _main(module, *argv: str) -> tuple[object, str]:
+    with mock.patch.object(sys, "argv", [module.__name__, *argv]):
+        return _said(module.main)
+
+
+def test_solver_benchmark_parity() -> None:
+    def child(backend: str) -> dict:
+        return {
+            "kind": "single",
+            "status": "ok",
+            "entry": f"pc-{backend}",
+            "config": {"backend": backend, "bm0": None, "dt": 0.005},
+            "parity": {
+                "energy": 0.005,
+                "stats": {"D": 0.004, "E": 0.17, "Ub'": 1e-17},
+            },
+            "step_ms": {
+                "icn": 1.0,
+                "icn_split": 2.0,
+                "icn_unsplit": 1.0,
+                "icn_split_correctors": 7,
+                "icn_unsplit_correctors": 3,
+                "cnab2": 1.0,
+            },
+            "solve_ms": {},
+            "factor_bytes": {"total": GIB},
+            "mem": {"peak": {"available": False}},
+        }
+
+    def verdict(change) -> tuple[int, str]:
+        pallas, dense = child("pallas"), child("dense")
+        change(pallas["parity"])
+        run = [copy.deepcopy(pallas), dense]
+        diff = {"status": "PASS", "a": "a", "b": "b", "max_rel_diff": 0.0}
+        return _said(
+            lambda: solver_benchmark._verdict(
+                *solver_benchmark._single_tables(run, 1e-8),
+                [diff],
+                [],
+                run,
+                [],
+            )
+        )
+
+    # A statistic that is round-off in both is not compared with itself.
+    code, said = verdict(lambda p: p["stats"].update({"Ub'": 3e-17}))
+    assert code == 0 and "PASS pc pallas" in said, said
+    assert "7/3" in said, said
+    for change in (
+        lambda p: p.update(energy=0.0075),
+        lambda p: p.update(energy=NAN),
+        lambda p: p["stats"].update(D=0.0041),
+        lambda p: p["stats"].update(D=NAN),
+        lambda p: p["stats"].pop("D"),
+    ):
+        code, said = verdict(change)
+        assert code == 1 and "FAIL pc pallas" in said, said
+    print("solver_benchmark's parity: OK")
+
+
+def test_node_benchmark() -> None:
+    nb = node_benchmark
+    t = np.arange(4) * 0.1
+    ref = {"t": t, "E": 1.0 + t, "I": 1e-17 * t}
+
+    def sweep(tol, *streams) -> tuple[list[str], bool]:
+        rows, reference = [], None
+        for stream in streams:
+            res = {"status": "ok", "s_per_t": 1.0} | (
+                {} if stream is None else {"_stats": stream}
+            )
+            reference = nb._check_row(res, reference, tol, "row")
+            rows.append(nb.Row("row", [], result=res))
+        compared = nb._check_reference(rows, tol)
+        return [r.result["status"] for r in rows], compared
+
+    off = ref | {"E": ref["E"] + np.array([0, 0, 0, 1e-6])}
+    bad = ref | {"E": np.array([1.0, 1.1, NAN, 1.3])}
+    late = ref | {"t": t + 7.0}
+    assert sweep(1e-8, ref, ref) == (["ok", "ok"], True)
+    # A row that deviates was compared, and agrees with nothing.
+    assert sweep(1e-8, ref, off) == (["unchecked", "deviates"], True)
+    assert sweep(1e-5, ref, off) == (["ok", "ok"], True)
+    assert sweep(1e-8, ref, ref, bad)[0] == ["ok", "ok", "deviates"]
+    assert sweep(1e-8, ref, late) == (["unchecked", "unchecked"], False)
+    assert sweep(1e-8, ref, None) == (["unchecked", "unchecked"], False)
+    assert sweep(None, ref) == (["ok"], False)
+    assert nb._deviation(bad, ref)[0] == math.inf
+
+    problem = (
+        "--phys.system plane-couette --phys.re 330 --res.nx 16 "
+        "--res.ny 17 --res.nz 16"
+    )
+    dry = ("--dry-run", "--solver-args", problem)
+    code, said = _main(nb, *dry, "--ranks", "4", "--np0", "2")
+    assert code == 0 and said.count("mpirun -np 4") == 1, said
+    assert "--map-by core --bind-to core" in said, said
+    code, said = _main(nb, *dry, "--ranks", "4", "--mpirun-args", "")
+    assert code == 0 and "--bind-to" not in said, said
+    code, said = _main(nb, *dry, "--target", "gpu", "--np1", "1")
+    assert code == 0 and said.count("--dist.platform cuda") == 1, said
+    code, said = _main(nb, *dry, "--ranks", "4", "--np0", "3")
+    assert code == 2 and "no layout" in said, said
+    # Each arm pads its own grid: 15 kz modes on 4 rows, or 35.
+    arms = ("--variant", "base=", "--variant", "fine=--res.nz 36")
+    code, said = _main(nb, *dry, *arms, "--ranks", "4", "--np0", "4")
+    assert "kz 15->16" in said and "kz 35->36" in said, said
+    # A flag, and a value, that the solver refuses.
+    for bad in ("--not.a.flag 1", "--res.nz 15", "--res.nz many"):
+        arms = ("--variant", f"bad={bad}", "--variant", "base=")
+        code, said = _main(nb, *dry, *arms, "--ranks", "4", "--np0", "4")
+        assert code == 0 and said.count("mpirun -np 4") == 2, (bad, said)
+        assert "padding: unknown" in said and "kz 15->16" in said, (bad, said)
+    with tempfile.TemporaryDirectory() as scratch:
+        (Path(scratch) / "row000").mkdir()
+        code, said = _main(nb, *dry, "--workdir", scratch)
+        assert code == 2 and "earlier sweep" in said, said
+    print("node_benchmark: OK")
+
+
+def test_memory_budget() -> None:
+    reduction = memory_budget._reduction
+    budget = 2**20
+    assert reduction(1, 2, 129, 32, True, budget)[1] == 129
+    (lo, hi), ny = reduction(4, 32, 385, 320, True, budget)
+    assert (lo, hi) == (64, 128) and ny == 36  # NY_MIN, rounded to np0
+    assert reduction(4, 32, 385, 320, False, budget)[1] == 385
+    # One tile of kx modes on each device, and two.
+    assert reduction(1, 2, 129, 32, True, budget, 32)[0] == (128, 256)
+    print("memory_budget: OK")
+
+
+def test_memory_watch() -> None:
+    def samples(first_idle: bool) -> list[str]:
+        busy = [not (first_idle and k == 0) for k in range(4)]
+        head = "unix,mem_total,mem_available,cgroup_current,cgroup_peak,"
+        head += "n_proc,rss_sum,rss_max,pss_sum"
+        return [head] + [
+            f"{100 + k},{256 * GIB},{(56 if on else 250) * GIB},,,"
+            f"{8 * on},{190 * GIB * on},{24 * GIB * on},"
+            for k, on in enumerate(busy)
+        ]
+
+    for idle, node in ((True, "194.00"), (False, "-")):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            table = root / "memwatch_a.csv"
+            table.write_text("\n".join(samples(idle)) + "\n")
+            rows = root / "rows.csv"
+            rows.write_text("label,status,start_unix,end_unix\nr,ok,101,103\n")
+            code, said = _main(
+                memory_watch, "summary", scratch, "--rows", str(rows)
+            )
+        assert code == 0, said
+        assert said.splitlines()[-1].split() == ["r", "ok", node, "24.00"]
+    print("memory_watch: OK")
+
+
+def test_grad_probe() -> None:
+    walled = ("plane-couette", "iterative-cn", 0, "pallas", None)
+    fixed = ("plane-couette", "iterative-cn", 3, "pallas", None)
+    free = ("kolmogorov", "cnab2", 0, None, None)
+    good = {"jvp": "ok", "grad": "ok", "fd": 1.0, "ad": 1.0, "rel": 1e-9}
+    refused = {"jvp": "ok", "grad": "ValueError: ... lax.while_loop ..."}
+    for row in (walled, fixed, free):
+        assert grad_probe.fault(row, good) is None
+    assert grad_probe.fault(walled, refused) is None
+    assert "reverse" in grad_probe.fault(fixed, refused)
+    assert "reverse" in grad_probe.fault(free, refused)
+    assert "reverse" in grad_probe.fault(walled, good | {"grad": "crash"})
+    assert "forward" in grad_probe.fault(walled, refused | {"jvp": "crash"})
+    for rel in (1e-3, NAN):
+        assert "difference" in grad_probe.fault(fixed, good | {"rel": rel})
+    row = "plane-couette / iterative-cn"
+    for rec, code in ((good, 0), (good | {"rel": 0.5}, 1)):
+        with mock.patch.object(grad_probe, "spawn", lambda *a, r=rec: r):
+            got, said = _main(grad_probe)
+        assert got == code and row in said, said
+    print("grad_probe: OK")
+
+
+def test_snapshot_holes() -> None:
+    shape = [2, 4, 3, 5]
+    zarr = {"shape": shape, "data_type": "complex128"}
+    row = 3 * 5 * 16
+
+    def archive(path: Path, broken: str = "") -> None:
+        members = {
+            snapshot_holes.META_MEMBER: json.dumps({"n_devices": 2}),
+            "state/zarr.json": json.dumps(zarr),
+            "state/c/0/0/0/0": "x" * (4 * row),
+            "state/c/1/0/0/0": "x" * (4 * row),
+        }
+        with tarfile.open(path, "w", format=tarfile.USTAR_FORMAT) as tf:
+            for name, text in members.items():
+                data = text.encode()
+                if name == broken:
+                    data = b"\0" * len(data)
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / "state.tar"
+        archive(path)
+        found, declared, n_devices, unread = snapshot_holes.chunks(path)
+        assert (len(found), declared, n_devices, unread) == (2, 2, 2, [])
+        (where,) = snapshot_holes.locate(
+            found[1].start + 2 * row, 10, found, n_devices
+        )
+        assert "component 1, rows 2-2 of 4 (devices 1-1 of 2)" in where
+        for broken, n_found, devices in (
+            (snapshot_holes.META_MEMBER, 2, None),
+            ("state/zarr.json", 0, 2),
+        ):
+            archive(path, broken)
+            found, _, n_devices, unread = snapshot_holes.chunks(path)
+            assert (len(found), n_devices) == (n_found, devices)
+            assert unread == [broken]
+            with (
+                mock.patch.object(
+                    snapshot_holes, "reports_holes", lambda d: True
+                ),
+                mock.patch.object(
+                    snapshot_holes, "holes", lambda p: [(512, 100)]
+                ),
+            ):
+                code, said = _main(snapshot_holes, str(path), str(path))
+            assert code == 1, said
+            assert said.count(f"{broken} is not JSON") == 2, said
+    print("snapshot_holes: OK")
+
+
+def test_pallas_scripts() -> None:
+    import pallas_solve_profile as profile
+    import pallas_tiling_diagnostic as tiling
+
+    for tile, plane, partial in (
+        ((1, 1), (5, 40), False),
+        ((1, 32), (5, 40), True),
+        ((2, 32), (4, 64), False),
+        ((2, 2), (5, 40), True),
+    ):
+        for probe in ("bcast_none", "full"):
+            expected = tiling._expected_fail(probe, plane, tile)
+            assert expected == (partial and probe != "full"), (probe, tile)
+    none = dict.fromkeys(tiling.PROBES, 0)
+    one = none | {"bcast_none": 1}
+    for xfails, regs, code, text in (
+        (one, none, 0, "XFAIL: the partial-tile"),
+        (none, none, 0, "No probe reproduced"),
+        (none, one, 1, "REGRESSION (1)"),
+    ):
+        got, said = _said(tiling._summary, xfails, regs, none, "x", False)
+        assert got == code and text in said, said
+
+    def times(n_carried: int) -> tuple[float, float]:
+        flow = SimpleNamespace(n_carried=n_carried, Lk_op=1, Hk_op=1)
+        with mock.patch.object(profile, "bench", lambda *a: 1.0):
+            return profile._solve_times(flow, [0], [0])
+
+    assert times(2) == (1.0, 2.0) and times(0) == (1.0, 1.0)
+    print("the Pallas scripts: OK")
+
+
+if __name__ == "__main__":
+    tests = [v for k, v in list(globals().items()) if k.startswith("test_")]
+    for case in tests:
+        case()
+        print(f"  PASS  {case.__name__}")
+    print(f"\nAll {len(tests)} tests passed.")

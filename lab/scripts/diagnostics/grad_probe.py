@@ -17,7 +17,9 @@ corrector iterates to a tolerance: a dynamic trip count
 opt-in the rest of the table is about.  The exception is
 triply-periodic ``cnab2``, whose explicit-AB2 step runs no corrector at
 all and so differentiates unconditionally.  See
-``docs/differentiability.md``.
+``docs/differentiability.md``.  The exit status is 1 when a row does
+anything else, or when a gradient misses its central difference by more
+than :data:`REL_MAX`.
 
 **One subprocess per configuration.**  A sweep cannot run in one
 process (why: ``tests/test_autodiff.py``), so the script re-executes
@@ -52,6 +54,10 @@ REPO = Path(__file__).resolve().parents[3]
 PY = REPO / ".venv" / "bin" / "python3"
 SELF = Path(__file__).resolve()
 RESULT_TAG = "@@RESULT "
+
+#: The largest relative gap between a gradient and its central
+#: difference, whose own error is some 1e-9 at the step used.
+REL_MAX = 1e-6
 
 #: ``(system, scheme, corrector_iterations, backend, pallas_kernel)``.
 #: A ``None`` field is left unset (``pallas_kernel``: the automatic
@@ -170,8 +176,8 @@ def run_child(a: argparse.Namespace) -> None:
             solver=solver,
         )
     )
-    padded_res.set_padded_resolution(params)
     validate_parameters()
+    padded_res.set_padded_resolution(params)
     configure_jax_platform(a.platform)
 
     mod = importlib.import_module(FLOW_MODULES[a.system])
@@ -309,6 +315,23 @@ def render(rows: tuple[_Row, ...], results: list[dict]) -> str:
     return "\n".join(out)
 
 
+def fault(row: _Row, rec: dict) -> str | None:
+    """What contradicts the module docstring in a row's result, if any."""
+    system, scheme, iterations, *_ = row
+    if rec.get("jvp") != "ok":
+        return f"forward mode: {rec.get('jvp')}"
+    if rec.get("grad") != "ok":
+        dynamic = iterations == 0 and not (
+            system == "kolmogorov" and scheme == "cnab2"
+        )
+        if dynamic and "while_loop" in str(rec.get("grad")):
+            return None
+        return f"reverse mode: {rec.get('grad')}"
+    if not rec["rel"] <= REL_MAX:
+        return f"gradient off its central difference by {rec['rel']:.1e}"
+    return None
+
+
 def main() -> None:
     from dnsjax.bootstrap import _VALID_PLATFORMS
 
@@ -355,21 +378,16 @@ def main() -> None:
         results.append(spawn(row, a.platform, a.timeout))
 
     print("\n" + render(rows, results) + "\n")
-    # A dynamic corrector refusing reverse mode is the documented
-    # behaviour, not a probe failure; anything else is.
-    unexpected = [
-        (label(r), rec)
-        for r, rec in zip(rows, results, strict=True)
-        if rec.get("grad") != "ok"
-        and "while_loop" not in str(rec.get("grad", ""))
+    faults = [
+        f"{label(row)}: {said}"
+        for row, rec in zip(rows, results, strict=True)
+        if (said := fault(row, rec)) is not None
     ]
-    if unexpected:
-        print(
-            "Reverse mode failed for a reason other than a dynamic corrector:"
-        )
-        for name, rec in unexpected:
-            print(f"  {name}: {rec.get('grad')}")
-    sys.exit(1 if unexpected else 0)
+    if faults:
+        print("Not as the table's introduction says:")
+        for line in faults:
+            print(f"  {line}")
+    sys.exit(1 if faults else 0)
 
 
 if __name__ == "__main__":

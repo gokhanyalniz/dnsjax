@@ -107,16 +107,19 @@ def main(argv: list[str] | None = None) -> int:
         padded_res,
         params,
         update_parameters,
+        validate_parameters,
     )
 
     cli = shlex.split(args.solver_args)
     resolve_parameters(cli, toml_path=False)
     res = {"double_precision": True}
-    if not any(a.startswith("--res.") for a in cli):
+    sizes = re.compile(r"--res\.(nx|ny|nz|nr|ntheta)\b")
+    if not any(sizes.match(a) for a in cli):
         res |= {"nx": 16, "ny": 33, "nz": 16}
     update_parameters(
         Parameters(res=res, solver={"wall_normal_matvec": "dense"})
     )
+    validate_parameters()
     padded_res.set_padded_resolution(params)
     configure_jax_platform("cpu")
 

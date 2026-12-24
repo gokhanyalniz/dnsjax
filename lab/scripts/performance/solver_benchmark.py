@@ -10,18 +10,14 @@ A.  **Single-device matrix** (one subprocess per config x backend --
     factor bytes, device memory after setup and peak after stepping,
     isolated ``.solve`` times, and per-step times for **both**
     schemes (``predict_and_fully_correct`` and ``step_cnab2``), plus
-    a fixed-seed parity scalar (perturbation energy + ``get_stats``
-    after a few steps) compared across backends.  Every child also
-    runs the split-vs-unsplit iterative-cn corrector A/B
-    (``step.split_corrector`` forced on vs off by an in-child stepper
-    rebuild on the same operators and IC, so the comparison is
-    independent of the default -- off, an opt-in; see ``_split_core``
-    in ``timestep.py``), reported per row and as a verdict section.  At
-    the bench ``dt`` the entries pin the no-regression claim (the
-    corrector converges in ~1 iteration either way, a count the
-    ``res.consistent_imm`` formulation moves); the split's FFT-refresh
-    savings show only where ``dt`` drives the unsplit corrector towards
-    its cap, as the coupling-stressed ``dean-split-stress`` entry does:
+    the perturbation energy and ``get_stats`` a few steps from one
+    fixed-seed state, compared across backends (:func:`_parity`).
+    Every child also times the iterative-cn step with
+    ``step.split_corrector`` on and off, on the same operators and
+    state (``_split_core`` in ``timestep.py``).  At the bench ``dt``
+    the corrector converges in ~1 iteration either way; the split's
+    FFT-refresh savings show only where ``dt`` drives the unsplit
+    corrector towards its cap, as the ``dean-split-stress`` entry does:
     total-field Dean at ``nz = 64``, ``dt = 0.15``, the regime of the
     :mod:`dnsjax.parameters` Design notes
     ("The split corrector stays opt-in"), where the corrector cost is
@@ -36,11 +32,9 @@ B.  **Multi-GPU section** (``mpirun ... -m dnsjax`` production runs
     (:func:`_preflight_launcher`) bisects the launch stack first (task
     launch, distributed init, collectives, Explicit-mesh reshard, then
     real micro-runs over launch topology / scheme / NCCL env) and locks
-    the first working configuration -- including a single-process
-    multi-GPU fallback (``--launch-mode sp``) when multi-process
-    launches hang **or** when the allocation cannot host multi-task
-    steps at all (a 1-task-per-node allocation runs the multi-GPU
-    sections single-process instead of skipping them).
+    the first working configuration -- a single process spanning the
+    GPUs (``--launch-mode sp``) where multi-process launches hang or
+    the allocation hosts one task per node.
 C.  **CPU bench** (``--cpu-bench``): the same child measurements with
     ``JAX_PLATFORMS=cpu`` on a reduced matrix -- what CPU production
     pays per backend (the pallas pure-JAX sweep vs dense).
@@ -90,7 +84,8 @@ On a CPU node::
         --cpu-smoke  # harness
 
 Without a GPU and without a ``--cpu-*`` flag it prints the environment
-banner and the planned matrix (with dense-size estimates) and exits.
+banner and the planned matrix (with dense-size estimates) and exits,
+with status 1 where JAX itself could not say what the devices are.
 """
 
 from __future__ import annotations
@@ -354,25 +349,32 @@ def _mem_stats(jax) -> dict:
     }
 
 
-def _bench(jax, fn, args_list, warmup: int = 3) -> float:
-    """Per-call wall time: queue all calls, block on the last.
+def bench(fn, args_list, warmup: int = 3) -> float:
+    """Mean time of a jitted call: queue all of them, block on the last.
 
-    *args_list* must hold **distinct** operands so XLA cannot CSE the
-    repeated calls (the ``pallas_solve_profile.py`` idiom).
+    *args_list* must hold **distinct** operands, so that XLA cannot
+    merge the repeated calls.
     """
+    import jax
+
     f = jax.jit(fn)
-    for a in args_list[: max(1, warmup)]:
-        jax.block_until_ready(f(*a))
+    for args in args_list[: max(1, warmup)]:
+        jax.block_until_ready(f(*args))
     t0 = time.perf_counter()
-    outs = [f(*a) for a in args_list]
+    outs = [f(*args) for args in args_list]
     jax.block_until_ready(outs[-1])
     return (time.perf_counter() - t0) / len(args_list)
 
 
-def _bench_step(jax, jnp, step, state, n: int, warmup: int = 3):
-    """Time the donating corrector step by chaining a copied state."""
+def bench_step(step, state, n: int, warmup: int = 3) -> tuple[float, int]:
+    """``(time, corrector iterations)`` of an iterative-cn step.
+
+    Chains *n* steps from a copy of *state*, which the step donates.
+    """
+    import jax
+    import jax.numpy as jnp
+
     s = jnp.copy(state)
-    c = 0
     for _ in range(warmup):
         s, _err, c, *_ = step(s)
     jax.block_until_ready(s)
@@ -383,12 +385,17 @@ def _bench_step(jax, jnp, step, state, n: int, warmup: int = 3):
     return (time.perf_counter() - t0) / n, int(c)
 
 
-def _bench_step_cnab2(jax, jnp, step_cnab2, state, n: int, warmup: int = 3):
-    """Time the CN/AB2 step, chaining ``(state, rhs_prev)`` from copies.
+def bench_step_cnab2(
+    step_cnab2, state, n: int, warmup: int = 3
+) -> tuple[float, int]:
+    """:func:`bench_step` of the CN/AB2 step, which donates both carries.
 
-    Both arguments are donated; a discarded priming call seeds the AB2
-    history, as the ``__main__`` driver does.
+    A discarded first call seeds the AB2 history, as the ``__main__``
+    driver does.
     """
+    import jax
+    import jax.numpy as jnp
+
     from dnsjax.flows.registry import spec_for
     from dnsjax.parameters import params
 
@@ -398,17 +405,18 @@ def _bench_step_cnab2(jax, jnp, step_cnab2, state, n: int, warmup: int = 3):
     n_phys = spec_for(params.phys.system).n_components
     _, rp, *_ = step_cnab2(jnp.copy(s), jnp.zeros_like(s[:n_phys]))
     for _ in range(warmup):
-        s, rp, _err, _c, *_ = step_cnab2(s, rp)
+        s, rp, _err, c, *_ = step_cnab2(s, rp)
     jax.block_until_ready(s)
     t0 = time.perf_counter()
     for _ in range(n):
-        s, rp, _err, _c, *_ = step_cnab2(s, rp)
+        s, rp, _err, c, *_ = step_cnab2(s, rp)
     jax.block_until_ready(s)
-    return (time.perf_counter() - t0) / n
+    return (time.perf_counter() - t0) / n, int(c)
 
 
-def _make_complex(jax, shape, seed, sharding, spec):
+def make_complex(shape, seed, sharding, spec):
     """A distinct complex device array on *spec* (mode-inner field)."""
+    import jax
     import numpy as np
 
     rng = np.random.default_rng(seed)
@@ -455,8 +463,8 @@ def run_child(a: argparse.Namespace) -> None:
     if a.bm1 is not None:
         layer["solver"]["pallas_block_m1"] = a.bm1
     update_parameters(Parameters(**layer))
-    padded_res.set_padded_resolution(params)
     validate_parameters()
+    padded_res.set_padded_resolution(params)
     # Configure the driver's --dist.platform (:func:`_spawn_child`; the
     # child env still pins the concrete device) so the child's sharding
     # banner and params.dist.platform match the hardware it runs on.
@@ -520,7 +528,7 @@ def run_child(a: argparse.Namespace) -> None:
     # ``state`` is benchmarked again further down, and ``to_solver`` is
     # the identity on the Cartesian flows (they export no basis maps),
     # so without the copy the parity loop would delete ``state`` itself
-    # ("Array has been deleted" at the first ``_bench_step``).
+    # ("Array has been deleted" at the first ``bench_step``).
     s = jnp.copy(to_solver(state))
     for _ in range(a.parity_steps):
         s, _err, _c, *_ = m.predict_and_fully_correct(s)
@@ -559,11 +567,12 @@ def run_child(a: argparse.Namespace) -> None:
             else ((n_op, N, Nkz, Nkx), vspec)
         )
         zs = [
-            _make_complex(jax, shape, 100 * (j + 1) + i, sharding, spec)
+            make_complex(shape, 100 * (j + 1) + i, sharding, spec)
             for i in range(a.reps)
         ]
-        solve_ms[g] = 1e3 * _bench(
-            jax, lambda z, op=op: op.solve(z), [(z,) for z in zs]
+        # The factors are arguments, as in the stepper.
+        solve_ms[g] = 1e3 * bench(
+            lambda op, z: op.solve(z), [(op, z) for z in zs]
         )
         del zs
 
@@ -571,10 +580,8 @@ def run_child(a: argparse.Namespace) -> None:
     # the solver basis the parity loop started from (the timers copy
     # it before stepping).
     state = to_solver(state)
-    t_icn, corrs = _bench_step(
-        jax, jnp, m.predict_and_fully_correct, state, a.steps
-    )
-    t_cnab2 = _bench_step_cnab2(jax, jnp, m.step_cnab2, state, a.steps)
+    t_icn, corrs = bench_step(m.predict_and_fully_correct, state, a.steps)
+    t_cnab2, _ = bench_step_cnab2(m.step_cnab2, state, a.steps)
 
     # Split-corrector A/B (the module docstring, A): ``t_icn`` above ran
     # the *default* gate value; rebuild and time the *opposite* one on
@@ -584,8 +591,8 @@ def run_child(a: argparse.Namespace) -> None:
     default_split = params.step.split_corrector
     params.step.split_corrector = not default_split
     try:
-        t_other, corrs_other = _bench_step(
-            jax, jnp, _rebuild_pfc(a.system, flow), state, a.steps
+        t_other, corrs_other = bench_step(
+            _rebuild_pfc(a.system, flow), state, a.steps
         )
     finally:
         params.step.split_corrector = default_split
@@ -665,8 +672,11 @@ def _probe_env() -> dict:
             timeout=300,
             env=env,
         )
+        if proc.returncode != 0:
+            said = proc.stderr.strip().splitlines() or ["no message"]
+            return {"backend": "unknown", "error": said[-1]}
         return json.loads(proc.stdout.strip().splitlines()[-1])
-    except Exception as e:
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
         return {"backend": "unknown", "error": f"{type(e).__name__}: {e}"}
 
 
@@ -1690,7 +1700,9 @@ def _diff_snapshots(pa: Path, pb: Path, ncomp: int) -> tuple[float, list]:
     rel = []
     for x, y in zip(a.spectral, b.spectral, strict=True):
         denom = max(float(np.max(np.abs(x))), 1e-300)
-        rel.append(float(np.max(np.abs(x - y))) / denom)
+        worst = float(np.max(np.abs(x - y))) / denom
+        # max() below would pass over a nan.
+        rel.append(worst if math.isfinite(worst) else math.inf)
     return max(rel), [f"{r:.2e}" for r in rel]
 
 
@@ -1756,8 +1768,8 @@ def _single_device_section(
                                 },
                             },
                             "error": (
-                                f"dense estimate {est:.1f} GB > budget "
-                                f"{args.dense_budget_gb} GB"
+                                f"dense estimate {est:.1f} GiB > budget "
+                                f"{args.dense_budget_gb} GiB"
                             ),
                         }
                     )
@@ -1784,7 +1796,7 @@ def _single_device_section(
             print(
                 f"          icn {sm['icn']:9.2f} ms  unsplit {uns_s} ms  "
                 f"cnab2 {sm['cnab2']:9.2f} ms  factors "
-                f"{rec['factor_bytes']['total'] / 2**20:8.1f} MB",
+                f"{rec['factor_bytes']['total'] / 2**20:8.1f} MiB",
                 flush=True,
             )
         else:
@@ -2079,8 +2091,35 @@ def _mb(nbytes: int | None) -> str:
     return "-" if nbytes is None else f"{nbytes / 2**20:9.1f}"
 
 
-def _single_tables(results: list[dict], parity_tol: float) -> list[str]:
-    """Human tables + the pallas/dense ratio lines for the verdict."""
+def _parity(rec: dict, ref: dict) -> float:
+    """How far a child's end state is from the reference backend's.
+
+    The largest difference in the perturbation energy, relative to
+    itself, or in any ``get_stats`` entry, relative to the largest of
+    them (some hold only round-off); infinite where a value is not
+    finite or an entry is missing.
+    """
+    a, b = rec["parity"], ref["parity"]
+    if a["stats"].keys() != b["stats"].keys():
+        return math.inf
+    scale = max((abs(v) for v in b["stats"].values()), default=0.0)
+    worst = [abs(a["energy"] - b["energy"]) / max(abs(b["energy"]), 1e-300)]
+    worst += [
+        abs(a["stats"][k] - v) / max(scale, 1e-300)
+        for k, v in b["stats"].items()
+    ]
+    return max(worst) if all(map(math.isfinite, worst)) else math.inf
+
+
+def _single_tables(
+    results: list[dict], parity_tol: float
+) -> tuple[list[str], list[str]]:
+    """Print the tables; return the verdict's ratio and parity lines.
+
+    The first list holds a pallas/dense ratio line per entry, the second
+    a line per child compared with its dense reference, ``FAIL`` first
+    where the two differ by more than *parity_tol*.
+    """
     by_entry: dict[str, list[dict]] = {}
     for r in results:
         if r["kind"] != "single":
@@ -2091,6 +2130,7 @@ def _single_tables(results: list[dict], parity_tol: float) -> list[str]:
         by_entry.setdefault(base, []).append(r)
 
     verdict_lines: list[str] = []
+    parity_lines: list[str] = []
     print("\n" + "=" * 78)
     print("SINGLE-DEVICE MATRIX")
     print("=" * 78)
@@ -2111,10 +2151,10 @@ def _single_tables(results: list[dict], parity_tol: float) -> list[str]:
             f"nz={cfg.get('nz')})"
         )
         print(
-            f"  {'backend':22s} {'icn ms':>10s} {'uns ms':>10s} "
+            f"  {'backend':22s} {'split ms':>10s} {'unsplit ms':>10s} "
             f"{'c s/u':>6s} {'cnab2 ms':>10s} "
             + "".join(f"{g + ' ms':>8s} " for g in OP_GROUPS)
-            + f"{'factor MB':>10s} {'peak MB':>10s} {'parity':>9s}"
+            + f"{'factor MiB':>10s} {'peak MiB':>10s} {'parity':>9s}"
         )
         for r in rows:
             b = r["config"]["backend"]
@@ -2134,23 +2174,21 @@ def _single_tables(results: list[dict], parity_tol: float) -> list[str]:
             )
             delta = ""
             if ref is not None and r is not ref:
-                e0 = ref["parity"]["energy"]
-                de = abs(r["parity"]["energy"] - e0) / max(abs(e0), 1e-300)
-                delta = f"{de:.1e}"
-                if de > parity_tol:
-                    delta += "!"
+                off = _parity(r, ref)
+                passed = off <= parity_tol
+                delta = f"{off:.1e}" + ("" if passed else "!")
+                parity_lines.append(
+                    f"{'PASS' if passed else 'FAIL'} {base} {name}: {off:.1e}"
+                )
             solves = "".join(
                 f"{sv[g]:8.2f} " if sv.get(g) is not None else f"{'-':>8s} "
                 for g in OP_GROUPS
             )
-            uns = sm.get("icn_unsplit")
-            uns_s = f"{uns:10.2f}" if uns is not None else f"{'-':>10s}"
-            csu = (
-                f"{sm.get('icn_correctors', '-')}"
-                f"/{sm.get('icn_unsplit_correctors', '-')}"
-            )
+            csu = f"{sm['icn_split_correctors']}/"
+            csu += f"{sm['icn_unsplit_correctors']}"
             print(
-                f"  {name:22s} {sm['icn']:10.2f} {uns_s} {csu:>6s} "
+                f"  {name:22s} {sm['icn_split']:10.2f} "
+                f"{sm['icn_unsplit']:10.2f} {csu:>6s} "
                 f"{sm['cnab2']:10.2f} "
                 f"{solves}"
                 f"{_mb(r['factor_bytes']['total']):>10s} {peak_mb:>10s} "
@@ -2171,11 +2209,12 @@ def _single_tables(results: list[dict], parity_tol: float) -> list[str]:
                 f"{base:28s} step icn x{r_icn:5.2f}  cnab2 x{r_ab:5.2f}  "
                 f"factors x{r_fac:5.2f}  peak x{r_peak:5.2f}"
             )
-    return verdict_lines
+    return verdict_lines, parity_lines
 
 
 def _verdict(
     ratio_lines: list[str],
+    parity_lines: list[str],
     diffs: list[dict],
     mpi_recs: list[dict],
     single: list[dict],
@@ -2186,6 +2225,12 @@ def _verdict(
     print("VERDICT (pallas health checks)")
     print("=" * 78)
     code = 0
+
+    print("\n[0] single-device parity (against the dense reference):")
+    for line in parity_lines or ["SKIPPED (nothing to compare)"]:
+        print(f"    {line}")
+    if any(line.startswith("FAIL") for line in parity_lines):
+        code = 1
 
     print("\n[1] multi-GPU Pallas parity (snapshot diffs):")
     if args is not None and diffs:
@@ -2319,7 +2364,7 @@ def _print_banner(env: dict, workdir: Path) -> None:
 
 
 def _plan_only(args: argparse.Namespace) -> None:
-    print("\nNo GPU backend detected -> printing the planned matrix only.")
+    print("\nNo GPU backend -> printing the planned matrix only.")
     print("Run on the cluster, or use --cpu-bench / --cpu-smoke here.\n")
     for entry in _build_entries(args):
         est = _dense_gb(
@@ -2334,7 +2379,7 @@ def _plan_only(args: argparse.Namespace) -> None:
         )
         print(
             f"  {entry['name']:28s} nx={entry['nx']:4d} ny={entry['ny']:4d}"
-            f" nz={entry['nz']:4d}  dense~{est:7.1f} GB{skip}"
+            f" nz={entry['nz']:4d}  dense~{est:7.1f} GiB{skip}"
         )
 
 
@@ -2382,11 +2427,10 @@ def _cpu_smoke(args: argparse.Namespace, workdir: Path) -> int:
         print(f"  factor bytes pallas {fp} < dense {fd}: {fp < fd}")
         if not fp < fd:
             failures.append("pallas factors not smaller than dense")
-        e0 = recs["dense"]["parity"]["energy"]
-        de = abs(recs["pallas"]["parity"]["energy"] - e0) / abs(e0)
-        print(f"  parity delta pallas vs dense: {de:.2e}")
-        if de > 1e-8:
-            failures.append(f"parity delta {de:.2e} > 1e-8")
+        off = _parity(recs["pallas"], recs["dense"])
+        print(f"  parity pallas vs dense: {off:.2e}")
+        if not off <= args.parity_tol:
+            failures.append(f"parity {off:.2e} > {args.parity_tol:g}")
         sm = recs["pallas"]["step_ms"]
         if sm.get("icn_split") is None or sm.get("icn_unsplit") is None:
             failures.append("split-corrector A/B fields missing")
@@ -2486,17 +2530,18 @@ def _cpu_bench(args: argparse.Namespace, workdir: Path) -> int:
             results.append(rec)
             if rec["status"] == "ok":
                 sm = rec["step_ms"]
-                uns = sm.get("icn_unsplit")
-                uns_s = f"{uns:9.1f}" if uns is not None else f"{'-':>9s}"
                 print(
-                    f"          icn {sm['icn']:9.1f} ms  "
-                    f"unsplit {uns_s} ms  "
+                    f"          split {sm['icn_split']:9.1f} ms  "
+                    f"unsplit {sm['icn_unsplit']:9.1f} ms  "
                     f"cnab2 {sm['cnab2']:9.1f} ms",
                     flush=True,
                 )
             else:
                 print(f"          {rec['status']}: {rec.get('error')}")
-    ratio_lines = _single_tables(results, args.parity_tol)
+    ratio_lines, parity_lines = _single_tables(results, args.parity_tol)
+    print("\nCPU parity (against the dense reference):")
+    for line in parity_lines:
+        print(f"  {line}")
     print("\nCPU pallas/dense ratios (<1 = pallas faster on CPU):")
     for line in ratio_lines:
         print(f"  {line}")
@@ -2515,7 +2560,9 @@ def _cpu_bench(args: argparse.Namespace, workdir: Path) -> int:
             f"{sm.get('icn_split_correctors')}/"
             f"{sm.get('icn_unsplit_correctors')}"
         )
-    return 0 if all(r["status"] == "ok" for r in results) else 1
+    differ = any(line.startswith("FAIL") for line in parity_lines)
+    ran = all(r["status"] == "ok" for r in results)
+    return 0 if ran and not differ else 1
 
 
 def main() -> None:
@@ -2703,8 +2750,6 @@ def main() -> None:
             f"{os.environ['SLURM_NTASKS']}; only task 0 runs the "
             "driver -- prefer a single-task launch."
         )
-    a.launcher = _resolve_launcher(a.launcher)
-
     # Default the workdir into the *current* directory (the sbatch
     # submission dir on a shared FS), not /tmp: a node-local /tmp
     # vanishes with the job, taking the full run logs with it.
@@ -2714,15 +2759,21 @@ def main() -> None:
     workdir.mkdir(parents=True, exist_ok=True)
     env = _probe_env()
     _print_banner(env, workdir)
-    print(f"  launcher {a.launcher}")
 
-    if a.cpu_smoke:
-        sys.exit(_cpu_smoke(a, workdir))
     if a.cpu_bench:
         sys.exit(_cpu_bench(a, workdir))
-    if env.get("backend") != "gpu":
+    if "error" in env and not a.cpu_smoke:
+        print(f"\nJAX did not start: {env['error']}")
+        _plan_only(a)
+        sys.exit(1)
+    if env["backend"] != "gpu" and not a.cpu_smoke:
         _plan_only(a)
         return
+    if a.cpu_smoke or not a.skip_mpi:
+        a.launcher = _resolve_launcher(a.launcher)
+        print(f"  launcher {a.launcher}")
+    if a.cpu_smoke:
+        sys.exit(_cpu_smoke(a, workdir))
 
     single: list[dict] = []
     if not a.skip_single:
@@ -2742,8 +2793,8 @@ def main() -> None:
             if not a.skip_mpi_timing:
                 timing = _mpi_timing_section(a, workdir)
 
-    ratio_lines = _single_tables(single, a.parity_tol) if single else []
-    code = _verdict(ratio_lines, diffs, mpi_recs, single, timing, a)
+    lines = _single_tables(single, a.parity_tol) if single else ([], [])
+    code = _verdict(*lines, diffs, mpi_recs, single, timing, a)
     print(
         f"\nDone.  The full stdout is the report (save it, e.g. with "
         f"| tee run.log).  Raw data: "

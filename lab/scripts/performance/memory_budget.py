@@ -40,7 +40,9 @@ rows, and its temporaries, which mix both spaces, by the larger of the
 two per-device ratios: spectral rows, and physical rows, padding
 included.  That overstates them where ``np0`` pads ``ny`` by much; raise
 ``--child-field-mib`` for the production size itself.  The printed ``y``
-column shows the reduced size, so such rows can be told apart.
+column shows the reduced size, so such rows can be told apart.  Under
+``solver.backend = "dense"`` the factors grow as ``ny**2``, so ``ny``
+always keeps its production size.
 
 What is measured is the step program -- ``predict_and_fully_correct``,
 or ``step_cnab2`` under ``step.scheme = "cnab2"`` -- per device:
@@ -140,23 +142,23 @@ def _reduction(
     np1: int,
     ny: int,
     nz: int,
-    wall_bounded: bool,
+    reduce_ny: bool,
     budget: int,
     tile: int = 1,
 ) -> tuple[tuple[int, int], int]:
     """``((nx_lo, nx_hi), ny_red)`` for one layout.
 
     *budget* bounds one reduced field, ``nx_hi * ny_red * nz`` doubles,
-    in bytes.  ``ny`` shrinks only when the production size would
-    exceed it, to a multiple of ``np0`` and no fewer than
-    :data:`NY_MIN` points.  Under a *tile* of ``kx`` modes, which the GPU
-    kernel pads a device's modes to, the two problems hold one tile and
-    two: anything less grows in steps, not with ``nx``.
+    in bytes.  ``ny`` shrinks only under *reduce_ny* and when the
+    production size would exceed it, to a multiple of ``np0`` and no
+    fewer than :data:`NY_MIN` points.  Under a *tile* of ``kx`` modes,
+    which the GPU kernel pads a device's modes to, the two problems hold
+    one tile and two: anything less grows in steps, not with ``nx``.
     """
     nx_lo = 2 * np1 * max(tile, 1 if np1 > 1 else 8)
     nx_hi = 2 * nx_lo
     ny_red = ny
-    if wall_bounded and nx_hi * ny * nz * 8 > budget:
+    if reduce_ny and nx_hi * ny * nz * 8 > budget:
         rows = max(budget // (nx_hi * nz * 8), NY_MIN)
         ny_red = min(
             ny, max(np0 * (rows // np0), np0 * math.ceil(NY_MIN / np0))
@@ -187,18 +189,35 @@ def _production_nx(p, np0: int, np1: int, tile: int = 1) -> float:
     )
 
 
-def _production_padding(p, np0: int, np1: int, periodic: bool) -> str:
-    """The production layout's pads, as its start-up lines report them."""
+def padded_sizes(p, np0: int, np1: int) -> tuple[int, int, int, int]:
+    """``(y, z, kz, kx)`` of the parameters *p* on a ``(np0, np1)`` grid.
+
+    Mirrors :mod:`dnsjax.sharding`, JAX-free: the physical wall-normal
+    axis and the stored ``kz`` modes padded to multiples of ``np0``, the
+    stored ``kx`` modes to multiples of ``np1``, and the oversampled
+    ``z``, an FFT-friendly multiple of ``np1``.
+    """
+    from dnsjax.flows.registry import periodic_systems
     from dnsjax.parameters import PaddedResolution, round_up_padded
 
     q = p.model_copy(deep=True)
     q.dist.np0, q.dist.np1 = np0, np1
     pr = PaddedResolution()
     pr.set_padded_resolution(q)
-    y = "" if periodic else f"y +{round_up_padded(p.res.ny, np0) - p.res.ny}, "
-    kz = round_up_padded(p.res.nz - 1, np0)
-    kx = round_up_padded(p.res.nx // 2, np1)
-    return f"  [{y}kz {kz}, kx {kx}, z_pad {pr.nz_padded}]"
+    periodic = p.phys.system in periodic_systems
+    return (
+        pr.ny_padded if periodic else round_up_padded(p.res.ny, np0),
+        pr.nz_padded,
+        round_up_padded(p.res.nz - 1, np0),
+        round_up_padded(p.res.nx // 2, np1),
+    )
+
+
+def _production_padding(p, np0: int, np1: int, wall: bool) -> str:
+    """The production layout's pads, as its start-up lines report them."""
+    y, z, kz, kx = padded_sizes(p, np0, np1)
+    rows = f"y +{y - p.res.ny}, " if wall else ""
+    return f"  [{rows}kz {kz}, kx {kx}, z_pad {z}]"
 
 
 def _y_scales(ny: int, ny_red: int, np0: int) -> tuple[float, float]:
@@ -280,8 +299,11 @@ def _child(args: argparse.Namespace) -> int:
     ]
     resolve_parameters(cli, toml_path=Path(args.toml) if args.toml else False)
     update_parameters(Parameters(res={"nx": args.nx_red, "ny": args.ny_red}))
-    padded_res.set_padded_resolution(params)
+    # The reduced snapshots' targets, sized for the production grid, are
+    # no part of the step.
+    params.lowres.nx = params.lowres.ny = params.lowres.nz = None
     validate_parameters()
+    padded_res.set_padded_resolution(params)
     configure_jax_platform(
         platform_from_argv(), double_precision=params.res.double_precision
     )
@@ -420,11 +442,37 @@ def _parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--toml", default=None, help="parameters.toml to read")
     ap.add_argument("--solver-args", default="", help="solver CLI flags")
-    ap.add_argument("--layouts", nargs="+", default=["1x1"])
-    ap.add_argument("--chunks", type=int, nargs="+", default=[1])
-    ap.add_argument("--ranks-per-node", type=int, default=None)
-    ap.add_argument("--overhead-gib", type=float, default=0.0)
-    ap.add_argument("--node-gib", type=float, default=None)
+    ap.add_argument(
+        "--layouts",
+        nargs="+",
+        default=["1x1"],
+        help="process grids NP0xNP1 (default: 1x1)",
+    )
+    ap.add_argument(
+        "--chunks",
+        type=int,
+        nargs="+",
+        default=None,
+        help="solver.rhs_transform_chunks values (default: the problem's)",
+    )
+    ap.add_argument(
+        "--ranks-per-node",
+        type=int,
+        default=None,
+        help="for the node total (default: all of a layout's ranks)",
+    )
+    ap.add_argument(
+        "--overhead-gib",
+        type=float,
+        default=0.0,
+        help="added to every rank: interpreter, libraries (default: 0)",
+    )
+    ap.add_argument(
+        "--node-gib",
+        type=float,
+        default=None,
+        help="a node's memory, to mark the layouts that exceed it",
+    )
     ap.add_argument(
         "--measured",
         action="store_true",
@@ -465,7 +513,7 @@ def main() -> int:
         return _child(args)
 
     from dnsjax.bootstrap import resolve_parameters
-    from dnsjax.flows.registry import periodic_systems, walled_systems
+    from dnsjax.flows.registry import walled_systems
     from dnsjax.parameters import params
 
     resolve_parameters(
@@ -474,7 +522,8 @@ def main() -> int:
     )
     prod = params.model_copy(deep=True)
     wall = prod.phys.system in walled_systems
-    periodic = prod.phys.system in periodic_systems
+    # Dense factors do not scale with the rows (module docstring).
+    reduce_ny = wall and prod.solver.backend != "dense"
     ny, nz = prod.res.ny, prod.res.nz
     budget = int(args.child_field_mib * 2**20)
     kernel = args.gpu and wall and prod.solver.pallas_kernel is not False
@@ -484,8 +533,13 @@ def main() -> int:
         f"{prod.res.fd_order}, scheme {prod.step.scheme}"
         f"{' (measured step)' if args.measured else ''}, "
         f"{'double' if prod.res.double_precision else 'single'} precision"
-        f"{f', for {args.gpu.stem}' if args.gpu else ''}"
+        f", for {args.gpu.stem if args.gpu else 'the CPU'}"
     )
+    if not args.gpu and prod.dist.platform != "cpu":
+        print(
+            f"note: dist.platform = {prod.dist.platform}, and these are the "
+            "CPU program's figures; --gpu SPEC compiles a GPU's."
+        )
     print(
         "\nGiB per rank at production size: args = state + operators "
         "(resident),\ntemp = the step's peak transient, out = outputs "
@@ -504,12 +558,12 @@ def main() -> int:
         ranks = np0 * np1
         per_node = min(args.ranks_per_node or ranks, ranks)
         (nx_lo, nx_hi), ny_red = _reduction(
-            np0, np1, ny, nz, wall, budget, tile
+            np0, np1, ny, nz, reduce_ny, budget, tile
         )
         nx_eval = _production_nx(prod, np0, np1, tile)
         y_spec, y_temp = _y_scales(ny, ny_red, np0)
-        pads = _production_padding(prod, np0, np1, periodic)
-        for chunk in args.chunks:
+        pads = _production_padding(prod, np0, np1, wall)
+        for chunk in args.chunks or [prod.solver.rhs_transform_chunks]:
             lo = _run_child(args, np0, np1, chunk, nx_lo, ny_red)
             dump = (
                 None

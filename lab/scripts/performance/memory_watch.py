@@ -239,7 +239,7 @@ def sample(args: argparse.Namespace) -> int:
                 break
             total, avail = _meminfo()
             n, rss_sum, rss_max, pss_sum = _solver_procs(
-                k % args.pss_every == 0
+                args.pss_every > 0 and k % args.pss_every == 0
             )
             w.writerow(
                 (
@@ -401,7 +401,7 @@ def summary(args: argparse.Namespace) -> int:
         return 0
     print(
         "\nPer run (the largest node; GiB above that node's idle base, "
-        "and the largest\nsingle process):\n"
+        "and the largest\nsingle process; - where no sample is idle):\n"
     )
     print(f"{'run':<52} {'status':>10} {'node':>7} {'rss1':>7}")
     with open(args.rows, newline="") as fh:
@@ -414,13 +414,12 @@ def summary(args: argparse.Namespace) -> int:
                     for r in data
                     if not r["n_proc"]
                 ]
-                base = min(idle) if idle else 0.0
                 window = [r for r in data if t0 <= r["unix"] <= t1 + 2]
                 if not window:
                     continue
                 used = max(r["mem_total"] - r["mem_available"] for r in window)
-                if best is None or used - base > best:
-                    best = used - base
+                if idle and (best is None or used - min(idle) > best):
+                    best = used - min(idle)
                 top = max(r["rss_max"] for r in window)
                 rss1 = top if rss1 is None else max(rss1, top)
             print(
@@ -443,7 +442,7 @@ def main() -> int:
         "--pss-every",
         type=int,
         default=5,
-        help="read Pss every N samples (it costs more than RSS)",
+        help="read Pss every N samples (it costs more than RSS); 0: never",
     )
     sp.add_argument("--stop-file", default=None, help="default: <out>/stop")
     sp.add_argument(

@@ -293,7 +293,10 @@ def _worker(args: argparse.Namespace) -> int:
 
 def _ensemble(args: argparse.Namespace) -> int:
     """Launch one worker per form and seed, *args.jobs* at once."""
-    if args.flow != "plane-poiseuille":
+    poiseuille = args.flow == "plane-poiseuille"
+    if args.forms is None:
+        args.forms = [f for f in FORMS if poiseuille or f != "no-bulk"]
+    if not poiseuille:
         if "no-bulk" in args.forms:
             raise SystemExit("the no-bulk form is plane Poiseuille's")
         if args.driving is not None:
@@ -442,7 +445,13 @@ def main(argv: list[str] | None = None) -> int:
     en = sub.add_parser("ensemble", help="step every form from every seed")
     en.add_argument("--flow", choices=FLOWS, default="plane-poiseuille")
     en.add_argument("--ny", type=int, default=33, help="wall-normal points")
-    en.add_argument("--forms", nargs="+", choices=FORMS, default=list(FORMS))
+    en.add_argument(
+        "--forms",
+        nargs="+",
+        choices=FORMS,
+        default=None,
+        help="default: every form the flow has",
+    )
     en.add_argument("--seeds", type=int, nargs="+", default=[1])
     en.add_argument("--t-end", type=float, default=None)
     en.add_argument("--t-average", type=float, default=20.0)

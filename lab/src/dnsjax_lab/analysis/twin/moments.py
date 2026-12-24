@@ -62,11 +62,6 @@ from dataclasses import dataclass
 
 import numpy as np
 
-#: The raw sums :func:`log_moment_sums` stacks, in order: the mass and
-#: the first and second moments in `$\xi = \ln\lambda$` and
-#: `$\eta = \ln y$`.
-SUM_NAMES: tuple[str, ...] = ("m", "x", "y", "xx", "yy", "xy")
-
 
 def log_moment_sums(
     field: np.ndarray,
@@ -76,9 +71,9 @@ def log_moment_sums(
 ) -> np.ndarray:
     r"""The six raw sums of *field* over its trailing `$(n_y, n_k)$` axes.
 
-    ``(..., 6)``, in :data:`SUM_NAMES` order: `$\sum w f\,\{1, \xi,
-    \eta, \xi^2, \eta^2, \xi\eta\}$`, with `$\xi$` = *ln_lam* along the
-    last axis and `$\eta$` = *ln_y* along the one before it.  *weights*
+    ``(..., 6)``, in the order `$\sum w f\,\{1, \xi, \eta, \xi^2,
+    \eta^2, \xi\eta\}$`, with `$\xi$` = *ln_lam* along the last axis
+    and `$\eta$` = *ln_y* along the one before it.  *weights*
     broadcasts against those two axes.  A non-finite cell contributes
     nothing, as it is left unpainted on a map.
 
