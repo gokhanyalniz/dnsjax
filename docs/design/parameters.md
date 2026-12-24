@@ -135,8 +135,8 @@ explicit half, and the reconstruction's $1/k^2$ ($1/(k_z^2 + m^2/r^2)$ in the
 cylindrical geometries) amplifies the gravest mode by $1/k_{\min}$ ($O(1-10)$
 for typical boxes).
 
-*Rejected alternatives*, with their measurements: the `cartesian` Design notes
-("Routes tried and retired") and the `annular` ones ("Decoupling the pair").
+*Rejected alternatives*: `cartesian._imm_iteration` ("Why not repair the
+primitive scheme") and the `annular` Design notes ("Decoupling the pair").
 
 *Step cost.* The solve count falls on the Cartesian and annular geometries and
 rises on the pipe, the one place where the default costs time ("The spin quad's

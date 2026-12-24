@@ -24,8 +24,8 @@ method's own resolving power is likewise well below its point count
 (`$\approx 2N/\pi$` for Chebyshev).
 
 Both operators are each method's *natural* choice: dnsjax's `$D_2$`
-is a direct Fornberg fit (never `$D_1 D_1$`: the ``cartesian`` Design
-notes, "Routes tried and retired"), while the Chebyshev reference
+is a direct Fornberg fit (never `$D_1 D_1$`, which widens the band and
+costs an order of accuracy), while the Chebyshev reference
 squares its differentiation matrix, as a Chebyshev code would.
 
 What it measured

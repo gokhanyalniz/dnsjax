@@ -1291,9 +1291,17 @@ def _imm_iteration_vw(
     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
     Reconstruction alone is *not* enough.  Substituting the
     reconstruction into a `$v$` produced by the primitive `$(v, p)$`
-    solve (:func:`._cartesian_primitive_imm._imm_iteration_vp`)
-    reproduces, state for state, the tangential projection that measured
-    unstable (Design notes: "Routes tried and retired", route 3): there
+    solve (:func:`._cartesian_primitive_imm._imm_iteration_vp`) is, in
+    exact arithmetic, a projection of the tangential velocity onto
+    continuity.  All three components share one `$H_k$`, and the
+    pressure enters `$u$`, `$w$` only as the per-mode scalars
+    `$-i k_x$`, `$-i k_z$` times shared solves, so the curl
+    `$i k_z u - i k_x w$` of the primitive update is already free of
+    pressure and equal to what an `$\omega_y$` solve returns; `$v$` is
+    untouched; and setting `$\chi = -D_1 v$` at fixed
+    `$(v, \omega_y)$` is the projection.  That projection is unstable
+    under the nonlinear term (Canuto, Hussaini, Quarteroni & Zang 1988,
+    p. 219, for tau methods): there
     the solve determines `$\chi$` from the `$\chi$`-momentum equation and
     the reconstruction then overwrites it, so the discarded combination
     re-excites the solve every step through an undamped channel.  Here
@@ -1557,13 +1565,18 @@ def _imm_iteration(
     :mod:`dnsjax.parameters` Design notes ("Consistent influence
     matrix") for the measured trade.
 
-    Routes tried and retired
-    ~~~~~~~~~~~~~~~~~~~~~~~~
-    Four plausible-looking repairs other than the `$v$`-`$\omega_y$`
-    route measurably fail: the module's Design notes
-    ("Routes tried and retired") keep them, with the proof that
-    reconstructing on the primitive `$v$` is the unstable projection in
-    disguise.
+    Why not repair the primitive scheme
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    The operator-side repair supplies the missing identities: the
+    composed `$D_2 := D_1 D_1$`, the one second derivative that commutes
+    with `$D_1$`, with a Kleiser-Schumann boundary closure (Canuto,
+    Hussaini, Quarteroni & Zang 1988, sec. 7.3).  It widens every banded
+    operator and costs an order in the `$D_2$` truncation constant, and
+    in a cylindrical geometry it cannot reach round-off, since the
+    metric commutator `$[D_1, 1/r] \ne -1/r^2$` survives any single
+    `$D_1$`.  The state-side repair, writing the tangential velocity so
+    that continuity holds, is the unstable projection of
+    :func:`_imm_iteration_vw`.
 
     The `$v$`-`$\omega_y$` route is the only mechanism behind the flag,
     in all three geometries.  Its cylindrical form adds two facts this

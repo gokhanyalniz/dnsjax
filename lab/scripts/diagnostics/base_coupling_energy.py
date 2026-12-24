@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 r"""Energy bookkeeping and operator norms of the base-flow coupling.
 
-JAX-free (NumPy and :mod:`dnsjax.fd`): the numbers the "base-flow
-coupling's form" entry of the :mod:`dnsjax.geometries.wall_bounded._base`
-Design notes quotes, for a plane channel's streamwise profile
+JAX-free (NumPy and :mod:`dnsjax.fd`): what the "base-flow coupling's
+form" entry of the :mod:`dnsjax.geometries.wall_bounded._base` Design
+notes says of energy and stiffness, for a plane channel's streamwise profile
 `$\mathbf{U} = (U(y), 0, 0)$` on the solver's CGL grid and
 finite-difference `$D_1$` (:func:`dnsjax.fd.build_diff_matrices`), with
 the Clenshaw-Curtis weights `$W$` as the quadrature.

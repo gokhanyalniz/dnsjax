@@ -1618,7 +1618,7 @@ class Solver(BaseModel):
     # GEMM; ``"banded"`` sums the stencil's shifted wall-normal slices
     # and skips the structural zeros the GEMM multiplies (~95 % of its
     # FLOPs at ``N_y = 385``).  ``"auto"`` takes the stencil on CPU
-    # (measured: the ``_base`` Design notes, "The wall-normal stencil")
+    # (the count: the ``_base`` Design notes, "The wall-normal stencil")
     # and the GEMM elsewhere: on GPU the choice is unmeasured.  Read at
     # trace time, like ``rhs_transform_chunks``.  Wall-bounded systems
     # only.

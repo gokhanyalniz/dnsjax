@@ -724,9 +724,8 @@ def extract_mean_modes(*states: Array) -> tuple[Array, ...]:
     **Bit-identical to the same number of separate calls**, and
     independent of the collective's reduction order: exactly one device
     contributes a non-zero column and every other contributes exact
-    zeros, and adding zeros is exact.  On a small machine the saving is
-    below the timing noise (Design notes: "One collective for several
-    mean modes").
+    zeros, and adding zeros is exact.  What it saves: Design notes, "One
+    collective for several mean modes".
 
     Parameters
     ----------

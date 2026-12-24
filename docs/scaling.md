@@ -357,11 +357,10 @@ A layout that does not fit is helped, in order, by less padding, by
 **Wall-normal derivatives** run as stencils on CPU rather than as dense
 $n_y \times n_y$ matrix products (`solver.wall_normal_matvec = "auto"`): at the
 per-rank size of a `1280 x 385 x 320` run on 128 ranks that removes three
-quarters of the step's floating-point work and about 15 % of its time on one
-core of a laptop processor, at unchanged memory (the measured table:
-[The wall-normal stencil](design/wall-bounded.md#the-wall-normal-stencil)). The
-sweep driver measures the same trade on the target node, as one of its
-variants, in one sweep.
+quarters of the step's floating-point work, at unchanged memory
+([The wall-normal stencil](design/wall-bounded.md#the-wall-normal-stencil)).
+What that is worth in time depends on the node: the sweep driver measures it
+there, as one of its variants.
 
 **Across nodes**, start from the largest padding-free `np0` (rule 2 of
 *Choosing the device grid*) and measure. The sweep driver, run inside

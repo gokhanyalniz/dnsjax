@@ -1661,9 +1661,9 @@ def _imm_iteration(
     Why there are two, and why the second one is *this* one, is
     derived once for all three geometries in the Cartesian dispatcher
     :func:`~dnsjax.geometries.wall_bounded.cartesian._imm_iteration`
-    (the primitive residual's three terms, and the five repairs
-    measured).  Here that record applies verbatim with one
-    cylindrical amendment: route 1's operator-side identity
+    (the primitive residual's three terms, and why the scheme is not
+    repaired).  Here that argument applies verbatim with one
+    cylindrical amendment: the operator-side identity
     (`$D_2 := D_1 D_1$` plus a `$4 \times 4$` Kleiser-Schumann
     closure) reaches only `$d \sim 7\times10^{-5}$` on this
     geometry -- far short of the Cartesian `$d \sim 10^{-14}$`, because

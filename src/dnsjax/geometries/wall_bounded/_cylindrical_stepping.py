@@ -617,7 +617,7 @@ def _imm_iteration_vw(
     That extra solve makes the pipe the one geometry where this flag
     costs throughput (Design notes: "The spin quad's throughput"), and
     the pass's cost beyond its solves is matvec volume (Design notes:
-    "Why this pass costs ~2x Cartesian").  The trade is forced, not
+    "Where this pass spends its work").  The trade is forced, not
     chosen: the axis forbids lagging the `$\mp 2im/r^2$` spin coupling
     the annulus lags, so exact diagonalization -- and the doubling it
     brings -- is the only route here.
@@ -1009,7 +1009,7 @@ def _imm_iteration(
     Why there are two, and why the second one is *this* one, is
     derived once for all three geometries in the Cartesian dispatcher
     :func:`~dnsjax.geometries.wall_bounded.cartesian._imm_iteration`.
-    The pipe's amendment to that record: route 1
+    The pipe's amendment: the operator-side repair
     (`$D_2 := D_1 D_1$` on an axis-regular
     `$x = r^2$` fit, plus a 1-wall boundary closure) reaches
     `$d \sim 6\times10^{-5}$` and can go no further -- the structural

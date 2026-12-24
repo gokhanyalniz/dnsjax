@@ -11,9 +11,8 @@ walls.  It is retained for reference and for reproducing older
 trajectories.  The divergence a state it steps carries, the full
 comparison and the measured ledger: the :mod:`dnsjax.parameters`
 Design notes ("Consistent influence matrix") and
-:func:`~dnsjax.geometries.wall_bounded.cartesian._imm_iteration`; the
-four retired repairs: the :mod:`~dnsjax.geometries.wall_bounded.cartesian`
-Design notes ("Routes tried and retired").
+:func:`~dnsjax.geometries.wall_bounded.cartesian._imm_iteration`, which
+also says why it is not repaired.
 
 Everything here is reachable **only** when the flag is off, but for the
 two Neumann builders, which

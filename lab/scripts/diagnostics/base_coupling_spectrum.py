@@ -4,9 +4,9 @@ r"""The base-flow coupling's spectrum at streamwise-independent modes.
 At a streamwise-independent mode (`$k_x = 0$`; the pipe's `$\alpha =
 0$`) the continuum linear operator's spectrum does not depend on a
 parallel base flow `$\mathbf{U}(y)$`.  This script measures how far
-each discrete form of the coupling keeps that; the argument, the
-measurements and their parameters are the "base-flow coupling's form"
-entry of the :mod:`dnsjax.geometries.wall_bounded._base` Design notes.
+each discrete form of the coupling keeps that; the argument and the
+outcome are the "base-flow coupling's form" entry of the
+:mod:`dnsjax.geometries.wall_bounded._base` Design notes.
 
 What this prints, for each selected mode and each ``--coupling``:
 

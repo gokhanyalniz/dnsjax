@@ -13,8 +13,8 @@ The influence-matrix method enforces the no-slip wall BCs and the
 algebraically too, leaving a truncation-level residual only on the
 legacy primitive path.  No post-step projection is fused into the
 stepper, as the triply-periodic geometry fuses one: a wall-bounded
-state-side projection is unstable (the ``cartesian`` Design notes,
-"Routes tried and retired").
+state-side projection is unstable
+(:func:`~dnsjax.geometries.wall_bounded.cartesian._imm_iteration_vw`).
 
 Base flow
 ---------
