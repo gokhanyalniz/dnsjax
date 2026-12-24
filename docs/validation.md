@@ -1,10 +1,9 @@
 # Validation
 
-What `dnsjax` is checked against, and which test pins each claim. Every
-row here is executed by the suite: every number on this page is checked
-by a test. Start at the [README](../README.md) for the solver
-itself and at [`numerics.md`](numerics.md) for the formulation
-being checked.
+What `dnsjax` is checked against, and which test pins each claim: the suite
+checks every number on this page. Start at the [README](../README.md) for the
+solver itself and at [`numerics.md`](numerics.md) for the formulation being
+checked.
 
 ## Non-modal optimal growth against published values
 

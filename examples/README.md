@@ -26,9 +26,8 @@ cp /path/to/dnsjax/examples/kolmogorov/parameters.toml .
 /path/to/dnsjax/.venv/bin/dnsjax
 ```
 
-Any value in the file can be overridden on the command line
-(`--phys.re 200`), and `dnsjax --help <system>` lists everything a given
-flow accepts.
+Any value in the file can be overridden on the command line (`--phys.re 200`),
+and `dnsjax --help <system>` lists everything a given flow accepts.
 
 **On a GPU**, sync the environment with JAX's CUDA build
 (`uv sync --extra cuda13` in the clone; the other backends:
@@ -50,16 +49,14 @@ still fully turbulent. Kolmogorov flow is the exception, where `E'` is
 the reliable indicator and `D` runs the other way; its README explains
 why. Each README says what to expect.
 
-**Two of them hold the flow rate.** The pipe and plane-Poiseuille
-examples set `phys.driving` to `constant_bulk_velocity`: the flow rate
-is held fixed and the pressure gradient is whatever it takes to maintain
-it. That is the right way round for an example: the Reynolds number
-keeps meaning what it says once the flow is turbulent, and the applied
-forcing, the last column of `stats.dat` (positive when accelerating),
-rises above its laminar value exactly when the flow does — a second,
-independent reading of the same event as `D`. Under the default
-`constant_pressure_gradient` the roles swap: the forcing is fixed and
-the flow rate drops instead.
+**Two of them hold the flow rate.** The pipe and plane-Poiseuille examples set
+`phys.driving` to `constant_bulk_velocity`: the flow rate is held fixed and the
+pressure gradient is whatever it takes to maintain it. The Reynolds number then
+keeps its meaning once the flow is turbulent, and the applied forcing, the last
+column of `stats.dat` (positive when accelerating), rises above its laminar
+value exactly when the flow does — a second, independent reading of the same
+event as `D`. Under the default `constant_pressure_gradient` the roles swap:
+the forcing is fixed and the flow rate drops instead.
 
 **They may stop early.** In wall-bounded boxes this small, turbulence
 can be transient: it has a finite, stochastic lifetime and eventually
@@ -80,12 +77,9 @@ horizon with the flow already laminar but `E'` still decaying.
 | `plane-poiseuille-re5000` | $16 \times 49 \times 16$ ($n_x, n_y, n_z$) | 250 |
 | `pipe-re2500` | $24 \times 32 \times 32$ ($n_z, n_r, n_\theta$) | 200 |
 
-They run on a GPU unchanged, but they are not GPU-sized problems: cases
-this small do not come close to filling one, so there is no reason to
-expect a GPU to help here and some reason to expect it to hurt. Sizing a
-run for a GPU node is in
-[`docs/scaling.md`](../docs/scaling.md#target-nodes), and how a
-production-sized run scales, from 1 to 64 CPU nodes, in
+They run on a GPU unchanged, but are far too small to fill one. Sizing a run
+for a GPU node is in [`docs/scaling.md`](../docs/scaling.md#target-nodes), and
+how a production-sized run scales, from 1 to 64 CPU nodes, in
 [`docs/scaling.md`](../docs/scaling.md#strong-scaling-on-archer2).
 
 The production-scale run these are the small counterpart to — a
@@ -94,11 +88,10 @@ by flag in [`docs/running.md`](../docs/running.md).
 
 ## Notebook
 
-[The notebook](notebooks/read_snapshot_numpy_only.ipynb) reads a
-snapshot with NumPy and nothing else. It is not a fifth flow
-example: it runs the solver as a *subprocess* and post-processes what
-that wrote, so the notebook kernel never imports JAX or the solver at
-all — which is the claim it exists to check, and its last cell does.
+[The notebook](notebooks/read_snapshot_numpy_only.ipynb) reads a snapshot with
+NumPy and nothing else. It is not a fifth flow example: it runs the solver as a
+*subprocess* and post-processes what that wrote, so the notebook kernel never
+imports JAX or the solver, which its last cell checks.
 
 ## On a SLURM cluster
 

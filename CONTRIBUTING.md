@@ -81,18 +81,14 @@ uv run pytest                             # everything available
 Run **one** heavy suite at a time; why, and how to read a verdict:
 [Running them well](tests/README.md#running-them-well).
 
-Pick the check that fits what a change can reach. A docs or type-hint
-pass cannot change behaviour, and a test run that cannot tell "the
-change is fine" from "the change was never involved" buys nothing.
+Pick the check that fits what a change can reach; a docs or type-hint
+pass needs no test run.
 
 ## Adding a flow system
 
-Two files: a `FlowSpec` under `src/dnsjax/flows/<family>/specs/`, added
-to that package's `SPECS` tuple, and the flow module it names; a flow in
-another package registers its spec through an entry point instead. The
-surfaces, the dispatch and the analysis geometry sets all derive from
-the registry. The full recipe, including what a spec may and may not
-import: [`docs/extending.md`](docs/extending.md).
+Two files, a `FlowSpec` and the flow module it names. The full recipe,
+including what a spec may and may not import:
+[`docs/extending.md`](docs/extending.md).
 
 New flows also need a row in `tests/test_random_smoke.py`, and one in
 `tests/test_laminar_smoke.py` when the flow has a closed-form laminar

@@ -61,15 +61,12 @@ before every snapshot write, at shutdown and on a termination signal.
 A non-finite value in a flushed record aborts the run through the same
 `FATAL` / exit-code-3 path as the other diagnostics.
 
-**Resume.** An existing `probes.bin`/`probes.json` pair is appended to
-only when the sidecar matches the current run — same modes *and the
-wavenumbers they denote*, grid, components, precision, system, cadence
-and `dt` (the module docstring's resume semantics) — and anything else
-is a hard error asking you to move the old pair aside, rather than a
-stream whose two halves mean different things. A clean continuation
-duplicates one sample at the seam, and a run resumed from an earlier
-snapshot than its stream reaches records a stretch again: the readers
-keep the later run's records of either.
+**Resume.** An existing `probes.bin`/`probes.json` pair is appended to only
+when the sidecar matches the current run (the module docstring's resume
+semantics); anything else is an error that asks you to move the old pair aside.
+A clean continuation duplicates one sample at the seam, and a run resumed from
+an earlier snapshot than its stream reaches records a stretch again: the
+readers keep the later run's records of either.
 
 ## `[force]` — white-in-time stochastic mode kicks
 
@@ -144,17 +141,10 @@ mid-experiment (the record layout and the sidecar: the module
 docstring's "File format"). The reader is
 `dnsjax_lab.analysis.response.ssi`.
 
-**A kick's increment is generally not discretely solenoidal**, and what
-becomes of that part depends on the scheme. Under the default
-`res.consistent_imm` it lands in the carried state intact and is
-discarded one step later, so it reaches exactly one nonlinear
-evaluation (two under `cnab2`) and never a solve; the legacy primitive
-influence-matrix method (`res.consistent_imm = false`) instead feeds it
-into the pressure Poisson right-hand side and damps it over the
-following steps. Either way it is a bounded, per-event,
-truncation-class effect rather than an accumulating one (the
-`forcing.py` module docstring). Keep injected profiles solenoidal if
-the distinction matters for the response being identified.
+**A kick's increment is generally not discretely solenoidal.** What becomes
+of that part depends on the scheme (the `forcing.py` module docstring), but
+it stays a bounded effect of each kick and does not accumulate. Keep the
+injected profiles solenoidal if it matters for the response being identified.
 
 ## Format versions
 

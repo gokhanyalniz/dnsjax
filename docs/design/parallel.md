@@ -55,8 +55,8 @@ there.
 
 XLA's MPI collectives open one communicator per device group, the first time a
 program runs a collective over that group, and refuse unless they are on the
-thread that initialized MPI:
-`MPI: Communicator requested from a thread that is not the one MPI was initialized from`.
+thread that initialized MPI ("Communicator requested from a thread that is not
+the one MPI was initialized from").
 The error is fatal: the failed ranks leave the run while the others wait in the
 collective, until the teardown bound of an abnormal end (`dnsjax.run_status`)
 lets the launcher end them. The inline dispatch that
@@ -180,12 +180,9 @@ and the run hangs with nothing said (the remedy: the `Distribution` docstring).
 
 ### A distribution's Python
 
-Some interpreter builds abort a multi-process run inside `MPI_Init` with
-`free(): invalid pointer` from Open MPI's `opal_setenv` (Ubuntu 24.04's
-`python3.12` with its Open MPI 4.1.6 does). Such a binary holds its own copy of
-the C library's `environ` (a copy relocation: `R_X86_64_COPY` in `readelf -r`
-of the interpreter), and MPItrampoline opens the MPI wrapper deep-bound
-(`RTLD_DEEPBIND`), so Open MPI reads two environment arrays and frees a string
-it does not own. The interpreters uv manages read `environ` through the global
-offset table and are unaffected, as is every gloo run. The user-facing check
-and the ways round it: `docs/cpu-collectives.md`.
+Which interpreters abort inside `MPI_Init`, the check and the ways round it are
+in `docs/cpu-collectives.md`. The mechanism: such a binary holds its own copy
+of the C library's `environ` (a copy relocation), and MPItrampoline opens the
+MPI wrapper deep-bound (`RTLD_DEEPBIND`), so Open MPI's `opal_setenv` reads two
+environment arrays and frees a string it does not own. An interpreter that
+reads `environ` through the global offset table has one array only.

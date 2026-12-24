@@ -80,8 +80,7 @@ cotangents including the reciprocated diagonal.
 
 All of that runs on CPU, including the composition: the adjoint is
 executed *through* `.solve`'s `shard_map` in interpret mode with the
-kernel branch forced, and finite-differenced there, so the rule is known
-to compose and not merely to be right in isolation.
+kernel branch forced, and finite-differenced there.
 
 Two things remain to be verified on a GPU. First, Triton's lowering of
 the transposed kernel: neither interpret mode nor a lowering check can

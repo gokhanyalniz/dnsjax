@@ -1,11 +1,8 @@
 # The lab's Design notes
 
-Why the lab's code is the way it is, where that takes more than a
-sentence: the counterpart of the solver's
-[`docs/design/`](../../../docs/design/README.md), under the same rules. A
-module whose docstring has a "Design notes" section names its page here,
-and refers to an entry by its title. What the code does now is in the
-docstrings.
+The lab's counterpart of the solver's
+[`docs/design/`](../../../docs/design/README.md), under the same rules: the
+measurements and rejected alternatives behind the lab's code.
 
 | page | modules |
 |---|---|

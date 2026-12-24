@@ -48,21 +48,24 @@ the default backends:
 - **Wall-normal operators** — the Pallas backend stores no-pivot banded LU
   factors: $(2p + 1) \cdot n_y$ reals per matrix per Fourier mode, with the
   half-bandwidth $p$ equal to `fd_order`, over the $(n_z - 1)(n_x/2)$ mode
-  plane — that is $m (2p + 1)/2$ fields for $m$ banded matrices, the one
-  term that grows with `fd_order`. Here $m = 2$ for
-  plane-Couette/Poiseuille and $3$ for the pipe and Taylor–Couette, plus
-  $v$ field-sized boundary-response vectors ($v/2$ fields): $v = 2$, or
-  $3$ for the pipe. The legacy primitive scheme
-  (`res.consistent_imm = false`) stores one more matrix in the
-  curvilinear geometries and up to six response vectors. Switching to
-  `solver.backend = "dense"` replaces $(2p + 1)$ by $n_y$ per matrix — the
-  one super-linear option, and the reason Pallas is the wall-bounded
-  default. (`solver.pallas_kernel` is a different axis: it selects which
-  sweep reads the banded factors, not how they are stored, so it moves
-  nothing here.) Triply-periodic systems store no matrices at all
-  (their implicit solve is diagonal in spectral space), only four real
-  coefficient arrays — wavenumber and inverse-Laplacian factors,
-  $\approx 2$ fields.
+  plane — that is $m (2p + 1)/2$ fields for $m$ banded matrices, the one term
+  that grows with `fd_order`. Here $m = 2$ for plane-Couette/Poiseuille and $3$
+  for the pipe and Taylor–Couette, plus $v$ boundary-response vectors, one real
+  per wall-normal point and mode or half a field each: $v = 2$, or $3$ for the
+  pipe. This counts whole bands, as a GPU run stores them; a CPU run leaves out
+  most of the zeros among them, 37 to 43 % of the whole factors at the default
+  order
+  ([The structural zeros of the factors](design/solvers.md#the-structural-zeros-of-the-factors)).
+  The legacy primitive scheme (`res.consistent_imm = false`) stores one more
+  matrix in the curvilinear geometries and up to six response vectors.
+  Switching to `solver.backend = "dense"` replaces $(2p + 1)$ by $n_y$ per
+  matrix — the one super-linear option, and the reason Pallas is the
+  wall-bounded default. (`solver.pallas_kernel` is a different axis: it selects
+  which sweep reads the banded factors, not how they are stored, so it moves
+  nothing here.) Triply-periodic systems store no matrices at all (their
+  implicit solve is diagonal in spectral space), only four real coefficient
+  arrays — the Laplacian, its inverse and the two factors of the implicit
+  solve, $\approx 2$ fields.
 
 Summing these, the leading-order total per device is
 
@@ -161,74 +164,47 @@ reshard remains. `jax.device_count()` must equal $n_{p0} \cdot n_{p1}$.
 ### Choosing the device grid
 
 The two exchanges are not equivalent. The `np1` exchange
-($z \leftrightarrow k_x$) runs while the array still carries the
-**oversampled** spanwise extent, whereas the `np0` exchange
-($y \leftrightarrow k_z$) runs after the truncation to stored modes — so
-at the default oversampling `np1` moves $3/2$ as many bytes. And a
-second grid axis does not divide the first exchange more finely, it
-**adds** a second one: one exchange per transform on a one-dimensional
-grid, two on a two-dimensional one, each a synchronization point. The
-rules below and their reasons: the `Distribution` docstring in
-`src/dnsjax/parameters.py`.
+($z \leftrightarrow k_x$) carries the **oversampled** spanwise extent, the
+`np0` exchange ($y \leftrightarrow k_z$) only the stored modes, so at the
+default oversampling `np1` moves $3/2$ as many bytes. And a second grid axis
+does not divide the first exchange more finely, it **adds** a second one, a
+synchronization point of its own. The rules that follow, whatever the device
+(their reasons: the `Distribution` docstring in `src/dnsjax/parameters.py`):
 
-**Independently of the device type:**
-
-1. **On one node, stay one-dimensional.** Split on `np0` by default:
-   its exchange carries $2/3$ of the bytes, and its mode axis tiles far
-   more coarsely on GPU. Split on `np1` instead when `ny` (`nr`) will
-   not divide the device count or is too small for it.
-2. **Across nodes, keep `np0` large as well.** The grid is laid out
-   row-major over the devices ordered by node, so with `np1` dividing
-   the devices per node the `np1` groups fall within a node, whatever
-   order the launcher numbers the ranks in; a multi-node run prints how
-   many nodes each group spans. Aligning the grid with the nodes
-   (`np1` = devices per node, `np0` = number of nodes) would confine the
-   heavier exchange to the node, but on CPU that argument loses to the
-   first rule's. On
-   [ARCHER2](#strong-scaling-on-archer2) (two 64-core AMD EPYC 7742
-   and 16 DDR4-3200 channels per node, Slingshot between nodes; 128
-   ranks per node, Cray MPICH) at `1280 x 383 x 384` the fastest grid
-   on 1, 2 and 4 nodes was `(128, n)` — the largest `np0` dividing the
-   rank count that pads the 383 wall-normal points by only the one
-   point any split of them needs, the rest on `np1`, whose groups of
-   `n` consecutive ranks still fall within a node — and the aligned
-   `(n, 128)` the slowest that fit. `(128, n)` kept its lead to 32
-   nodes, there on every run but one outlier, with `(64, 2n)` the
-   runner-up (the measured margins:
+1. **On one node, stay one-dimensional**, on `np0` by default. Split on `np1`
+   instead when `ny` (`nr`) will not divide the device count or is too small
+   for it.
+2. **Across nodes, keep `np0` large as well**: the largest that pads the
+   wall-normal points least, with the rest on `np1`. When `np1` divides the
+   devices per node, its groups fall within a node, whatever order the
+   launcher numbers the ranks in; a multi-node run prints how many nodes each
+   group spans. On [ARCHER2](#strong-scaling-on-archer2) at
+   `1280 x 383 x 384` that grid, `(128, n)`, had the fastest mean on 1 to 16
+   nodes, and the node-aligned `(n, 128)` was the slowest that fit (the
+   margins, and the runs on 32 nodes:
    [Choosing the device grid](design/parameters.md#choosing-the-device-grid)).
-   Splitting on `np1` alone across nodes is the one arrangement
-   to avoid: it puts the $3/2$-sized exchange on the network (`(1, 256)`
-   did not fit in two ARCHER2 nodes' memory). Untested across GPU nodes.
-3. **Snapshots follow the same pattern**, but only for the first
-   reason: a one-dimensional grid reshards once per save instead of
-   twice. Write granularity does not enter the choice — the reshard
-   trims the divisibility padding as it goes, so every grid writes each
-   component as one contiguous range per device.
+   Do not split on `np1` alone across nodes, which puts the $3/2$-sized
+   exchange on the network. None of this has been tested across GPU nodes.
+3. **Snapshots** prefer a one-dimensional grid too: it reshards once per save
+   instead of twice. Every grid writes each component as one contiguous range
+   per device.
 
-**On CPU** the mode plane carries no tile round-up — the Pallas kernel
-never runs — so `np1` may be taken as far as the mode count allows, and
-one device per process makes $n_{p0} \cdot n_{p1}$ the rank count.
-Measured at four and eight ranks, the per-exchange cost dominates its
-volume: a two-dimensional grid is slower than the best one-dimensional
-one, while the $3/2$ volume difference between the two one-dimensional
-grids matters for the transform itself but little for the step around
-it (the measurements:
-[Choosing the device grid](design/parameters.md#choosing-the-device-grid)).
-Routing
-the collectives through MPI rather than `gloo`
-([CPU collectives](cpu-collectives.md)) speeds up every exchange,
-shifting weight from the per-exchange cost back toward volume.
+**On CPU** the mode plane carries no tile round-up, since the Pallas kernel
+never runs, so `np1` may be taken as far as the mode count allows, and one
+device per process makes $n_{p0} \cdot n_{p1}$ the rank count. At four and
+eight ranks the count of exchanges matters more than their volume, which is
+why the one-dimensional rule is the firm one. Collectives through MPI
+([CPU collectives](cpu-collectives.md)) speed up every exchange and shift the
+weight back toward volume.
 
 **On GPU** the mode plane is tiled, which makes `np1` the granular axis:
 keep $(n_x/2)/n_{p1}$ a multiple of `solver.pallas_block_m1` $= 32$,
 where $(n_z-1)/n_{p0}$ need only clear `pallas_block_m0` $= 2$. A
 minimal-box `nx = 32` split four ways leaves four streamwise modes per
 device, padded to 32 — lower the block size, or move the split to `np0`.
-With a fast intra-node interconnect and production-sized arrays the
-exchange is likelier limited by volume than by its per-exchange cost,
-the regime where `np0` moving $2/3$ of the bytes should tell; comparing
-the two one-dimensional grids on the target machine is then worth one
-pair of runs.
+With a fast intra-node interconnect and production-sized arrays the volume of
+an exchange is likely to matter more than the count, which favours `np0`; one
+pair of runs on the target machine compares the two one-dimensional grids.
 
 The production pipe run of [`running.md`](running.md#launching) on four
 devices of one node, one-dimensionally:
@@ -257,17 +233,15 @@ mpirun -np 4 .venv/bin/dnsjax \
 Because `np0 * np1` counts *devices* rather than processes, a single-node
 multi-GPU run is most reliably launched as one process that addresses every
 visible GPU; multi-node runs use one process per node spanning that node's
-GPUs. A single-process launch coordinates nothing, so it starts no
-distributed runtime and needs no launcher; on CPU, though, one process
-means one device: several CPU devices in one process is
-oversubscription, and asking for it is refused with the `mpirun -np N`
-that works. The ranks of a multi-process run discover each other from
-the launcher environment where it says enough (Open MPI 5's included,
-and the PBS, SLURM, LSF and Grid Engine node lists), and otherwise from
-JAX's own cluster detection; a site matching nothing is one
-`JAX_COORDINATOR_ADDRESS` export away, and says so rather than failing
-obscurely. How, and the SLURM launch details: the `Distribution`
-docstring in `parameters.py`.
+GPUs. A single-process launch coordinates nothing, so it starts no distributed
+runtime and needs no launcher; on CPU, though, one process means one device:
+several CPU devices in one process is oversubscription, and asking for it is
+refused with the `mpirun -np N` that works. The ranks of a multi-process run
+discover each other from the launcher environment where it says enough (Open
+MPI 5's included, and the PBS, SLURM, LSF and Grid Engine node lists), and
+otherwise from JAX's own cluster detection; where neither matches, the run asks
+for `JAX_COORDINATOR_ADDRESS`. How, and the SLURM launch details: the
+`Distribution` docstring in `parameters.py`.
 
 A **CPU** run is pinned to one XLA thread per rank — a lone process
 exactly like a rank of sixteen: the pool follows `NPROC`, which the run
@@ -343,57 +317,51 @@ and 320 and `(1, 128)` pads neither (its oversampled spanwise axis
 rounds from 480 to 512 points). The sweep driver prints every
 layout's padding before anything runs.
 
-**Size the node, not only the rank.** On a node of many cores and a few
-GiB per core, every rank's own runtime — the interpreter, jaxlib, the
-compiled programs, the MPI library's buffers — is multiplied by the rank
-count, on top of the problem's share, and it is a large fraction of the
-budget: about 0.45 GiB of private memory per rank for a production
-plane-channel configuration on a workstation, before any site MPI's own;
-on an [ARCHER2](#strong-scaling-on-archer2) node (two 64-core AMD EPYC
-7742, 256 GB over 16 DDR4-3200 channels; Cray MPICH), measured on a
-problem too small to matter, about 0.65 GiB per rank at `(2, 64)` and
-1.0 GiB at `(1, 128)` — 85 and 130 GiB of the node's 222 before the
-problem's own share. On the production run measured there, a rank held
-about 1.1 GiB besides its share of the problem's 93.5 GiB while stepping
-at `(128, n)` (0.9 GiB at `(64, 2n)`) on up to 16 nodes, and more
-beyond: 1.2 GiB at 32 nodes and 1.3 at 64. (Those runs stored the banded
-factors whole; [trimmed](design/solvers.md#the-structural-zeros-of-the-factors),
-as a CPU run stores them, the problem's share is estimated at 0.75 of
-that.) One process on the first node
-held some 70 KiB more per rank of the job on top (0.57 GiB more at 8192
-ranks). What sets that footprint is the grid: the per-node peaks there
-(shared pages counted once) fit 0.47 GiB per rank plus 3.4 MiB for each
-rank it exchanges with, $n_{p0} + n_{p1} - 2$ of them, on 8 to 64 nodes,
-and about as much (2.9 MiB) on one node, where every partner is local
-(the measurement:
+**Size the node, not only the rank.** On a node of many cores and a few GiB
+per core, every rank's own runtime (the interpreter, jaxlib, the compiled
+programs, the MPI library's buffers) is multiplied by the rank count, on top
+of the problem's share. A production plane-channel configuration on a
+workstation takes about 0.45 GiB of private memory per rank before any site
+MPI's own. On an [ARCHER2](#strong-scaling-on-archer2) node, a problem too
+small to matter takes about 0.65 GiB per rank at `(2, 64)` and 1.0 GiB at
+`(1, 128)`: 85 and 130 of the node's 222 GiB. On the production run measured
+there, a rank held about 1.1 GiB besides its share of the problem's 93.5 GiB
+while stepping at `(128, n)` (0.9 GiB at `(64, 2n)`) on up to 16 nodes,
+1.2 GiB on 32 and 1.3 on 64, and one process on the first node some 70 KiB
+more per rank of the job (0.57 GiB at 8192 ranks). Those runs stored the
+banded factors whole;
+[trimmed](design/solvers.md#the-structural-zeros-of-the-factors), as a CPU run
+now stores them, the problem's share is estimated at 0.75 of that.
+
+The grid sets that footprint: it grows by 3.4 MiB for each rank that a rank
+exchanges with, $n_{p0} + n_{p1} - 2$ of them, on top of 0.47 GiB. At a given
+rank count the square grid therefore needs the least. Extrapolated past the
+190 partners measured, the footprint alone would fill a node near 380
+partners, as many as `(128, 256)` has on 256 nodes (the fit and its range:
 [Memory per exchange partner](design/parameters.md#memory-per-exchange-partner)).
-At a given rank count the square grid has the fewest
-partners; at 128 ranks per node a grid on $N$ nodes has at least
-$2\sqrt{128 N} - 2$, so were the growth to continue past the 190
-partners measured, the footprint alone would fill a node near 380
-partners, which `(128, 256)` reaches on 256 nodes. Three things separate
-the problem's share from the rest: a memory budget (the lab's) predicts
-the problem's share per rank for any layout from XLA's own buffer
-assignment, without the machine; the `Peak host memory` line of a run
-reports what the operating system saw at the high-water mark, start-up
-included, and the `Resident host memory` line under it what the run
-still holds at the end; and a per-node sampler (the lab's, which the
-SLURM example runs as `MEMWATCH`) samples each node's total during a
-job, so an out-of-memory kill is placed against its layout and start-up
-phase. A layout that does not fit is helped, in order, by less padding,
-by `solver.rhs_transform_chunks`, by a squarer grid (fewer partners),
-and by fewer ranks per node.
+
+Three things separate the problem's share from the rest:
+
+- the lab's memory budget predicts the problem's share per rank for any
+  layout from XLA's own buffer assignment, without the machine;
+- the `Peak host memory` line of a run reports the high-water mark that the
+  operating system saw, start-up included, and the `Resident host memory`
+  line under it what the run still holds at the end;
+- the lab's per-node sampler, which the SLURM example runs as `MEMWATCH`,
+  samples each node's total during a job, so an out-of-memory kill is placed
+  against its layout and start-up phase.
+
+A layout that does not fit is helped, in order, by less padding, by
+`solver.rhs_transform_chunks`, by a squarer grid, and by fewer ranks per node.
 
 **Wall-normal derivatives** run as stencils on CPU rather than as dense
-$n_y \times n_y$ matrix products (`solver.wall_normal_matvec = "auto"`):
-at the per-rank size of a `1280 x 385 x 320` run on 128 ranks that
-removes three quarters of the step's floating-point work and about 15 %
-of its time on one core of a laptop processor, at unchanged memory (the
-measured table:
-[The wall-normal stencil](design/wall-bounded.md#the-wall-normal-stencil)).
-The sweep driver
-measures the same trade on the target node, as one of its variants, in
-one sweep.
+$n_y \times n_y$ matrix products (`solver.wall_normal_matvec = "auto"`): at the
+per-rank size of a `1280 x 385 x 320` run on 128 ranks that removes three
+quarters of the step's floating-point work and about 15 % of its time on one
+core of a laptop processor, at unchanged memory (the measured table:
+[The wall-normal stencil](design/wall-bounded.md#the-wall-normal-stencil)). The
+sweep driver measures the same trade on the target node, as one of its
+variants, in one sweep.
 
 **Across nodes**, start from the largest padding-free `np0` (rule 2 of
 *Choosing the device grid*) and measure. The sweep driver, run inside
@@ -576,7 +544,7 @@ whose `np0` exchange sends each peer twice as many bytes. So the same
 work runs faster on a smaller block. That is consistent with each
 rank's working set starting to fit in cache — one spectral field per
 rank is 720 KiB at 16 nodes and 360 KiB at 32, against 512 KiB of L2
-per core — though no hardware counters were read to show it.
+per core.
 
 **What it means for a run.** The one-node test above tells a per-rank
 effect from the network's on any machine. With a `parameters.toml` that

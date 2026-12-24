@@ -1,10 +1,9 @@
 # Faster CPU collectives
 
-Across processes on CPU, JAX exchanges data over TCP (`gloo`) unless it
-can route the collectives through MPI instead — which is faster, and
-which costs a multi-process run nothing to arrange, being under `mpirun`
-by definition. This page is only about that choice. GPU runs are
-unaffected: their collectives go through NCCL.
+Across processes on CPU, JAX exchanges data over TCP (`gloo`) unless it can
+route the collectives through MPI, which is faster and needs one small
+library, built once per machine. GPU runs are unaffected: their collectives
+go through NCCL.
 
 Start at the [README](../README.md) for the solver itself, and at
 [`scaling.md`](scaling.md) for how the work is split across devices in
@@ -70,11 +69,11 @@ ends a run whose processes are all alive but wait for one another;
 
 ## A distribution's Python
 
-Some interpreter builds abort a multi-process run inside `MPI_Init`,
-with `free(): invalid pointer` from Open MPI's `opal_setenv`: Ubuntu
-24.04's own `python3.12` with its Open MPI 4.1.6 does (the mechanism:
-[A distribution's Python](design/parallel.md#a-distributions-python)). This shows
-which kind an interpreter is:
+Some interpreter builds abort a multi-process run inside `MPI_Init`, with
+`free(): invalid pointer` from Open MPI's `opal_setenv`: Ubuntu 24.04's own
+`python3.12` with its Open MPI 4.1.6 does (the mechanism:
+[A distribution's Python](design/parallel.md#a-distributions-python)). This
+shows which kind an interpreter is:
 
 ```bash
 readelf -r "$(command -v python3)" | grep environ
@@ -93,12 +92,10 @@ as is every `gloo` run. Three ways round it:
 
 ## Why the ordering matters
 
-All of this works because nothing in a `dnsjax` run touches MPI before
-XLA does — XLA calls `MPI_Init` itself, so an earlier initialization
-aborts the run. Worth knowing only if you add something that might. The
-rank bootstrap, the single-process skip and the collectives
-auto-selection live in `configure_jax_runtime`
-(`src/dnsjax/bootstrap.py`); the four environment variables that steer
-it (`JAX_COORDINATOR_ADDRESS`, `JAX_COORDINATOR_PORT`,
-`MPITRAMPOLINE_LIB`, `JAX_CPU_COLLECTIVES_IMPLEMENTATION`) are none of
-them dnsjax parameters.
+XLA calls `MPI_Init` itself, so nothing in a `dnsjax` run may touch MPI before
+it: an earlier initialization aborts the run. The rank bootstrap, the
+single-process skip and the collectives auto-selection live in
+`configure_jax_runtime` (`src/dnsjax/bootstrap.py`); the four environment
+variables that steer it (`JAX_COORDINATOR_ADDRESS`, `JAX_COORDINATOR_PORT`,
+`MPITRAMPOLINE_LIB`, `JAX_CPU_COLLECTIVES_IMPLEMENTATION`) are not dnsjax
+parameters.
