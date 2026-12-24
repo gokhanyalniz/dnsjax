@@ -73,8 +73,11 @@ __all__ = [
     "profiles_sha256",
     "recover_basis",
     "save_modes_npz",
+    "generator_line",
     "growth_curve",
+    "identified_growth",
     "input_response_curve",
+    "projected_growth_curve",
     "restrict",
 ]
 
@@ -563,6 +566,43 @@ def restrict(a: np.ndarray, p: np.ndarray) -> np.ndarray:
             f"|P^H P - I| = {gram_err:.2e})"
         )
     return p.conj().T @ np.asarray(a) @ p
+
+
+# ── An identified generator beside the exported one ──────────────
+
+
+def identified_growth(
+    l_id: np.ndarray, a: np.ndarray, basis: np.ndarray | None, ts: np.ndarray
+) -> dict[str, np.ndarray]:
+    r"""The three growth curves an identification saves.
+
+    ``G_id`` is the identified *l_id*'s, ``G_ref`` that of the exported
+    *a* restricted to *basis* (:func:`restrict`) and ``G_proj`` the
+    projected propagator's (:func:`projected_growth_curve`), which the
+    fit measures in its own limit.  Without a *basis* (``None``: the
+    whole resolved space) the last two are one curve, that of *a*.
+    """
+    out = {"G_id": growth_curve(l_id, ts)}
+    if basis is None:
+        out["G_ref"] = out["G_proj"] = growth_curve(a, ts)
+    else:
+        out["G_ref"] = growth_curve(restrict(a, basis), ts)
+        out["G_proj"] = projected_growth_curve(a, basis, ts)
+    return out
+
+
+def generator_line(result: dict, growth: dict[str, np.ndarray]) -> str:
+    """An identified generator's stability and growth, for a summary.
+
+    *result* is an identification's (``spectral_abscissa``, ``stable``),
+    *growth* its :func:`identified_growth`.
+    """
+    off = np.abs(growth["G_id"] - growth["G_ref"]) / growth["G_ref"]
+    return (
+        f"spectral abscissa {result['spectral_abscissa']:+.4e} "
+        f"({'stable' if result['stable'] else 'UNSTABLE'}), "
+        f"max |G_id - G_ref|/G_ref = {float(np.max(off)):.3g}"
+    )
 
 
 # ── CLI ──────────────────────────────────────────────────────────

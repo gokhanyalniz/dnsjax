@@ -377,26 +377,18 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     from dnsjax_lab.analysis.response.operator_tools import (
-        growth_curve,
-        projected_growth_curve,
-        restrict,
+        generator_line,
+        identified_growth,
     )
 
     op = result.pop("op")
     delta = result.pop("delta")
-    basis = result["basis"]
+    basis = result["basis"] if args.modes_npz is not None else None
     t_max = args.growth_tmax
     if t_max is None:
         t_max = 2.0 * float(np.max(result["lags"]))
     t_grid = delta * np.arange(int(round(t_max / delta)) + 1)
-    g_id = growth_curve(result["L"], t_grid)
-    a_ref = restrict(op.A, basis) if args.modes_npz is not None else op.A
-    g_ref = growth_curve(a_ref, t_grid)
-    g_proj = (
-        projected_growth_curve(op.A, basis, t_grid)
-        if args.modes_npz is not None
-        else g_ref
-    )
+    growth = identified_growth(result["L"], op.A, basis, t_grid)
     np.savez(
         args.out,
         readme=(
@@ -413,17 +405,11 @@ def main(argv: list[str] | None = None) -> int:
             "basis, the basis truncation); " + FRAME_README
         ),
         t_grid=t_grid,
-        G_id=g_id,
-        G_ref=g_ref,
-        G_proj=g_proj,
+        **growth,
         **result,
     )
     print(
-        f"[lim] wrote {args.out}: spectral abscissa "
-        f"{result['spectral_abscissa']:+.4e} "
-        f"({'stable' if result['stable'] else 'UNSTABLE'}), "
-        f"max |G_id - G_ref|/G_ref = "
-        f"{float(np.max(np.abs(g_id - g_ref) / g_ref)):.3g}, "
+        f"[lim] wrote {args.out}: {generator_line(result, growth)}, "
         f"lag residuals {np.round(result['residuals'], 4)}."
     )
     print(f"[lim] {frame_line(result)}.")

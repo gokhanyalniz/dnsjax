@@ -620,17 +620,13 @@ def main(argv: list[str] | None = None) -> int:
         args.responses, args.operator, args.modes_npz, horizons
     )
     from dnsjax_lab.analysis.response.operator_tools import (
-        growth_curve,
-        projected_growth_curve,
-        restrict,
+        generator_line,
+        identified_growth,
     )
 
     op = result.pop("op")
     t_ref = result.pop("t_ref")
-    basis = result["basis"]
-    g_id = growth_curve(result["L"], t_ref)
-    g_ref = growth_curve(restrict(op.A, basis), t_ref)
-    g_proj = projected_growth_curve(op.A, basis, t_ref)
+    growth = identified_growth(result["L"], op.A, result["basis"], t_ref)
     np.savez(
         args.out,
         readme=(
@@ -643,17 +639,11 @@ def main(argv: list[str] | None = None) -> int:
             + FRAME_README
         ),
         t_grid=t_ref,
-        G_id=g_id,
-        G_ref=g_ref,
-        G_proj=g_proj,
+        **growth,
         **result,
     )
     print(
-        f"[ensemble] wrote {args.out}: spectral abscissa "
-        f"{result['spectral_abscissa']:+.4e} "
-        f"({'stable' if result['stable'] else 'UNSTABLE'}), "
-        f"max |G_id - G_ref|/G_ref = "
-        f"{float(np.max(np.abs(g_id - g_ref) / g_ref)):.3g}, "
+        f"[ensemble] wrote {args.out}: {generator_line(result, growth)}, "
         f"horizon residuals {np.round(result['residuals'], 4)}."
     )
     print(f"[ensemble] {frame_line(result)}.")

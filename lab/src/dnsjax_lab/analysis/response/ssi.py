@@ -480,9 +480,6 @@ def identify_ssi(
         )
     )
     dt_force = float(f0["it_force"]) * float(f0["dt"])
-    from dnsjax_lab.analysis.response.operator_tools import restrict
-
-    a_ref = restrict(op.A, p)
     try:
         var_pred = predicted_forced_variance(op.A, p, eps, dt_force)
     except ValueError:
@@ -503,7 +500,6 @@ def identify_ssi(
         "var_forced_predicted": var_pred,
         "basis": p,
         "op": op,
-        "a_ref": a_ref,
         "delta": delta,
     }
 
@@ -581,20 +577,17 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     from dnsjax_lab.analysis.response.operator_tools import (
-        growth_curve,
-        projected_growth_curve,
+        generator_line,
+        identified_growth,
     )
 
     op = result.pop("op")
-    a_ref = result.pop("a_ref")
     delta = result.pop("delta")
     t_max = args.growth_tmax
     if t_max is None:
         t_max = 2.0 * float(np.max(result["lags"]))
     t_grid = delta * np.arange(int(round(t_max / delta)) + 1)
-    g_id = growth_curve(result["L"], t_grid)
-    g_ref = growth_curve(a_ref, t_grid)
-    g_proj = projected_growth_curve(op.A, result["basis"], t_grid)
+    growth = identified_growth(result["L"], op.A, result["basis"], t_grid)
     np.savez(
         args.out,
         readme=(
@@ -608,18 +601,13 @@ def main(argv: list[str] | None = None) -> int:
             "estimator noise floor; " + FRAME_README
         ),
         t_grid=t_grid,
-        G_id=g_id,
-        G_ref=g_ref,
-        G_proj=g_proj,
+        **growth,
         **result,
     )
     print(
         f"[ssi] wrote {args.out}: {result['n_kicks']} kicks, "
-        f"causality {result['causality']:.3g}, spectral abscissa "
-        f"{result['spectral_abscissa']:+.4e} "
-        f"({'stable' if result['stable'] else 'UNSTABLE'}), "
-        f"max |G_id - G_ref|/G_ref = "
-        f"{float(np.max(np.abs(g_id - g_ref) / g_ref)):.3g}, "
+        f"causality {result['causality']:.3g}, "
+        f"{generator_line(result, growth)}, "
         f"variance measured {result['var_measured']:.3e} vs forced "
         f"prediction {result['var_forced_predicted']:.3e}."
     )
