@@ -82,8 +82,8 @@ Stepping:
   pressure of every wall-bounded flow against NumPy sums and dense
   solves; run it first after any change to their equations.
 - `test_laminar_smoke.py` (both suites: every wall-bounded flow but
-  the curved pipe), `test_random_smoke.py` (both suites: every stepping
-  machinery and its variants).
+  the curved pipe), `test_random_smoke.py` (both suites: a nonlinear
+  run of every stepping machinery, in the core of its variants too).
 - `test_cnab2.py` and `test_adaptive.py` (both suites),
   `test_temporal_order.py`, `test_imm_continuity.py`,
   `test_energy_budget.py`, `test_autodiff.py` (`--only`),

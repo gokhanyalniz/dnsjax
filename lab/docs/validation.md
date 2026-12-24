@@ -32,7 +32,7 @@ uv run python lab/tests/test_transient_growth.py
 | Claim | Pinned by |
 |---|---|
 | The time step under every scheme a flow takes, its right-hand side, every `stats.dat` column and the CFL numbers solve the stated discrete equations to round-off, in every lab flow; the curved pipe's metric terms agree with the same flow written in Cartesian components | `lab/tests/test_dense_step.py` |
-| On the toroidal pipe, where the metric makes the constraint iterative, the discrete divergence tracks the corrector tolerance | `lab/tests/test_curved_pipe.py` |
+| On the toroidal pipe, where the metric makes the constraint iterative, the discrete divergence stays within a small multiple of the corrector tolerance | `lab/tests/test_curved_pipe.py` |
 | The azimuthal grid of `phys.curvature_padding` leaves no aliasing of the curved pipe's metric terms, and its random initial condition meets the toroidal continuity, both to round-off | `lab/tests/test_curved_pipe.py` |
 | Curvature produces Dean vortices: the streamwise maximum moves to the outer wall and the flux drops under a fixed pressure gradient | `lab/tests/test_curved_pipe.py` |
 | On the annulus, the base-flow coupling leaves the step's temporaries within one field of those of a total-field flow on the same steppers, under both schemes | `lab/tests/test_base_coupling_memory.py` |

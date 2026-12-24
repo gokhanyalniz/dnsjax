@@ -66,11 +66,9 @@ instead.
 The default reconstruction scheme is supported, as for every other
 wall-bounded flow, and needs nothing viscoelastic (the geometry
 docstring's "Time integration").  Guards: the ``viscoelastic-pipe``
-entry in ``lab/tests/test_random_smoke.py`` for the default and
-``viscoelastic-pipe-legacy-imm`` for the legacy path (both nonlinear
-gates -- the laminar smoke is linear and blind to either formulation's
-nonlinear path, and a fixed-resolution entry cannot see
-refinement-crossed thresholds).
+and ``viscoelastic-pipe-legacy`` cases of
+``lab/tests/test_dense_step.py``, one per scheme (the laminar smoke has
+no nonlinear term to see).
 
 Moving frame
 ------------

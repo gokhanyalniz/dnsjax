@@ -1,10 +1,9 @@
 r"""Laminar smoke tests for the lab's wall-bounded flows.
 
 The lab's table of ``tests/test_laminar_smoke.py`` (the runner:
-``tests/_laminar_smoke.py``): quasi-Keplerian (full circle and the
-``geo.m0 = 2`` wedge, whose azimuthal CFL doubles) is a base-flow
-system checked like the core ones.  The total-field flows bring checks
-of their own (each row's ``check``):
+``tests/_laminar_smoke.py``): quasi-Keplerian is a base-flow system
+checked like the core ones.  The total-field flows bring checks of
+their own (each row's ``check``):
 
 Dean flow is force-driven and integrates the **total** field, so it is
 checked differently: started from the *analytical* laminar profile, its
@@ -34,9 +33,9 @@ in the two packed `$k^2 = 0$` slots of its mean plane (the annulus's
 `$(\Phi, \omega_r)$` pair, the pipe's spin quad): a packing error
 would show as a drifting mean velocity (Dean's ``Ub_th``) even though
 no perturbation exists, and on the viscoelastic rows the polymer stress
-rides the sources.  The ``*-legacy-imm`` rows run the legacy
-``res.consistent_imm = False`` path instead, as the core's rows of that
-name do (``tests/test_laminar_smoke.py`` says why).
+rides the sources.  ``lab/tests/test_dense_step.py`` compares these flows
+with dense solves on a ``geo.m0 = 2`` wedge and, the total-field ones,
+on the legacy ``res.consistent_imm = False`` path.
 
 ``curved-pipe`` is deliberately **absent**: at its own curvature it has
 no laminar fixed point to sit at (its laminar state is the
@@ -44,12 +43,13 @@ two-dimensional Dean solution, which is numerical), and at
 ``geo.curvature = 0`` every curvature term vanishes, so the entry would
 pin the straight pipe a second time.  Its step is compared with dense
 solves in ``lab/tests/test_dense_step.py``, and its CLI path runs in the
-``curved-pipe`` entry of ``lab/tests/test_random_smoke.py``.
+``curved-pipe-mpi-pad`` entry of ``lab/tests/test_random_smoke.py``.
 
 Usage::
 
     uv run python lab/tests/test_laminar_smoke.py
-    uv run python lab/tests/test_laminar_smoke.py --np 2
+    uv run python lab/tests/test_laminar_smoke.py --np 2 \
+        --systems dean viscoelastic-dean viscoelastic-pipe
 """
 
 from __future__ import annotations
@@ -76,13 +76,11 @@ from _laminar_smoke import (
 # Quasi-Keplerian laminar azimuthal CFL: dt * max(U_theta/r) * nz/lz.
 # Omega(r) = A0 + B0/r^2 is monotone decreasing (B0 > 0), so the maximum
 # of U_theta/r is Omega(r1) = 1/r1 = (1-eta)/eta at the inner wall node
-# (eta = 0.71).  The full circle (m0 = 1) uses lz = 2*pi; the m0 = 2
-# wedge halves lz, doubling the azimuthal CFL.
+# (eta = 0.71); lz = 2*pi.
 _QK_ETA = 0.71
 CFL_TH_LAMINAR_QK = (
     SMOKE_DT * ((1 - _QK_ETA) / _QK_ETA) * SMOKE_NZ / (2 * math.pi)
 )
-CFL_TH_LAMINAR_QK_WEDGE = 2 * CFL_TH_LAMINAR_QK
 
 # E' is the deviation energy ||u - U_lam||^2 / 2 from the analytical
 # laminar Dean profile.  Observed ~7e-24 at ny=27 with the default
@@ -110,127 +108,102 @@ VE_BALANCE_TOL = 5e-3
 VE_E_DRIFT_TOL = 1e-4
 
 
-def check_dean(stdout: str, name: str) -> tuple[float, float]:
-    """Validate a Dean (analytical near-steady laminar) run.
+def _printed(
+    stdout: str, name: str, patterns: dict[str, re.Pattern]
+) -> dict[str, list[float]]:
+    """Every value the run printed for each of *patterns*, in order."""
+    lines = stdout.splitlines()
+    found = {
+        key: [float(m.group(1)) for m in map(pattern.search, lines) if m]
+        for key, pattern in patterns.items()
+    }
+    missing = [key for key, values in found.items() if not values]
+    if missing:
+        raise AssertionError(f"{name}: no {', '.join(missing)} in the output")
+    return found
 
-    The criteria: the module docstring.  Returns ``(last_err, last_ep)``
-    for the PASS summary.
+
+def _check_steady(
+    name: str,
+    got: dict[str, list[float]],
+    sink: float,
+    *,
+    err: float,
+    ep: float,
+    balance: float,
+    drift: float,
+) -> tuple[float, float]:
+    """A total-field laminar run stayed at its analytical state.
+
+    *got* holds the printed values and *sink* what the input `$I$` must
+    equal at the end; the keywords are the bounds.  Returns ``(last_err,
+    last_ep)`` for the PASS summary.
     """
-    last_err: float | None = None
-    ep_vals: list[float] = []
-    e_vals: list[float] = []
-    i_vals: list[float] = []
-    d_vals: list[float] = []
-    for line in stdout.splitlines():
-        m = ERR_PATTERN.search(line)
-        if m:
-            last_err = float(m.group(1))
-        for pat, acc in (
-            (EP_PATTERN, ep_vals),
-            (E_PATTERN, e_vals),
-            (I_PATTERN, i_vals),
-            (D_PATTERN, d_vals),
-        ):
-            m = pat.search(line)
-            if m:
-                acc.append(float(m.group(1)))
-
-    if last_err is None or not (ep_vals and e_vals and i_vals and d_vals):
-        raise AssertionError(f"{name}: could not parse Dean diagnostics")
-
-    if last_err > ERR_THRESHOLD:
+    last = {key: values[-1] for key, values in got.items()}
+    if last["err"] > err:
         raise AssertionError(
-            f"{name}: stepping error {last_err:.3e} > {ERR_THRESHOLD:.0e}"
+            f"{name}: stepping error {last['err']:.3e} > {err:.0e}"
         )
-
-    last_ep = ep_vals[-1]
-    if last_ep > DEAN_EP_THRESHOLD:
+    last_ep = last["E'"]
+    if last_ep > ep:
         raise AssertionError(
-            f"{name}: deviation energy from laminar {last_ep:.3e} "
-            f"> {DEAN_EP_THRESHOLD:.0e}"
+            f"{name}: deviation energy {last_ep:.3e} from laminar > {ep:.0e}"
         )
-
-    last_i, last_d = i_vals[-1], d_vals[-1]
-    if last_i <= 0.0 or last_d <= 0.0:
+    if last["I"] <= 0.0 or sink <= 0.0:
         raise AssertionError(
-            f"{name}: non-positive I={last_i:.3e} or D={last_d:.3e}"
+            f"{name}: non-positive I={last['I']:.3e} or sink {sink:.3e}"
         )
-    if abs(last_i - last_d) > DEAN_IB_TOL * last_d:
+    if abs(last["I"] - sink) > balance * sink:
         raise AssertionError(
-            f"{name}: energy balance off: I={last_i:.6e}, D={last_d:.6e}"
+            f"{name}: energy balance off: I={last['I']:.6e}, "
+            f"dissipation and polymer work {sink:.6e}"
         )
-
-    if abs(e_vals[-1] - e_vals[0]) > DEAN_E_DRIFT_TOL * e_vals[0]:
+    first = got["E"][0]
+    if abs(last["E"] - first) > drift * first:
         raise AssertionError(
-            f"{name}: energy drift {e_vals[0]:.6e} -> {e_vals[-1]:.6e}"
+            f"{name}: energy drift {first:.6e} -> {last['E']:.6e}"
         )
+    return last["err"], last_ep
 
-    return last_err, last_ep
+
+_PRINTED = {
+    "err": ERR_PATTERN,
+    "E'": EP_PATTERN,
+    "E": E_PATTERN,
+    "I": I_PATTERN,
+}
+
+
+def check_dean(stdout: str, name: str) -> tuple[float, float]:
+    """Validate a Dean run (the criteria: the module docstring)."""
+    got = _printed(stdout, name, {**_PRINTED, "D": D_PATTERN})
+    return _check_steady(
+        name,
+        got,
+        got["D"][-1],
+        err=ERR_THRESHOLD,
+        ep=DEAN_EP_THRESHOLD,
+        balance=DEAN_IB_TOL,
+        drift=DEAN_E_DRIFT_TOL,
+    )
 
 
 def check_viscoelastic(stdout: str, name: str) -> tuple[float, float]:
     r"""Validate a viscoelastic laminar run (`$\epsilon=\kappa=0$`).
 
-    The criteria: the module docstring.  Returns ``(last_err, last_ep)``
-    for the PASS summary.
+    The criteria: the module docstring.
     """
-    last_err: float | None = None
-    ep_vals: list[float] = []
-    e_vals: list[float] = []
-    i_vals: list[float] = []
-    ds_vals: list[float] = []
-    wp_vals: list[float] = []
-    for line in stdout.splitlines():
-        m = ERR_PATTERN.search(line)
-        if m:
-            last_err = float(m.group(1))
-        for pat, acc in (
-            (EP_PATTERN, ep_vals),
-            (E_PATTERN, e_vals),
-            (I_PATTERN, i_vals),
-            (DS_PATTERN, ds_vals),
-            (WP_PATTERN, wp_vals),
-        ):
-            m = pat.search(line)
-            if m:
-                acc.append(float(m.group(1)))
-
-    if last_err is None or not (
-        ep_vals and e_vals and i_vals and ds_vals and wp_vals
-    ):
-        raise AssertionError(
-            f"{name}: could not parse viscoelastic diagnostics"
-        )
-
-    if last_err > VE_ERR_THRESHOLD:
-        raise AssertionError(
-            f"{name}: stepping error {last_err:.3e} > {VE_ERR_THRESHOLD:.0e}"
-        )
-
-    last_ep = ep_vals[-1]
-    if last_ep > VE_EP_THRESHOLD:
-        raise AssertionError(
-            f"{name}: deviation energy from laminar {last_ep:.3e} "
-            f"> {VE_EP_THRESHOLD:.0e}"
-        )
-
-    # Polymer energy balance I = D_s - W_p at the near-steady state.
-    last_i, last_ds, last_wp = i_vals[-1], ds_vals[-1], wp_vals[-1]
-    balance = last_ds - last_wp
-    if last_i <= 0.0:
-        raise AssertionError(f"{name}: non-positive I={last_i:.3e}")
-    if abs(last_i - balance) > VE_BALANCE_TOL * abs(last_i):
-        raise AssertionError(
-            f"{name}: energy balance off: I={last_i:.6e}, "
-            f"D_s - W_p={balance:.6e}"
-        )
-
-    if abs(e_vals[-1] - e_vals[0]) > VE_E_DRIFT_TOL * e_vals[0]:
-        raise AssertionError(
-            f"{name}: energy drift {e_vals[0]:.6e} -> {e_vals[-1]:.6e}"
-        )
-
-    return last_err, last_ep
+    extra = {"D_s": DS_PATTERN, "W_p": WP_PATTERN}
+    got = _printed(stdout, name, {**_PRINTED, **extra})
+    return _check_steady(
+        name,
+        got,
+        got["D_s"][-1] - got["W_p"][-1],
+        err=VE_ERR_THRESHOLD,
+        ep=VE_EP_THRESHOLD,
+        balance=VE_BALANCE_TOL,
+        drift=VE_E_DRIFT_TOL,
+    )
 
 
 SYSTEMS: list[dict] = [
@@ -246,35 +219,6 @@ SYSTEMS: list[dict] = [
             "-1.2",
             "--geo.eta",
             "0.71",
-            "--init.start_from_laminar",
-            "True",
-            "--stop.max_sim_time",
-            "0.04",
-            "--outs.it_stats",
-            "1",
-            "--res.nz",
-            "4",
-            "--res.ntheta",
-            "4",
-            "--res.nr",
-            "27",
-        ],
-    },
-    {
-        # The half-annulus wedge, as the core's taylor-couette-wedge.
-        "name": "quasi-keplerian-wedge",
-        "cfl_active": CFL_TH_LAMINAR_QK_WEDGE,
-        "args": [
-            "--phys.system",
-            "quasi-keplerian",
-            "--phys.re1",
-            "100",
-            "--phys.r_omega",
-            "-1.2",
-            "--geo.eta",
-            "0.71",
-            "--geo.m0",
-            "2",
             "--init.start_from_laminar",
             "True",
             "--stop.max_sim_time",
@@ -399,207 +343,6 @@ SYSTEMS: list[dict] = [
             "5",
             "--phys.el",
             "5",
-            "--init.start_from_laminar",
-            "True",
-            "--stop.max_sim_time",
-            "0.04",
-            "--outs.it_stats",
-            "1",
-            "--res.nz",
-            "4",
-            "--res.ntheta",
-            "4",
-            "--res.nr",
-            "27",
-        ],
-    },
-    {
-        # Viscoelastic pipe on an azimuthal wedge (geo.m0 = 2).  The
-        # tensor spin shifts m_eff = m + s and the axis parity that
-        # selects each slot's ghost sign ride the *physical*
-        # m = m0 * harmonic, which only a wedge tells apart from the
-        # harmonic index; this row's laminar state is m = 0 alone, where
-        # the two coincide, so it runs the wedge's setup to the fixed
-        # point without telling the selectors apart.
-        "name": "viscoelastic-pipe-wedge",
-        "cfl_active": CFL_GRID_LAMINAR_PIPE,
-        "step_columns": ("TrC_max",),
-        "check": check_viscoelastic,
-        "err_threshold": VE_ERR_THRESHOLD,
-        "args": [
-            "--phys.system",
-            "viscoelastic-pipe",
-            "--phys.epsilon",
-            "0",
-            "--phys.kappa",
-            "0",
-            "--phys.wi",
-            "5",
-            "--phys.el",
-            "5",
-            "--geo.m0",
-            "2",
-            "--init.start_from_laminar",
-            "True",
-            "--stop.max_sim_time",
-            "0.04",
-            "--outs.it_stats",
-            "1",
-            "--res.nz",
-            "4",
-            "--res.ntheta",
-            "4",
-            "--res.nr",
-            "27",
-        ],
-    },
-    {
-        # Viscoelastic azimuthal wedge (geo.m0 = 2): the axisymmetric
-        # laminar state stays a fixed point on the half-annulus wedge.
-        # At m = 0 the m0-scaled wavenumbers (m_eff = m + s with
-        # m = m0 * harmonic) take their full-circle values, so the row
-        # checks the wedge's setup, not that scaling.
-        "name": "viscoelastic-dean-wedge",
-        "cfl_active": None,
-        "step_columns": ("TrC_max",),
-        "check": check_viscoelastic,
-        "err_threshold": VE_ERR_THRESHOLD,
-        "args": [
-            "--phys.system",
-            "viscoelastic-dean",
-            "--phys.epsilon",
-            "0",
-            "--phys.kappa",
-            "0",
-            "--phys.wi",
-            "5",
-            "--phys.el",
-            "5",
-            "--geo.m0",
-            "2",
-            "--init.start_from_laminar",
-            "True",
-            "--stop.max_sim_time",
-            "0.04",
-            "--outs.it_stats",
-            "1",
-            "--res.nz",
-            "4",
-            "--res.ntheta",
-            "4",
-            "--res.nr",
-            "27",
-        ],
-    },
-    {
-        "name": "viscoelastic-pipe-legacy-imm",
-        "cfl_active": CFL_GRID_LAMINAR_PIPE,
-        "step_columns": ("TrC_max",),
-        "check": check_viscoelastic,
-        "err_threshold": VE_ERR_THRESHOLD,
-        "args": [
-            "--phys.system",
-            "viscoelastic-pipe",
-            "--phys.epsilon",
-            "0",
-            "--phys.kappa",
-            "0",
-            "--phys.wi",
-            "5",
-            "--phys.el",
-            "5",
-            "--res.consistent_imm",
-            "False",
-            "--init.start_from_laminar",
-            "True",
-            "--stop.max_sim_time",
-            "0.04",
-            "--outs.it_stats",
-            "1",
-            "--res.nz",
-            "4",
-            "--res.ntheta",
-            "4",
-            "--res.nr",
-            "27",
-        ],
-    },
-    {
-        # The annular legacy path at a different (re1, r_omega, eta)
-        # corner from the core's taylor-couette-legacy-imm.
-        "name": "quasi-keplerian-legacy-imm",
-        "cfl_active": CFL_TH_LAMINAR_QK,
-        "args": [
-            "--phys.system",
-            "quasi-keplerian",
-            "--phys.re1",
-            "100",
-            "--phys.r_omega",
-            "-1.2",
-            "--geo.eta",
-            "0.71",
-            "--res.consistent_imm",
-            "False",
-            "--init.start_from_laminar",
-            "True",
-            "--stop.max_sim_time",
-            "0.04",
-            "--outs.it_stats",
-            "1",
-            "--res.nz",
-            "4",
-            "--res.ntheta",
-            "4",
-            "--res.nr",
-            "27",
-        ],
-    },
-    {
-        "name": "dean-legacy-imm",
-        "cfl_active": None,
-        "check": check_dean,
-        "args": [
-            "--phys.system",
-            "dean",
-            "--geo.eta",
-            "0.5",
-            "--phys.re",
-            "100",
-            "--res.consistent_imm",
-            "False",
-            "--init.start_from_laminar",
-            "True",
-            "--stop.max_sim_time",
-            "0.04",
-            "--outs.it_stats",
-            "1",
-            "--res.nz",
-            "4",
-            "--res.ntheta",
-            "4",
-            "--res.nr",
-            "27",
-        ],
-    },
-    {
-        "name": "viscoelastic-dean-legacy-imm",
-        "cfl_active": None,
-        "step_columns": ("TrC_max",),
-        "check": check_viscoelastic,
-        "err_threshold": VE_ERR_THRESHOLD,
-        "args": [
-            "--phys.system",
-            "viscoelastic-dean",
-            "--phys.epsilon",
-            "0",
-            "--phys.kappa",
-            "0",
-            "--phys.wi",
-            "5",
-            "--phys.el",
-            "5",
-            "--res.consistent_imm",
-            "False",
             "--init.start_from_laminar",
             "True",
             "--stop.max_sim_time",

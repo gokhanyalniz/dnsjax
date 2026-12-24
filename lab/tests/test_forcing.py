@@ -118,6 +118,7 @@ derived_params.wall_normal_grid = [
 ]
 configure_jax_platform(platform_from_argv())
 
+import functools  # noqa: E402
 import json  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
@@ -126,6 +127,7 @@ from pathlib import Path  # noqa: E402
 
 import _repo  # noqa: E402, F401 -- the core suite's helpers
 import jax  # noqa: E402
+from _expect import expect_value_error  # noqa: E402
 from _live import run_live  # noqa: E402
 from dnsjax_lab.analysis.response.probes import read_probes  # noqa: E402
 from dnsjax_lab.analysis.response.ssi import read_forcing  # noqa: E402
@@ -588,13 +590,13 @@ def test_validate_force_params() -> None:
         validate_parameters()  # the module configuration is valid
 
         force_params.it_force = None  # partial force config
-        _expect_value_error("together")
+        expect_value_error("together", validate_parameters)
         force_params.it_force = 2
 
         force_params.modes = "7,0"  # i2 == nz - 1 out of range
-        _expect_value_error("out of range")
+        expect_value_error("out of range", validate_parameters)
         force_params.modes = "0,0"
-        _expect_value_error("mean mode")
+        expect_value_error("mean mode", validate_parameters)
         force_params.modes = "5,0"
 
         # Adaptive dt (why: ``dnsjax_lab.extensions._validate_force``);
@@ -603,7 +605,7 @@ def test_validate_force_params() -> None:
         params.step.adaptive = True
         params.step.dt_max = 0.02
         try:
-            _expect_value_error("fixed time step")
+            expect_value_error("fixed time step", validate_parameters)
         finally:
             params.step.adaptive = False
             params.step.dt_max = None
@@ -612,15 +614,15 @@ def test_validate_force_params() -> None:
         probes_params.modes = "5,0"
         probes_params.it_probes = 4
         force_params.it_force = 6
-        _expect_value_error("multiple")
+        expect_value_error("multiple", validate_parameters)
         probes_params.modes = None
         probes_params.it_probes = None
         force_params.it_force = 2
 
         params.phys.system = "kolmogorov"  # periodic: rejected
-        _expect_value_error("wall-bounded")
+        expect_value_error("wall-bounded", validate_parameters)
         params.phys.system = "viscoelastic-dean"  # 9 components
-        _expect_value_error("wall-bounded")
+        expect_value_error("wall-bounded", validate_parameters)
         params.phys.system = saved[-1]  # back to the module's system
 
         # Stray secondary knobs without the enabling quartet;
@@ -633,7 +635,7 @@ def test_validate_force_params() -> None:
         force_params.seed = 0
         validate_parameters()  # a legacy snapshot's recorded default
         force_params.seed = 5
-        _expect_value_error("without the enabling")
+        expect_value_error("without the enabling", validate_parameters)
         force_params.seed = None
         validate_parameters()  # unset: the modern "draw one"
     finally:
@@ -647,18 +649,6 @@ def test_validate_force_params() -> None:
             probes_params.it_probes,
             params.phys.system,
         ) = saved
-
-
-def _expect_value_error(fragment: str) -> None:
-    try:
-        validate_parameters()
-    except ValueError as e:
-        assert fragment in str(e), e
-    else:
-        raise AssertionError(
-            f"validate_parameters accepted force config "
-            f"{force_params.modes!r}/{force_params.it_force!r}"
-        )
 
 
 # ── MPI integration ──────────────────────────────────────────────────
@@ -682,6 +672,10 @@ MPI_DT = 0.01
 #: The probed and forced modes: without and with streamwise variation.
 MPI_MODES = [(1, 0), (1, 1)]
 MPI_MODES_ARG = ";".join(f"{a},{b}" for a, b in MPI_MODES)
+
+
+#: Holds :func:`_mpi_artifacts`; removed when the process ends.
+_ARTIFACTS = tempfile.TemporaryDirectory()
 
 
 def _run_cmd(cmd: list[str], **kw) -> subprocess.CompletedProcess:
@@ -754,12 +748,19 @@ def _run_solver(
     _run_cmd(cmd, cwd=workdir, env=env)
 
 
-def _mpi_artifacts(tmp: Path) -> tuple[Path, Path]:
-    """TG operator export + controllability bundle on the MPI grid.
+@functools.cache
+def _mpi_artifacts() -> tuple[Path, Path, Path]:
+    """What both MPI tests start from, built once per process.
+
+    The TG operator export, the controllability bundle on the MPI grid
+    and the directory of one forced run to ``t = 0.4`` in the default
+    frame; no test writes into any of them.
 
     ``--tg.dt`` is pinned to the solver step (the exported generator
     is the log of the dt-propagator, so the solver run must step with
-    the same dt)."""
+    the same dt).
+    """
+    tmp = Path(_ARTIFACTS.name)
     ny = 15
     y = np.cos(np.pi * np.arange(ny) / (ny - 1))
     with open(tmp / "lam.txt", "w") as f:
@@ -805,7 +806,11 @@ def _mpi_artifacts(tmp: Path) -> tuple[Path, Path]:
             str(cont_npz),
         ]
     )
-    return op_npz, cont_npz
+    full = tmp / "full"
+    full.mkdir()
+    horizon = ["--stop.max_sim_time", "0.4"]
+    _run_solver(full, ["--force.profiles", str(cont_npz), *horizon])
+    return op_npz, cont_npz, full
 
 
 def _predict_trajectory(
@@ -851,34 +856,22 @@ def test_mpi_forced_laminar_prediction() -> None:
 
     with tempfile.TemporaryDirectory() as tmpname:
         tmp = Path(tmpname)
-        op_npz, cont_npz = _mpi_artifacts(tmp)
+        op_npz, cont_npz, run = _mpi_artifacts()
+        lab = tmp / "lab"
+        lab.mkdir()
+        lab_args = ["--stop.max_sim_time", "0.4", "--phys.u_grid", "0"]
+        _run_solver(lab, ["--force.profiles", str(cont_npz), *lab_args])
         # The frame's shift of the profile is differentiated and
         # truncated with it, hence the looser bound at 15 nodes.
-        for name, frame, tol_kx in (
-            ("lab", ("--phys.u_grid", "0"), 1e-3),
-            ("default", (), 5e-2),
-        ):
-            run = tmp / name
-            run.mkdir()
-            _run_solver(
-                run,
-                [
-                    "--force.profiles",
-                    str(cont_npz),
-                    "--stop.max_sim_time",
-                    "0.4",
-                    *frame,
-                ],
-            )
-
-            forcing = read_forcing(run)
+        for directory, tol_kx in ((lab, 1e-3), (run, 5e-2)):
+            forcing = read_forcing(directory)
             assert np.allclose(np.diff(forcing.t), 2 * MPI_DT, atol=1e-12)
             assert forcing.t[0] == 0.0
 
             energy = 0.0
             for mode, tol in zip(MPI_MODES, (1e-4, tol_kx), strict=True):
                 a_meas, a_pred, volume_fac = _predict_trajectory(
-                    run, op_npz, cont_npz, mode
+                    directory, op_npz, cont_npz, mode
                 )
                 # The t = 0 sample is pre-kick on a laminar start:
                 # exactly 0.
@@ -886,12 +879,12 @@ def test_mpi_forced_laminar_prediction() -> None:
                 scale = np.abs(a_meas).max()
                 assert scale > 0
                 rel = np.abs(a_meas - a_pred).max() / scale
-                assert rel < tol, (name, mode, rel)
+                assert rel < tol, (directory.name, mode, rel)
                 energy += np.sum(np.abs(a_meas) ** 2, axis=1) / volume_fac
 
             # The solver's E' of the same samples (every 10 steps); the
             # mean flow's share is of fourth order in the amplitude.
-            stats = read_dat(run / "stats.dat")
+            stats = read_dat(directory / "stats.dat")
             assert_allclose(
                 stats["E'"][1:], energy[10 : len(energy) : 10], rtol=1e-4
             )
@@ -920,7 +913,7 @@ def test_mpi_forced_laminar_prediction() -> None:
             result["eigvals_lab"], result["eigvals"] - 1j * k0 * u_grid
         )
         try:
-            identify_ssi([tmp / "lab", run], 1, 1, op_npz, lags=[0.1])
+            identify_ssi([lab, run], 1, 1, op_npz, lags=[0.1])
         except ValueError as e:
             assert "one frame" in str(e), e
         else:
@@ -931,12 +924,8 @@ def test_mpi_resume_continuation() -> None:
     """A snapshot-split forced run reproduces the single-shot streams."""
     with tempfile.TemporaryDirectory() as tmpname:
         tmp = Path(tmpname)
-        _, cont_npz = _mpi_artifacts(tmp)
+        _, cont_npz, full = _mpi_artifacts()
         prof_args = ["--force.profiles", str(cont_npz)]
-
-        full = tmp / "full"
-        full.mkdir()
-        _run_solver(full, [*prof_args, "--stop.max_sim_time", "0.4"])
 
         split = tmp / "split"
         split.mkdir()

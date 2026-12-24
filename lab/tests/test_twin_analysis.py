@@ -87,6 +87,7 @@ from numpy.testing import assert_allclose
 sys.stdout.reconfigure(line_buffering=True)
 
 import _repo  # noqa: E402 -- also puts the core suite's helpers on sys.path
+from _expect import expect_value_error  # noqa: E402
 from _live import run_live  # noqa: E402
 from dnsjax_lab.analysis.twin import (  # noqa: E402
     INSTANT_ATOL,
@@ -477,7 +478,7 @@ def test_closure_residuals() -> None:
         #    never overlap.
         _closing_member(root / "nobudget")
         (root / "nobudget" / "twin_budget.dat").unlink()
-        _expect_value_error(
+        expect_value_error(
             "no twin_budget.dat",
             lambda: closure_residuals(read_twin(root / "nobudget")),
         )
@@ -489,7 +490,7 @@ def test_closure_residuals() -> None:
         # one carrying a couple of off-grid rows.
         t = 1.0 + np.cumsum(0.01 * (1.0 + 0.3 * np.arange(51)))
         _write_dat(mdir / "twin.dat", _energy_columns(t))
-        _expect_value_error(
+        expect_value_error(
             "cadence grid",
             lambda: closure_residuals(read_twin(mdir)),
         )
@@ -500,7 +501,7 @@ def test_closure_residuals() -> None:
             cols[n] for n in cols if n.startswith("P_") and n != "P_tot"
         )
         _write_dat(root / "short" / "twin_budget.dat", cols)
-        _expect_value_error(
+        expect_value_error(
             "found 11 and 12",
             lambda: closure_residuals(read_twin(root / "short")),
         )
@@ -509,7 +510,7 @@ def test_closure_residuals() -> None:
         cols = _closing_member(mdir)
         cols["t"] = cols["t"] + 100.0
         _write_dat(mdir / "twin_budget.dat", cols)
-        _expect_value_error(
+        expect_value_error(
             "do not overlap",
             lambda: closure_residuals(read_twin(mdir)),
         )
@@ -566,18 +567,18 @@ def test_aggregation() -> None:
 
         # Guards, each on a real bad input.
         (tree / "m0001" / "twin_budget.dat").unlink()
-        _expect_value_error(
+        expect_value_error(
             "some members carry", lambda: aggregate_members(tree)
         )
         _write_member(tree / "m0001", parent_t=11.0, n=7, scale=2.0)
-        _expect_value_error(
+        expect_value_error(
             "time grid differs", lambda: aggregate_members(tree)
         )
         _write_member(tree / "m0001", parent_t=11.0, scale=2.0)
         cols = _energy_columns(11.0 + 0.01 * np.arange(11), 2.0)
         del cols["E_du2"]
         _write_dat(tree / "m0001" / "twin.dat", cols)
-        _expect_value_error(
+        expect_value_error(
             "column set differs", lambda: aggregate_members(tree)
         )
 
@@ -591,7 +592,7 @@ def test_aggregation() -> None:
         record = json.loads((tree / "m0001" / "twin.json").read_text())
         record.update(parent_t=11.004, dt=0.001, it_energy=10)
         (tree / "m0001" / "twin.json").write_text(json.dumps(record))
-        _expect_value_error("phase-displaced", lambda: aggregate_members(tree))
+        expect_value_error("phase-displaced", lambda: aggregate_members(tree))
         loose = aggregate_members(tree, align_atol=0.005)
         assert_allclose(loose["align_spread"], 0.004, rtol=0, atol=1e-12)
         assert loose["t_rel"].shape == bundle["t_rel"].shape
@@ -600,7 +601,7 @@ def test_aggregation() -> None:
         spec = json.loads((tree / "members.json").read_text())
         spec["kind"] = "other"
         (tree / "members.json").write_text(json.dumps(spec))
-        _expect_value_error("not a twin tree", lambda: aggregate_members(tree))
+        expect_value_error("not a twin tree", lambda: aggregate_members(tree))
     print("aggregation (+ guards): OK")
 
 
@@ -667,7 +668,7 @@ def test_aggregation_at_driver_precision() -> None:
         record = json.loads((tree / "m1" / "twin.json").read_text())
         record["dt"] = 0.02
         (tree / "m1" / "twin.json").write_text(json.dumps(record))
-        _expect_value_error(
+        expect_value_error(
             "off a whole number of steps", lambda: aggregate_members(tree)
         )
     print("aggregation at the driver's t precision: OK")
@@ -727,15 +728,6 @@ def test_cadence_grid_at_driver_precision() -> None:
     print("cadence grid at the driver's t precision: OK")
 
 
-def _expect_value_error(fragment: str, thunk) -> None:
-    try:
-        thunk()
-    except ValueError as exc:
-        assert fragment in str(exc), f"{fragment!r} not in {exc}"
-        return
-    raise AssertionError(f"expected ValueError({fragment!r})")
-
-
 # ── Fits ─────────────────────────────────────────────────────────────
 
 
@@ -755,7 +747,7 @@ def test_fits() -> None:
     assert_allclose(a_fit, a, rtol=1e-12)
     assert rms_lin < 1e-12
 
-    _expect_value_error(
+    expect_value_error(
         "fewer than 3", lambda: fit_linear_rate(t, e_lin, 500.0, 600.0)
     )
     print("growth-rate fits: OK")
@@ -883,7 +875,7 @@ def test_spectra_reader() -> None:
             (tmp / f"twin_spectra_ref{suffix}").unlink()
         no_ref = read_twin_spectra(tmp)
         assert no_ref.e_ref is None
-        _expect_value_error(
+        expect_value_error(
             "no reference spectra", lambda: decorrelation_ratio(no_ref)
         )
 
@@ -893,7 +885,7 @@ def test_spectra_reader() -> None:
             ({"includes_ref": True}, "includes_ref"),
         ):
             (tmp / "twin_spectra.json").write_text(json.dumps(meta | over))
-            _expect_value_error(named, lambda: read_twin_spectra(tmp))
+            expect_value_error(named, lambda: read_twin_spectra(tmp))
     print("spectra reader: OK")
 
 
@@ -941,7 +933,7 @@ def test_reference_streams() -> None:
         for path in d.glob("*_ref.*"):
             path.unlink()
         for read in (read_twin_spectra_ref, read_twin_yspectra_ref):
-            _expect_value_error("no reference spectra", lambda r=read: r(d))
+            expect_value_error("no reference spectra", lambda r=read: r(d))
     print("reference spectra, a cadence of their own: OK")
 
 
@@ -1058,11 +1050,11 @@ def test_cube_reader() -> None:
             rng.random((3, 4, 3, 2)),
             base | {"t": 1.06, "it": 106, "kx_harmonics": [0, 3]},
         )
-        _expect_value_error("kx_harmonics", lambda: read_twin_spectra3d(tmp))
+        expect_value_error("kx_harmonics", lambda: read_twin_spectra3d(tmp))
         # A tar of another kind is no cube.
         wrong = Path(tmp) / "other.tar"
         _write_cube(wrong, "state", cubes[100], base | {"t": 1.0, "it": 100})
-        _expect_value_error("not a twin cube", lambda: read_cube(wrong))
+        expect_value_error("not a twin cube", lambda: read_cube(wrong))
     print("3-D cube reader: OK")
 
 
@@ -1427,7 +1419,7 @@ def test_yspectra_reader() -> None:
             ({"includes_ref": True}, "includes_ref"),
         ):
             _write_yspectra(d, t, fields, values, sidecar | over)
-            _expect_value_error(named, lambda: read_twin_yspectra(d))
+            expect_value_error(named, lambda: read_twin_yspectra(d))
 
         # A .bin without its sidecar.
         (d / "twin_yspectra.json").unlink()
@@ -1738,7 +1730,7 @@ def test_ybudget_reader() -> None:
             values,
             sidecar | {"y_weights": [1.0, 2.0]},
         )
-        _expect_value_error("y_weights", lambda: read_twin_ybudget(d))
+        expect_value_error("y_weights", lambda: read_twin_ybudget(d))
 
         # The version that named no ``suffixes`` is below the floor.
         _write_y_stream(
@@ -1749,7 +1741,7 @@ def test_ybudget_reader() -> None:
             values,
             sidecar | {"format_version": 2},
         )
-        _expect_value_error("format_version", lambda: read_twin_ybudget(d))
+        expect_value_error("format_version", lambda: read_twin_ybudget(d))
 
         # The default layout, whose ``xz00`` block has no wavenumber
         # axis to integrate over.
@@ -1874,10 +1866,10 @@ def test_balance_terms() -> None:
 
     # A stored term set without ``T_ref`` has no balance reading.
     other = ["P_U", "P_r", "T_vort", "T_self", "V", "eps", "Wp", "P_lift"]
-    _expect_value_error(
+    expect_value_error(
         "without ['T_ref']", lambda: balance_terms({"terms": other})
     )
-    _expect_value_error(
+    expect_value_error(
         "without ['T_ref']",
         lambda: balance_term(lambda name: None, {"terms": other}, "prod", "x"),
     )

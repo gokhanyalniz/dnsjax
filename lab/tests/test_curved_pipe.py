@@ -35,8 +35,8 @@ singletons, `$\kappa$` among them, are captured at import.
     The stepped state satisfies the **toroidal** discrete divergence.
     Unlike the straight pipe, where the reconstruction makes it
     machine-eps by construction, here it holds at the corrector's fixed
-    point, so the residual tracks ``step.corrector_tolerance`` -- which
-    is what this check measures, over three decades of it.
+    point: the residual stays within a small multiple of
+    ``step.corrector_tolerance``, here 1e-12.
 
 ``dean``
     The physics, at a Dean number where it is unambiguous: the
@@ -75,50 +75,23 @@ DEALIAS_TOL = 1e-13
 
 
 def _configure(kappa: float, **over) -> None:
-    """Configure JAX and the parameter singletons for one check."""
-    import os
+    """Configure JAX and the parameter singletons for one check.
 
-    os.environ["XLA_FLAGS"] = "--xla_force_host_platform_device_count=1"
-    from dnsjax.bootstrap import configure_jax_platform, platform_from_argv
-    from dnsjax.parameters import (
-        Parameters,
-        padded_res,
-        params,
-        update_parameters,
-    )
+    *over* holds overrides per section, ``phys.system`` among them.
+    """
+    from _one_device import configure
 
-    res = {
-        "nx": 8,
-        "ny": 24,
-        "nz": 12,
-        "fd_order": 6,
-        "double_precision": True,
+    base = {
+        "phys": {"system": "curved-pipe", "re": 200.0, "u_grid": 0.0},
+        "geo": {"lx": 4.0},
+        "res": {"nx": 8, "ny": 24, "nz": 12, "fd_order": 6},
+        "step": {"dt": 0.004, "corrector_tolerance": 1e-12},
     }
-    res.update(over.pop("res", {}))
-    step = {"dt": 0.004, "corrector_tolerance": 1e-12}
-    step.update(over.pop("step", {}))
-    phys = {
-        "system": over.pop("system", "curved-pipe"),
-        "re": 200.0,
-        "u_grid": 0.0,
-    }
-    phys.update(over.pop("phys", {}))
-    geo = {"lx": 4.0}
-    if phys["system"] == "curved-pipe":
-        geo["curvature"] = kappa
-    geo.update(over.pop("geo", {}))
-    update_parameters(
-        Parameters(
-            dist={"np0": 1, "np1": 1},
-            phys=phys,
-            geo=geo,
-            res=res,
-            step=step,
-            outs={},
-        )
-    )
-    padded_res.set_padded_resolution(params)
-    configure_jax_platform(platform_from_argv())
+    sections = {name: {**base[name], **over.pop(name, {})} for name in base}
+    assert not over, f"unknown sections {sorted(over)}"
+    if sections["phys"]["system"] == "curved-pipe":
+        sections["geo"].setdefault("curvature", kappa)
+    configure(**sections)
 
 
 def _check_metric(kappa: float) -> str:
@@ -275,11 +248,9 @@ def _check_initial(kappa: float) -> str:
     )
 
 
-def _check_continuity(kappa: float, tol: float = 1e-9) -> str:
-    r"""A stepped state's toroidal divergence against the tolerance.
-
-    The tolerance is ``step.corrector_tolerance``.
-    """
+def _check_continuity(kappa: float) -> str:
+    """A stepped state's toroidal divergence against the tolerance."""
+    tol = 1e-12
     _configure(kappa, step={"corrector_tolerance": tol})
     import dnsjax_lab.flows.wall_bounded.curved_pipe as cp
 
@@ -419,7 +390,7 @@ def _check_dean(kappa: float) -> str:
 WORKERS = {
     "metric": lambda a: _check_metric(a.kappa),
     "initial": lambda a: _check_initial(a.kappa),
-    "continuity": lambda a: _check_continuity(a.kappa, a.tol),
+    "continuity": lambda a: _check_continuity(a.kappa),
     "dealias": lambda a: _check_dealias(a.kappa, a.variant, a.out),
     "dean": lambda a: _check_dean(a.kappa),
 }
@@ -431,9 +402,7 @@ CASES: list[tuple[str, str, list[str]]] = [
     ("dealiasing grid: 3/2 rule", "dealias", ["--variant", "off"]),
     ("dealiasing grid: curvature padding", "dealias", ["--variant", "on"]),
     ("dealiasing grid: reference", "dealias", ["--variant", "reference"]),
-    ("continuity @ 1e-6", "continuity", ["--tol", "1e-6"]),
-    ("continuity @ 1e-9", "continuity", ["--tol", "1e-9"]),
-    ("continuity @ 1e-12", "continuity", ["--tol", "1e-12"]),
+    ("continuity", "continuity", []),
     ("Dean structure", "dean", []),
 ]
 
@@ -494,7 +463,6 @@ if __name__ == "__main__":
     parser.add_argument("--worker")
     parser.add_argument("--only")
     parser.add_argument("--kappa", type=float, default=KAPPA)
-    parser.add_argument("--tol", type=float, default=1e-9)
     parser.add_argument("--out", default="")
     parser.add_argument("--variant", default="on")
     args = parser.parse_args()

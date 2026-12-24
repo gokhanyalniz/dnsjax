@@ -35,13 +35,7 @@ from __future__ import annotations
 
 import sys
 
-from _common import (
-    IT_PROBES,
-    NX,
-    NY,
-    NZ,
-    write_probe_stream,
-)
+from _common import IT_PROBES, NX, NY, NZ, stable_generator, write_probe_stream
 from _common import (
     operator_artifacts as _operator_artifacts,
 )
@@ -97,12 +91,6 @@ DT = float(params.step.dt)
 DELTA = IT_PROBES * DT
 
 
-def _stable_generator(m: int, seed: int) -> np.ndarray:
-    rng = np.random.default_rng(seed)
-    a = rng.standard_normal((m, m)) + 1j * rng.standard_normal((m, m))
-    return a - (np.max(np.linalg.eigvals(a).real) + 1.0) * np.eye(m)
-
-
 def _trajectory(l_mat: np.ndarray, b0: np.ndarray, nt: int) -> np.ndarray:
     from scipy.linalg import expm
 
@@ -150,7 +138,7 @@ def test_noiseless_exactness() -> None:
     from scipy.linalg import expm
 
     m = 4
-    l_true = _stable_generator(m, seed=1)
+    l_true = stable_generator(m, seed=1)
     rng = np.random.default_rng(2)
     seg1 = _trajectory(
         l_true, rng.standard_normal(m) + 1j * rng.standard_normal(m), 40
@@ -175,7 +163,7 @@ def test_noiseless_exactness() -> None:
 def test_conditioning_rejection() -> None:
     """A coordinate the data never excites raises the C(0) error."""
     m = 3
-    l_true = _stable_generator(m, seed=3)
+    l_true = stable_generator(m, seed=3)
     seg = _trajectory(l_true, np.array([1.0, 0.5, 0.2]) + 0j, 30)
     seg[:, 2] = 0.0  # kill one coordinate
     try:
@@ -192,7 +180,7 @@ def test_conditioning_rejection() -> None:
 def test_ou_recovery() -> None:
     """LIM on an exactly discretized OU process recovers L to 5 %."""
     m = 4
-    l_true = _stable_generator(m, seed=4)
+    l_true = stable_generator(m, seed=4)
     b = _ou_series(l_true, nt=100_000, seed=5)
 
     pairs, _ = lagged_propagators([b], [1, 2, 4], DELTA)
@@ -216,7 +204,7 @@ def test_truncated_basis_limit() -> None:
     """
     from scipy.linalg import expm
 
-    l_true = _stable_generator(5, seed=4)
+    l_true = stable_generator(5, seed=4)
     c_0 = ot.controllability_gramian(l_true)
     b = _ou_series(l_true, nt=100_000, seed=5)
     e_mat = expm(2 * DELTA * l_true)
@@ -321,7 +309,7 @@ def test_identify_lim_files_and_cli() -> None:
         # needs persistent excitation (the OU stream below provides it
         # for the physical dynamics).
         rng = np.random.default_rng(7)
-        l_syn = _stable_generator(4, seed=17)
+        l_syn = stable_generator(4, seed=17)
         run_det = tmp / "run_det"
         _lifted_stream(
             run_det,

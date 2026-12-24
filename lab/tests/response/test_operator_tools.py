@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import sys
 
+from _common import export_operator
 from dnsjax_lab.analysis.response import operator_tools as ot
 
 sys.stdout.reconfigure(line_buffering=True)
@@ -210,44 +211,6 @@ def test_restrict() -> None:
 # ── Export faithfulness (subprocess against the real writer) ─────────
 
 
-def _run_tg_with_operator(tmp: Path) -> tuple[Path, Path]:
-    """Laminar plane-Poiseuille TG run with ``--tg.save_operator``."""
-    y = np.cos(np.pi * np.arange(NY) / (NY - 1))
-    with open(tmp / "lam.txt", "w") as f:
-        for yi, ui in zip(y, 1.0 - y**2, strict=True):
-            f.write(f"{yi:+.17e} {ui:+.17e}\n")
-    result = run_live(
-        [
-            sys.executable,
-            "-m",
-            "dnsjax.analysis.transient_growth",
-            "--tg.profile",
-            str(tmp / "lam.txt"),
-            "--tg.out_dir",
-            str(tmp),
-            "--tg.modes",
-            "1,0;3,0",
-            "--tg.nt",
-            "17",
-            "--tg.save_operator",
-            "True",
-            "--phys.system",
-            "plane-poiseuille",
-            "--res.nx",
-            str(NX),
-            "--res.ny",
-            str(NY),
-            "--res.nz",
-            str(NZ),
-            "--res.fd_order",
-            "4",
-        ],
-        cwd=tmp,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return tmp / "lam_tg.npz", tmp / "lam_tg_op.npz"
-
-
 def test_export_faithfulness_and_cli() -> None:
     from dnsjax.bootstrap import configure_jax_platform, platform_from_argv
 
@@ -255,7 +218,7 @@ def test_export_faithfulness_and_cli() -> None:
 
     with tempfile.TemporaryDirectory() as tmpname:
         tmp = Path(tmpname)
-        tg_npz, op_npz = _run_tg_with_operator(tmp)
+        tg_npz, op_npz = export_operator(tmp, "1,0;3,0", nt=17, ny=NY)
         assert ot.available_modes(op_npz) == [(1, 0), (3, 0)]
         op = ot.load_operator(op_npz, 1, 0)
         assert op.system == "plane-poiseuille"

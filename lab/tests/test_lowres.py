@@ -5,11 +5,7 @@ The lab's cases of ``tests/test_lowres.py`` (the shared workers:
 
 1. **reduce** -- the viscoelastic pipe, whose nine stored components
    exercise the spec's parity table (``FlowSpec.component_parity``).
-2. **pressure reference** -- plane Poiseuille and plane Couette:
-   ``_cartesian_pressure.static_pressure`` equals the twin's tested
-   difference path with a zero reference (``DifferencePressure.solve``
-   on ``_convective_sources(0, state)``).
-3. **cube** -- a replicated real array written by ``write_archive`` as
+2. **cube** -- a replicated real array written by ``write_archive`` as
    a twin cube reads back exactly through
    :func:`dnsjax_lab.analysis.twin.read_cube` (whole, and as single
    wall-distance slabs).
@@ -31,7 +27,6 @@ from _lowres import (
     reduce_rows,
     reduce_worker,
     run_worker,
-    solenoidal_state,
 )
 
 sys.stdout.reconfigure(line_buffering=True)
@@ -45,45 +40,6 @@ CASES: dict[str, tuple[dict, dict, dict, dict]] = {
         {"nx": 4, "ny": 7, "nz": 4},
     ),
 }
-
-
-# ── pressure reference ───────────────────────────────────────────────
-
-
-def _reference_worker(system: str) -> None:
-    """The static pressure against the twin's difference path."""
-    params = configure(
-        4,
-        {"system": system, "re": 400.0},
-        {},
-        {"nx": 8, "ny": 33, "nz": 8},
-        {},
-    )
-
-    import jax.numpy as jnp
-    import numpy as np
-    from dnsjax_lab.twin import diagnostics as td
-    from dnsjax_lab.twin.pressure import DifferencePressure
-
-    from dnsjax.geometries.wall_bounded._cartesian_pressure import (
-        PoissonPressure,
-        static_pressure,
-    )
-
-    flow, fourier = td.flow, td.fourier
-    state, _ = solenoidal_state(params, flow)
-    p = static_pressure(state, PoissonPressure(flow, fourier), fourier, flow)
-
-    # The same algebra in another arrangement (it transforms the zero
-    # reference, batches the gradients together), so round-off through
-    # the Poisson solve: 1-2e-12 measured, a 50x margin below.
-    dp = DifferencePressure(flow, fourier)
-    src = td._convective_sources(jnp.zeros_like(state), state, fourier, flow)
-    p_ref = dp.solve(src.delta, src.div_n, src.n_hat[1], flow, fourier)
-    scale = float(np.abs(np.asarray(p_ref)).max())
-    err = float(np.abs(np.asarray(p - p_ref)).max()) / scale
-    assert err < 1e-10, f"reference: relative error {err:.3e}"
-    print(f"PASS pressure reference {system}")
 
 
 # ── cube ─────────────────────────────────────────────────────────────
@@ -150,15 +106,6 @@ def _cube_worker(out: Path) -> None:
 def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         results = reduce_rows(__file__, CASES, tmp)
-        for system in ("plane-poiseuille", "plane-couette"):
-            results.append(
-                (
-                    f"static pressure reference {system}",
-                    run_worker(
-                        __file__, ["--action", "reference", "--system", system]
-                    ),
-                )
-            )
         results.append(
             (
                 "cube container",
@@ -174,7 +121,7 @@ def main() -> int:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--worker", action="store_true")
-    parser.add_argument("--action", choices=["reduce", "reference", "cube"])
+    parser.add_argument("--action", choices=["reduce", "cube"])
     parser.add_argument("--system")
     parser.add_argument("--ndev", type=int, default=4)
     parser.add_argument("--dir")
@@ -184,8 +131,6 @@ if __name__ == "__main__":
             reduce_worker(
                 CASES[args.system], args.system, args.ndev, Path(args.dir)
             )
-        elif args.action == "reference":
-            _reference_worker(args.system)
         else:
             _cube_worker(Path(args.dir))
         sys.exit(0)

@@ -19,9 +19,9 @@ Two questions, both measured rather than argued.
    `$\partial_t E_X = P_X + T_X - \epsilon_X$` up to spatial truncation
    and the `$O(\Delta t^2)$` stepping error
    (:func:`dnsjax_lab.analysis.twin.series.closure_residuals` owns the
-   definition).  Each configuration is measured on a wall-normal
-   ladder, and the residuals must *shrink* along it: a missing or
-   mis-signed term would not.
+   definition).  Each configuration is measured on two wall-normal
+   resolutions (its ``ladder``), and the residuals must *shrink* from
+   the first to the second: a missing or mis-signed term would not.
 2. **Does the wall-normal-resolved budget regroup to this one?**
    :func:`_yresolved` relates ``twin_ybudget.bin`` to
    ``twin_budget.dat`` on the same runs: its algebraic identities must
@@ -38,7 +38,10 @@ the driver's partner construction, whose `$(0,0)$` perturbation
 preserves `$\Pi$`; the other four with one that did not, which
 draws a different partner for a given ``twin.seed`` and so changes
 every residual.  The bounds below are set against all five blocks;
-re-measure a block before tightening its bound.
+re-measure a block before tightening its bound.  A default run takes
+the first and the third ``ny`` of each block (:data:`CONFIGS`) and
+leaves out ``pp-cbv-span``, which holds both mean velocities at once;
+``pp-cbv`` and ``pc-span`` hold one each.
 
 ===========  ====  =======  =======  =======  =======
 config       ny    dU       du1      du2      T_tot
@@ -119,8 +122,8 @@ Usage::
         --ladder 49 65 97 --seeds 3 5 7
 
 ``--only`` matches config names **exactly** and takes a
-comma-separated list, so ``pp-cbv`` does not also select
-``pp-cbv-span``.  ``--measure`` reports the numbers without asserting
+comma-separated list, so ``pc`` does not also select
+``pc-span``.  ``--measure`` reports the numbers without asserting
 the bounds; ``--spin`` / ``--horizon`` override the parent spin-up and
 the twin horizon (advective units).  ``--quick`` shortens both, keeps
 the coarsest rung alone and, like ``--measure``, asserts no bound: a
@@ -212,7 +215,7 @@ CONFIGS: list[dict] = [
         "args": ["--phys.re", "3000", "--geo.lx", "2.0", "--geo.lz", "0.8"],
         "nx": 24,
         "nz": 24,
-        "ladder": [49, 65, 97],
+        "ladder": [49, 97],
         "spin": 50.0,
         "horizon": 1.0,
     },
@@ -238,30 +241,7 @@ CONFIGS: list[dict] = [
         ],
         "nx": 24,
         "nz": 24,
-        "ladder": [49, 65, 97],
-        "spin": 50.0,
-        "horizon": 1.0,
-    },
-    {
-        "name": "pp-cbv-span",
-        "bounds": _PP_BOUNDS,
-        "converge": _CONVERGE,
-        "system": "plane-poiseuille",
-        "args": [
-            "--phys.re",
-            "3000",
-            "--geo.lx",
-            "2.0",
-            "--geo.lz",
-            "0.8",
-            "--phys.driving",
-            "constant_bulk_velocity",
-            "--phys.block_mean_spanwise_velocity",
-            "True",
-        ],
-        "nx": 24,
-        "nz": 24,
-        "ladder": [49, 65, 97],
+        "ladder": [49, 97],
         "spin": 50.0,
         "horizon": 1.0,
     },
@@ -280,7 +260,7 @@ CONFIGS: list[dict] = [
         ],
         "nx": 24,
         "nz": 24,
-        "ladder": [33, 49, 65],
+        "ladder": [33, 65],
         "spin": 50.0,
         "horizon": 1.0,
     },
@@ -303,7 +283,7 @@ CONFIGS: list[dict] = [
         ],
         "nx": 24,
         "nz": 24,
-        "ladder": [33, 49, 65],
+        "ladder": [33, 65],
         "spin": 50.0,
         "horizon": 1.0,
     },

@@ -1,12 +1,12 @@
 """Shared fixture helpers for the ``lab/tests/response`` scripts.
 
-The three identification test scripts (``test_ensemble.py``,
-``test_lim.py``, ``test_ssi.py``) build the same fixtures: a checked
-subprocess wrapper (:func:`run`), a real transient-growth operator
-export + controllability bundle for plane-Poiseuille mode ``(3, 0)``
-at the shared tiny resolution (:func:`operator_artifacts`), and
-synthetic ``probes.bin``/``probes.json`` streams
-(:func:`write_probe_stream`).  Each script stays standalone (its own
+The scripts build the same fixtures: a checked subprocess wrapper
+(:func:`run`), a random stable generator (:func:`stable_generator`), a
+real transient-growth operator export (:func:`export_operator`), with
+the controllability bundle of plane-Poiseuille mode ``(3, 0)`` at the
+shared tiny resolution (:func:`operator_artifacts`), and synthetic
+``probes.bin``/``probes.json`` streams (:func:`write_probe_stream`).
+Each script stays standalone (its own
 directory is ``sys.path[0]``, so ``import _common`` works run
 directly or through the pytest bridge) and configures the dnsjax
 singletons itself; this module imports neither JAX nor dnsjax.
@@ -44,9 +44,23 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     return result
 
 
-def operator_artifacts(tmp: Path) -> tuple[Path, Path]:
-    """Real TG operator export + controllability bundle (mode (3,0))."""
-    y = np.cos(np.pi * np.arange(NY) / (NY - 1))
+def stable_generator(m: int, seed: int) -> np.ndarray:
+    """A random complex ``(m, m)`` generator with spectral abscissa -1."""
+    rng = np.random.default_rng(seed)
+    a = rng.standard_normal((m, m)) + 1j * rng.standard_normal((m, m))
+    return a - (np.max(np.linalg.eigvals(a).real) + 1.0) * np.eye(m)
+
+
+def export_operator(
+    tmp: Path, modes: str, nt: int, ny: int = NY
+) -> tuple[Path, Path]:
+    """The transient growth of laminar plane Poiseuille and its operator.
+
+    A run of the command line with ``--tg.save_operator`` in *tmp*, for
+    the ``--tg.modes`` *modes* and ``--tg.nt`` *nt* on *ny* nodes; returns
+    the paths of the growth curves and of the operator.
+    """
+    y = np.cos(np.pi * np.arange(ny) / (ny - 1))
     with open(tmp / "lam.txt", "w") as f:
         for yi, ui in zip(y, 1.0 - y**2, strict=True):
             f.write(f"{yi:+.17e} {ui:+.17e}\n")
@@ -60,9 +74,9 @@ def operator_artifacts(tmp: Path) -> tuple[Path, Path]:
             "--tg.out_dir",
             str(tmp),
             "--tg.modes",
-            "3,0",
+            modes,
             "--tg.nt",
-            "9",
+            str(nt),
             "--tg.save_operator",
             "True",
             "--phys.system",
@@ -70,7 +84,7 @@ def operator_artifacts(tmp: Path) -> tuple[Path, Path]:
             "--res.nx",
             str(NX),
             "--res.ny",
-            str(NY),
+            str(ny),
             "--res.nz",
             str(NZ),
             "--res.fd_order",
@@ -78,7 +92,12 @@ def operator_artifacts(tmp: Path) -> tuple[Path, Path]:
         ],
         cwd=tmp,
     )
-    op_npz = tmp / "lam_tg_op.npz"
+    return tmp / "lam_tg.npz", tmp / "lam_tg_op.npz"
+
+
+def operator_artifacts(tmp: Path) -> tuple[Path, Path]:
+    """Real TG operator export + controllability bundle (mode (3,0))."""
+    _, op_npz = export_operator(tmp, "3,0", nt=9)
     cont_npz = tmp / "cont.npz"
     run(
         [

@@ -92,6 +92,7 @@ import tempfile  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 import _repo  # noqa: E402, F401 -- the core suite's helpers
+from _expect import expect_value_error  # noqa: E402
 from _live import run_live  # noqa: E402
 from dnsjax_lab.analysis.response.probes import (  # noqa: E402
     mean_profile,
@@ -388,13 +389,13 @@ def test_validate_probe_params() -> None:
         validate_parameters()  # the module configuration is valid
 
         probes_params.it_probes = None  # modes without cadence
-        _expect_value_error("set together")
+        expect_value_error("set together", validate_parameters)
 
         probes_params.it_probes = 1
         probes_params.modes = "7,0"  # i2 == nz - 1 out of range
-        _expect_value_error("out of range")
+        expect_value_error("out of range", validate_parameters)
         probes_params.modes = "0,4"  # i3 == nx // 2 out of range
-        _expect_value_error("out of range")
+        expect_value_error("out of range", validate_parameters)
 
         # Adaptive dt (why: ``dnsjax_lab.extensions._validate_probes``);
         # dt_max set too, so the step-section validation passes and
@@ -403,24 +404,12 @@ def test_validate_probe_params() -> None:
         params.step.adaptive = True
         params.step.dt_max = 0.02
         try:
-            _expect_value_error("fixed time step")
+            expect_value_error("fixed time step", validate_parameters)
         finally:
             params.step.adaptive = False
             params.step.dt_max = None
     finally:
         probes_params.modes, probes_params.it_probes = saved
-
-
-def _expect_value_error(fragment: str) -> None:
-    try:
-        validate_parameters()
-    except ValueError as e:
-        assert fragment in str(e), e
-    else:
-        raise AssertionError(
-            f"validate_parameters accepted probe config "
-            f"{probes_params.modes!r}/{probes_params.it_probes!r}"
-        )
 
 
 # ── MPI integration ──────────────────────────────────────────────────

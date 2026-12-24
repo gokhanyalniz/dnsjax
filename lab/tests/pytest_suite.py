@@ -94,13 +94,20 @@ _SCRIPTS: list[Row] = [
     ("test_host_placement.py", (), MPI, 1800),
     ("test_laminar_smoke.py", (), MPI + SLOW, 3600),
     # Multi-device on the np1 (k_x / axial) axis, as the core's row of
-    # the same name (tests/pytest_suite.py says why).
-    ("test_laminar_smoke.py", ("--np", "2"), MPI + SLOW, 3600),
+    # the same name (tests/pytest_suite.py says why): one row per
+    # stepping module.
+    (
+        "test_laminar_smoke.py",
+        ("--np", "2", "--systems", "dean", "viscoelastic-dean")
+        + ("viscoelastic-pipe",),
+        MPI + SLOW,
+        3600,
+    ),
     ("test_random_smoke.py", (), MPI + SLOW, 3600),
     ("test_rolls_smoke.py", (), MPI + SLOW, 3600),
     ("test_transient_growth.py", ("--published",), SLOW, 3600),
-    # No MPI: single-process throughout.  ~20 min at the default single
-    # seed -- the per-rung 50-advective-unit parent spin-ups dominate.
+    # No MPI: single-process throughout.  The 50-advective-unit parent
+    # spin-up of each resolution dominates.
     ("test_twin_budget.py", (), SLOW, 3600),
     ("test_twin_driver.py", (), MPI + SLOW, 3600),
     # ~2.5 min: three short twin members plus the reconstructions of

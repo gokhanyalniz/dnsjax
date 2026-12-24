@@ -97,6 +97,7 @@ import math  # noqa: E402
 
 import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
+from _expect import expect_value_error  # noqa: E402
 from dnsjax_lab.twin import diagnostics as td  # noqa: E402
 from dnsjax_lab.twin.driver import twin_params  # noqa: E402
 from numpy.testing import (  # noqa: E402
@@ -235,21 +236,12 @@ def test_budget_frame_invariance() -> None:
 # ── [twin] validate hook (production dispatch paths) ────────────────
 
 
-def _expect_value_error(fragment: str, dispatch) -> None:
-    try:
-        dispatch()
-    except ValueError as exc:
-        assert fragment in str(exc), f"{fragment!r} not in {exc}"
-        return
-    raise AssertionError(f"expected ValueError({fragment!r})")
-
-
 def test_validate_hook() -> None:
     """Stray knobs, adaptive-dt, and unsupported-system rejections."""
     # Stray secondary knob without e0 (via the full production
     # validate_parameters dispatch).
     twin_params.seed = 5
-    _expect_value_error("without twin.e0", validate_parameters)
+    expect_value_error("without twin.e0", validate_parameters)
     # ``None``, not ``1``: unset is what the stray check compares
     # against, and an unset seed is drawn later (:mod:`dnsjax.seeding`).
     twin_params.seed = None
@@ -258,30 +250,30 @@ def test_validate_hook() -> None:
     # ``e0`` they configure nothing, and must say so rather than be
     # silently ignored.
     twin_params.x0_planes = True
-    _expect_value_error("x0_planes", validate_parameters)
+    expect_value_error("x0_planes", validate_parameters)
     twin_params.x0_planes = False
     # So is the supplied Re_tau, though it moves only a printed line.
     twin_params.re_tau = 180.0
-    _expect_value_error("re_tau", validate_parameters)
+    expect_value_error("re_tau", validate_parameters)
     twin_params.re_tau = None
 
     # Adaptive dt rejected when configured.
     twin_params.e0 = 1e-6
     params.step.adaptive = True
     params.step.dt_max = 0.1
-    _expect_value_error("fixed time step", validate_parameters)
+    expect_value_error("fixed time step", validate_parameters)
     params.step.adaptive = False
     params.step.dt_max = None
 
     # A reference cadence with the reference off configures nothing.
     twin_params.spectra_ref = False
     twin_params.it_yspectra_ref = 2
-    _expect_value_error("spectra_ref off", validate_parameters)
+    expect_value_error("spectra_ref off", validate_parameters)
     twin_params.it_yspectra_ref = None
     twin_params.spectra_ref = True
     # A direct assignment bypasses the field's ``gt=0``.
     twin_params.re_tau = 0.0
-    _expect_value_error("twin.re_tau must be > 0", validate_parameters)
+    expect_value_error("twin.re_tau must be > 0", validate_parameters)
     twin_params.re_tau = None
 
     # ``0`` switches a cadence off on a layer, each kind its own way
@@ -313,7 +305,7 @@ def test_validate_hook() -> None:
     # the foreign system do not apply to this config).
     system = params.phys.system
     params.phys.system = "pipe"
-    _expect_value_error("Cartesian", lambda: validate_extensions(params))
+    expect_value_error("Cartesian", lambda: validate_extensions(params))
     params.phys.system = system
 
     twin_params.e0 = None
@@ -336,7 +328,7 @@ def test_marginal_bins_need_even_nz() -> None:
     nz = params.res.nz
     try:
         params.res.nz = nz + 1
-        _expect_value_error("even res.nz", td.marginal_bin_counts)
+        expect_value_error("even res.nz", td.marginal_bin_counts)
     finally:
         params.res.nz = nz
     assert td.marginal_bin_counts() == (nz // 2, params.res.nx // 2)

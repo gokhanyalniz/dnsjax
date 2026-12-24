@@ -494,7 +494,7 @@ def main(systems: list[dict], *, console_checks: bool) -> None:
         "--np",
         type=int,
         default=1,
-        help="Number of devices (uses mpirun when > 1)",
+        help="Number of devices (mpirun -np)",
     )
     parser.add_argument(
         "--np0",
@@ -510,7 +510,18 @@ def main(systems: list[dict], *, console_checks: bool) -> None:
         help="JAX backend forwarded to each `python -m dnsjax` child "
         "(default cpu).  Use cuda to run the suite on GPU(s).",
     )
+    parser.add_argument(
+        "--systems",
+        nargs="*",
+        default=None,
+        help="Subset of row names to run (default: all)",
+    )
     args = parser.parse_args()
+    if args.systems:
+        unknown = set(args.systems) - {s["name"] for s in systems}
+        if unknown:
+            parser.error(f"--systems: no such row(s): {sorted(unknown)}")
+        systems = [s for s in systems if s["name"] in args.systems]
 
     print(
         f"Laminar smoke tests on platform '{args.platform}' via "

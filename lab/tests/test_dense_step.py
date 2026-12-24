@@ -719,7 +719,7 @@ CASES: dict[str, tuple[tuple[int, int], str, type[Reference]]] = {
         ViscoelasticDean,
     ),
     "viscoelastic-dean-legacy": (
-        (1, 1),
+        (2, 2),
         f"{_VDEAN} {LEGACY} --phys.u_grid 0.3 --phys.kappa 0",
         ViscoelasticDean,
     ),
@@ -734,7 +734,7 @@ CASES: dict[str, tuple[tuple[int, int], str, type[Reference]]] = {
         ViscoelasticPipe,
     ),
     "viscoelastic-pipe-legacy": (
-        (1, 1),
+        (2, 2),
         f"{_VPIPE} {LEGACY}",
         ViscoelasticPipe,
     ),

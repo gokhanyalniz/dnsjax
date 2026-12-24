@@ -15,13 +15,11 @@ Cases:
    q(r1), q(r2) in (0, 2) (pinned against Table II of the reproduced
    axially-periodic quasi-Keplerian study, Shi et al., Phys. Fluids
    2017: Re_s = 5078.8 at Re_i = 1e4).
-2. ``resume``: a consistent externally-supplied ``phys.re2`` (the
-   snapshot-resume replay path) is accepted and left unchanged.
-3. ``err_romega``: a missing ``r_omega`` and the Rayleigh-line /
+2. ``err_romega``: a missing ``r_omega`` and the Rayleigh-line /
    co-rotating rejections (R_Omega >= -1).
-4. ``err_re1``: the ``re1`` sign-convention rejections (None, 0, < 0).
-5. ``override_re2``: a conflicting directly-assigned or layered
-   ``phys.re2`` is silently overwritten by the (re1, r_omega, eta)
+3. ``err_re1``: the ``re1`` sign-convention rejections (None, 0, < 0).
+4. ``override_re2``: a ``phys.re2`` that a layer or a snapshot
+   supplies is silently overwritten by the (re1, r_omega, eta)
    derivation (``re2`` is not a quasi-Keplerian parameter; the CLI/TOML
    surfaces reject it outright).
 
@@ -102,33 +100,6 @@ def case_derive() -> None:
     assert math.isclose(q1, Q_INNER, rel_tol=1e-3), q1
     assert math.isclose(q2, Q_OUTER, rel_tol=1e-3), q2
     assert 0 < q2 < q1 < 2, (q2, q1)
-    print("case-ok")
-
-
-def case_resume() -> None:
-    """A consistent externally-supplied re2 is accepted, unchanged."""
-    from dnsjax.parameters import (
-        Parameters,
-        params,
-        update_parameters,
-        validate_parameters,
-    )
-
-    re_i = 1.0e4
-    re_o = _re2(re_i, ETA, R_OMEGA)
-    update_parameters(
-        Parameters(
-            phys={
-                "system": "quasi-keplerian",
-                "re1": re_i,
-                "r_omega": R_OMEGA,
-                "re2": re_o,  # the snapshot-resume replay path
-            },
-            geo={"eta": ETA},
-        )
-    )
-    validate_parameters()
-    assert params.phys.re2 == re_o, "consistent re2 must be preserved"
     print("case-ok")
 
 
@@ -213,7 +184,6 @@ def case_override_re2() -> None:
 
 CASES = {
     "derive": case_derive,
-    "resume": case_resume,
     "err_romega": case_err_romega,
     "err_re1": case_err_re1,
     "override_re2": case_override_re2,

@@ -7,9 +7,9 @@ velocity + 6 conformation-tensor):
 
 - save -> load round trips of viscoelastic-dean (single-device,
   ``np 1 -> 2`` and on a ``(2, 2)`` mesh, the only 9-component *save*
-  on a multi-device mesh) and viscoelastic-pipe (whose family routes
-  through the pipe's regrid and basis paths);
-- the Fourier-resolution regrid of a 9-component state;
+  on a multi-device mesh);
+- the Fourier-resolution regrid of a 9-component state, the
+  viscoelastic pipe's (saved and loaded through the pipe's basis paths);
 - the parity-aware radial regrid of all nine stored components of the
   viscoelastic pipe (their count from the metadata,
   ``snapshot._n_components``), each in its own class
@@ -48,24 +48,6 @@ CASES: list[tuple[str, str, str, int, int, int, int]] = [
     (
         "viscoelastic-dean np 1->2",
         "viscoelastic-dean",
-        "concurrent",
-        1,
-        2,
-        1,
-        1,
-    ),
-    (
-        "viscoelastic-pipe",
-        "viscoelastic-pipe",
-        "concurrent",
-        1,
-        1,
-        1,
-        1,
-    ),
-    (
-        "viscoelastic-pipe np 1->2",
-        "viscoelastic-pipe",
         "concurrent",
         1,
         2,

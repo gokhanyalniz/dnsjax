@@ -2,39 +2,26 @@ r"""Random-IC smoke tests for the lab's flows.
 
 The lab's table of ``tests/test_random_smoke.py`` (the runner and the
 success criteria: ``tests/_random_smoke.py``; what a run is: the core
-script's docstring): every lab stepping machinery -- the curved pipe,
-viscoelastic-pipe, dean, viscoelastic-dean.  ``quasi-keplerian`` needs
-no entry of its own: it binds the Taylor-Couette machinery the core
-table covers, and its parameter derivation is
-``test_quasi_keplerian.py``'s.
+script's docstring).  The rows check that a nonlinear run of these flows
+starts, converges and ends through the command line.  That each step
+solves its equations is ``lab/tests/test_dense_step.py``'s: under every
+scheme a flow takes, on the legacy primitive path of Dean flow and the
+sPTT flows, and on the dense backend of the latter two; the split
+corrector and the ``cnab2`` coupling are ``lab/tests/test_cnab2.py``'s.
 
-Three entries (``dean-cnab2``, ``viscoelastic-pipe-cnab2``,
-``viscoelastic-dean-cnab2``) pass ``--step.scheme cnab2``:
-``dean-cnab2`` covers the Newtonian total-field corrector path, whose
-``_l_bf`` is the mean-flow coupling alone (``base_flow = 0``); the two
-viscoelastic entries the 9-component tensor coupling -- the pipe's
-also with a nonzero moving frame, which the annular ``u_grid = 0``
-default never exercises.
-
-``dean-split-corrector`` covers the opt-in split corrector on the
-force-driven Dean flow, where the coupling is the pure instantaneous
-mean-flow term (``l_bf == L_mf``) -- the regime where the two corrector
-structures most differ.
-
-Two ``*-legacy-imm`` entries drive the legacy primitive `$(v, p)$`
-path through both 9-component viscoelastic compositions
-(viscoelastic-dean inheriting the annular pass, viscoelastic-pipe the
-cylindrical one, each exercised nowhere else) under iterative-cn.
-
-Two ``*-pallas-mpi-pad`` entries repeat the core table's sharded,
-padded shape for the banded operators its entries do not reach:
+``dean`` and ``viscoelastic-pipe`` run on one device, the second under
+``cnab2``, whose snapshots carry the history of all nine components and
+the pipe's two solver slots.  The three
+``*-mpi-pad`` rows repeat the core table's sharded, padded shape for
+what its rows do not reach: the banded operators of
 ``viscoelastic-dean`` (the annular stacked ``Hk`` plus the conformation
-Helmholtz operator ``Hc``, `$\kappa > 0$`) and ``viscoelastic-pipe``
+Helmholtz operator ``Hc``, `$\kappa > 0$`) and of ``viscoelastic-pipe``
 (both of those at once -- every ``Hc`` band and every per-slot ghost
-sign is a mode-sharded stacked array there).  A ``curved-pipe-mpi-pad``
-entry adds the toroidal metric on that shape: its basis maps and
-metric diagnostics are jitted programs that a closed-over global array
-(the metric `$h$`) would fail on two processes.
+sign is a mode-sharded stacked array there), and the toroidal metric of
+``curved-pipe``, whose basis maps and metric diagnostics are jitted
+programs that a closed-over global array (the metric `$h$`) would fail
+on two processes.  ``quasi-keplerian`` has no row: it binds the
+Taylor-Couette machinery the core table covers.
 
 Usage::
 
@@ -53,32 +40,6 @@ from _random_smoke import main
 # force-driven at re = 1000, eta = 0.5); only the axial length is set,
 # as in the core table (its comment says why).
 SYSTEMS: list[dict] = [
-    {
-        # The toroidal pipe: the same cylindrical stepping with a
-        # metric, driving the full curvature path -- the pointwise
-        # metric factors in the RHS and the O(kappa) defect in the
-        # continuity rows -- through the CLI on a nonlinear field.  A
-        # *total*-field flow, so its ``E'`` is the k_s != 0 energy and
-        # the run starts from the straight-pipe profile plus the random
-        # perturbation.  Curvature 0.3 rather than the shipped 0.055:
-        # the terms under test scale with it, and so does the factor by
-        # which each corrector pass shrinks the error (about 2.2 kappa).
-        # Correctness lives in test_dense_step.py; this is the
-        # integration gate.
-        "name": "curved-pipe",
-        "args": [
-            "--phys.system",
-            "curved-pipe",
-            "--phys.re",
-            "1800",
-            "--geo.curvature",
-            "0.3",
-            "--phys.driving",
-            "constant_pressure_gradient",
-            "--geo.lz",
-            "5",
-        ],
-    },
     {
         "name": "dean",
         "args": [
@@ -106,81 +67,19 @@ SYSTEMS: list[dict] = [
         # kappa > 0 default builds the conformation Helmholtz operator.
         # Wi = 20, El = 0.02 => Re = 1000 -- the flow's own default
         # regime, and close to the Newtonian ``pipe`` entry's Re = 1800,
-        # so the two are comparable.  (The annular entries below run at
+        # so the two are comparable.  (The annular row below runs at
         # Wi = El = 20, Re = 1: that flow's subject is the inertialess
         # limit, not this one's.)
         "name": "viscoelastic-pipe",
         "args": [
             "--phys.system",
             "viscoelastic-pipe",
+            "--step.scheme",
+            "cnab2",
             "--phys.wi",
             "20",
             "--phys.el",
             "0.02",
-            "--init.random_conformation_amplitude",
-            "0.1",
-            "--geo.lz",
-            "5",
-        ],
-    },
-    {
-        # At the flow's default Re = 1000 (the Newtonian
-        # ``pipe-legacy-imm`` entry runs 1800).  A resolution-pinned
-        # smoke entry cannot detect defects that appear only under
-        # wall-normal refinement at fixed Re; those need a
-        # default-vs-legacy comparison at the intended (Re, nr).
-        "name": "viscoelastic-pipe-legacy-imm",
-        "args": [
-            "--phys.system",
-            "viscoelastic-pipe",
-            "--res.consistent_imm",
-            "False",
-            "--phys.wi",
-            "20",
-            "--phys.el",
-            "0.02",
-            "--init.random_conformation_amplitude",
-            "0.1",
-            "--geo.lz",
-            "5",
-        ],
-    },
-    {
-        # Viscoelastic (sPTT) Dean flow: the 9-component state (3 velocity
-        # + 6 conformation-tensor) driven through the full coupled
-        # nonlinear path (advection Christoffels, stretching, relaxation,
-        # polymer-stress divergence).  Total-field IC = analytical laminar
-        # pair, its tensor stretched (``random_conformation_amplitude``).
-        # Re = wi/el is derived (no --phys.re).  The kappa > 0 default
-        # also builds the conformation Helmholtz operator (``Hc_op``).
-        # wi = el = 20 (Re = 1) and a stretch of 0.1 (the default is
-        # none) keep the tensor positive definite on a coarse grid
-        # (lab/docs/design/viscoelastic.md, "The random start").
-        "name": "viscoelastic-dean",
-        "args": [
-            "--phys.system",
-            "viscoelastic-dean",
-            "--phys.wi",
-            "20",
-            "--phys.el",
-            "20",
-            "--init.random_conformation_amplitude",
-            "0.1",
-            "--geo.lz",
-            "5",
-        ],
-    },
-    {
-        "name": "viscoelastic-dean-legacy-imm",
-        "args": [
-            "--phys.system",
-            "viscoelastic-dean",
-            "--res.consistent_imm",
-            "False",
-            "--phys.wi",
-            "20",
-            "--phys.el",
-            "20",
             "--init.random_conformation_amplitude",
             "0.1",
             "--geo.lz",
@@ -196,8 +95,10 @@ SYSTEMS: list[dict] = [
         # the plain annular build too (the cartesian one: the core
         # table's plane-couette-mpi-pad; the unit coverage: its
         # pipe-pallas-mpi-pad).  CPU runs the pure-JAX banded sweep (the
-        # Triton kernel is GPU-only).  Same stable reduced parameters as
-        # the single-device ``viscoelastic-dean`` entry.
+        # Triton kernel is GPU-only).  wi = el = 20 (Re = 1) and a
+        # stretch of 0.1 (the default is none) keep the tensor positive
+        # definite on a coarse grid (lab/docs/design/viscoelastic.md,
+        # "The random start").
         "name": "viscoelastic-dean-pallas-mpi-pad",
         "force_np": 2,
         "force_np0": 1,
@@ -246,8 +147,10 @@ SYSTEMS: list[dict] = [
         ],
     },
     {
-        # Under constant bulk velocity, so the t = t0 driving inference
-        # runs too.
+        # Curvature 0.3 rather than the shipped 0.055: the metric terms
+        # scale with it, and so does the factor by which each corrector
+        # pass shrinks the error (about 2.2 kappa).  Under constant bulk
+        # velocity, so the t = t0 driving inference runs too.
         "name": "curved-pipe-mpi-pad",
         "force_np": 2,
         "force_np0": 1,
@@ -265,92 +168,6 @@ SYSTEMS: list[dict] = [
             "constant_bulk_velocity",
             "--geo.lz",
             "5",
-        ],
-    },
-    {
-        # Dean is total-field (``base_flow = curl_base_flow = 0``,
-        # driven by the azimuthal body force), so its ``_l_bf`` is the
-        # mean-flow coupling alone (``step.implicit_mean_coupling``, on
-        # by default) -- a distinct cnab2 code path exercised by no
-        # other entry.  cnab2 is bounded only by the ordinary
-        # self-advection CFL (fine at ny=32, this Re).
-        "name": "dean-cnab2",
-        "res": {"nx": 32, "ny": 32, "nz": 32},
-        "args": [
-            "--phys.system",
-            "dean",
-            "--phys.re",
-            "1000",
-            "--geo.eta",
-            "0.5",
-            "--geo.lz",
-            "5",
-            "--step.scheme",
-            "cnab2",
-        ],
-    },
-    {
-        # The FFT-free ``_l_bf`` here carries the pipe's mean-flow
-        # coupling, the polymer divergence through the parity-reduced
-        # radial operators, and the moving-frame term (u_grid = 1/2 by
-        # default, unlike the annular twin) -- and the AB2 remainder
-        # must stay the pure fluctuation-fluctuation nonlinearity.
-        "name": "viscoelastic-pipe-cnab2",
-        "res": {"nx": 32, "ny": 32, "nz": 32},
-        "args": [
-            "--phys.system",
-            "viscoelastic-pipe",
-            "--phys.wi",
-            "20",
-            "--phys.el",
-            "0.02",
-            "--init.random_conformation_amplitude",
-            "0.1",
-            "--geo.lz",
-            "5",
-            "--step.scheme",
-            "cnab2",
-        ],
-    },
-    {
-        # The 9-component total-field tensor path: its ``_l_bf``, all
-        # FFT-free (the split: ``lab/tests/test_cnab2.py``), leaves the
-        # explicit AB2 remainder the pure fluctuation-fluctuation
-        # nonlinearity.  Same stable reduced parameters as the
-        # iterative-cn ``viscoelastic-dean`` entry; cnab2 matches
-        # iterative-cn to O(dt^2) at ~1 FFT/step vs its ~4.
-        "name": "viscoelastic-dean-cnab2",
-        "res": {"nx": 32, "ny": 32, "nz": 32},
-        "args": [
-            "--phys.system",
-            "viscoelastic-dean",
-            "--phys.wi",
-            "20",
-            "--phys.el",
-            "20",
-            "--init.random_conformation_amplitude",
-            "0.1",
-            "--geo.lz",
-            "5",
-            "--step.scheme",
-            "cnab2",
-        ],
-    },
-    {
-        # Same config as the iterative-cn ``dean`` entry.
-        "name": "dean-split-corrector",
-        "res": {"nx": 32, "ny": 32, "nz": 32},
-        "args": [
-            "--phys.system",
-            "dean",
-            "--phys.re",
-            "1000",
-            "--geo.eta",
-            "0.5",
-            "--geo.lz",
-            "5",
-            "--step.split_corrector",
-            "True",
         ],
     },
 ]

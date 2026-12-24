@@ -33,13 +33,7 @@ from __future__ import annotations
 
 import sys
 
-from _common import (
-    IT_PROBES,
-    NX,
-    NY,
-    NZ,
-    write_probe_stream,
-)
+from _common import IT_PROBES, NX, NY, NZ, stable_generator, write_probe_stream
 from _common import (
     operator_artifacts as _operator_artifacts,
 )
@@ -96,12 +90,6 @@ DT = float(params.step.dt)
 DELTA = IT_PROBES * DT
 
 
-def _stable_generator(m: int, seed: int) -> np.ndarray:
-    rng = np.random.default_rng(seed)
-    a = rng.standard_normal((m, m)) + 1j * rng.standard_normal((m, m))
-    return a - (np.max(np.linalg.eigvals(a).real) + 1.0) * np.eye(m)
-
-
 def _cn_noise(rng, *shape) -> np.ndarray:
     return (
         rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
@@ -116,7 +104,7 @@ def test_estimator_exactness() -> None:
     from scipy.linalg import expm
 
     m, n_kicks, max_lag, eps = 3, 40, 5, 0.01
-    l_true = _stable_generator(m, seed=1)
+    l_true = stable_generator(m, seed=1)
     rng = np.random.default_rng(2)
     w = _cn_noise(rng, n_kicks, m)
     b_mats = [expm(lag * DELTA * l_true) for lag in range(max_lag + 1)]
@@ -166,7 +154,7 @@ def test_predicted_forced_variance() -> None:
     from scipy.linalg import expm
 
     m, eps, dt_force = 4, 0.05, 0.3
-    a = _stable_generator(m, seed=3)
+    a = stable_generator(m, seed=3)
     p, _ = np.linalg.qr(np.random.default_rng(4).standard_normal((m, 2)))
     e_mat = expm(dt_force * a)
     kicked, want = p.astype(complex), 0.0
