@@ -16,6 +16,7 @@ by its title. What the code does now is in the docstrings.
 | [`runs-and-snapshots.md`](runs-and-snapshots.md) | `__main__`, `run_control`, `run_status`, `snapshot`, `snapshot_meta`, `seeding` |
 | [`initial-conditions.md`](initial-conditions.md) | `ic.mean_mode`, `ic.random_field`, `analysis.transient_growth` |
 
-A measurement names its machine, grid and versions where they matter. It
-describes the code at the time it was made: later changes may move a
-number without moving the conclusion.
+An entry gives the number that decides, with its grid and versions where
+they matter; a timing comes from a cluster or a GPU and names the
+hardware. A number describes the code at the time it was measured: later
+changes may move it without moving the conclusion.
