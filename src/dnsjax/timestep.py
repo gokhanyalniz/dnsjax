@@ -41,7 +41,7 @@ from .parameters import params
 def make_stepper(
     get_rhs_fn: Callable[..., Array],
     predict_fn: Callable[..., Array],
-    correct_fn: Callable[..., tuple[Array, Array]],
+    correct_fn: Callable[..., tuple[Array, Array, dict[str, Array]]],
     norm_fn: Callable[..., Array],
     get_rhs_measured_fn: Callable[..., tuple[Array, dict[str, Array]]]
     | None = None,
