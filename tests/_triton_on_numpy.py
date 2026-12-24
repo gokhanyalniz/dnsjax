@@ -13,7 +13,8 @@ active.  ``jax_triton.triton_call`` then either
   ``shard_map`` or derivative.  What a GPU would not report is an error:
   a load or store out of bounds, an element that two programs write, and
   an offset computed in 32 bits, which overflows in a large array
-  (integers have the widths Triton gives them); or
+  (integers have the widths Triton gives them); an output element read
+  before it is written is a NaN; or
 - **marks** it (``"mark"``): a foreign call to :data:`TARGET`, which JAX
   lowers for any platform, so that a machine without Triton can lower the
   whole step for ``cuda`` and count its kernels.
@@ -140,7 +141,8 @@ def _call(mode: str) -> Callable:
             return jax.ffi.ffi_call(TARGET, out_type)(*arrays)
 
         def host(*arrays):
-            out = np.zeros(out_type.shape, out_type.dtype)
+            # What a kernel reads before writing it is undefined on a GPU.
+            out = np.full(out_type.shape, np.nan, out_type.dtype)
             run_programs(
                 kernel,
                 grid,
