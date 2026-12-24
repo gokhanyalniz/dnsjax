@@ -295,7 +295,6 @@ def _check_fixed_matches_dynamic() -> None:
 
 def _check_kernel_steps(system: str, kernel: str) -> None:
     """Every derivative of two steps through *kernel*: the portable one."""
-    import contextlib
     import importlib
 
     _configure(system, "iterative-cn", N_FIXED)
@@ -308,7 +307,7 @@ def _check_kernel_steps(system: str, kernel: str) -> None:
     s0 = _initial_state()
     several = jax.random.normal(jax.random.key(0), (3, *s0.shape), s0.dtype)
     results = []
-    for path in (contextlib.nullcontext(), _gpu_kernels.executing(kernel)):
+    for path in (_gpu_kernels.portable(), _gpu_kernels.executing(kernel)):
         # The operators are stored for the sweep that reads them, so each
         # path builds the flow, and traces its steps, anew.
         with path:
@@ -392,6 +391,12 @@ def main() -> None:
     parser.add_argument(
         "--only", default=None, help="Run only rows whose name contains this."
     )
+    parser.add_argument(
+        "--dist.platform",
+        dest="platform",
+        default="cpu",
+        help="cuda: the kernel rows run the compiled kernels",
+    )
     args = parser.parse_args()
 
     if args.worker:
@@ -407,7 +412,7 @@ def main() -> None:
         return
 
     print(
-        "Autodiff guards: offline, 1 forced CPU device per row "
+        f"Autodiff guards: one {args.platform} device per row "
         "(one solve's derivatives: tests/test_banded_solver.py, "
         "tests/test_banded_kernels.py).",
         flush=True,
@@ -418,7 +423,8 @@ def main() -> None:
     passed, failures = 0, []
     for name in selected:
         print(f"=== {name} ===", flush=True)
-        result = run_live([sys.executable, __file__, "--worker", name])
+        cmd = [sys.executable, __file__, "--worker", name]
+        result = run_live([*cmd, "--dist.platform", args.platform])
         if result.returncode == 0:
             passed += 1
         else:

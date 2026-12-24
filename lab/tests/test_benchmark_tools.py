@@ -20,10 +20,11 @@ runs and nothing is timed:
    and a derivative must match its central difference.
 6. **``snapshot_holes``**: an archive whose JSON members lie in a hole is
    still scanned, and says which.
-7. **``kernel_ab``**: what an arm's name sets, and the fastest arm of a
-   table, among those timed on every solve.  **``banded_solve_profile``**:
-   a pipe pass counts both its ``Hk`` batches; it imports JAX, hence
-   after the others.
+7. **``kernel_ab``**: what an arm's name sets, and each kernel's fastest
+   arm in a table, among those timed on every solve.  **``gpu_run``**: the
+   memory line, from samples, as ``node_benchmark`` reads it.
+   **``banded_solve_profile``**: a pipe pass counts both its ``Hk``
+   batches; it imports JAX, hence after the others.
 8. **``banded_solve_profile --cpu-smoke``** runs to its end in a process
    per geometry and scheme it splits into stages, whose composition it
    compares with the solver's own pass.
@@ -58,6 +59,7 @@ sys.stdout.reconfigure(line_buffering=True)
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path[:0] = [str(SCRIPTS / "performance"), str(SCRIPTS / "diagnostics")]
 
+import gpu_run  # noqa: E402
 import grad_probe  # noqa: E402
 import memory_budget  # noqa: E402
 import memory_watch  # noqa: E402
@@ -181,6 +183,9 @@ def test_node_benchmark() -> None:
     assert code == 0 and "--bind-to" not in said, said
     code, said = _main(nb, *dry, "--target", "gpu", "--np1", "1")
     assert code == 0 and said.count("--dist.platform cuda") == 1, said
+    arm = ("--exe", "a=python gpu_run.py --arm triton:w2", "--np1", "1")
+    code, said = _main(nb, *dry, "--target", "gpu", *arm)
+    assert "python gpu_run.py --arm triton:w2 --dist.platform" in said, said
     code, said = _main(nb, *dry, "--ranks", "4", "--np0", "3")
     assert code == 2 and "no layout" in said, said
     # Each arm pads its own grid: 15 kz modes on 4 rows, or 35.
@@ -354,6 +359,8 @@ def test_kernel_scripts() -> None:
         ("Lk_op", "half", "ok", 0.1), ("Hk_op", "half", "wrong", ""),
         ("Lk_op", "best", "ok", 0.8), ("Hk_op", "best", "ok", 1.1),
         ("Lk_op", "slow", "ok", 1.0), ("Hk_op", "slow", "ok", 1.0),
+        ("Lk_op", "other:x", "ok", 2.0), ("Hk_op", "other:x", "ok", 2.0),
+        ("Lk_op", "other:y", "ok", 3.0), ("Hk_op", "other:y", "ok", 1.0),
         ("step", "slow", "ok", 0.1),
     )  # fmt: skip
     with tempfile.TemporaryDirectory() as scratch:
@@ -366,7 +373,21 @@ def test_kernel_scripts() -> None:
                     {"quantity": quantity, "arm": name, "status": status}
                     | {"ratio": ratio}
                 )
-        assert kernel_ab.pick(path) == "best"
+        # A kernel's own best: here every name but two is a kernel.
+        best = kernel_ab.pick(path)
+        assert list(best) == ["best", "slow", "other"], best
+        assert best["other"] == "other:y", best
+
+    held = iter([[1, 5 * GIB], [2, 9 * GIB], [3, 4 * GIB], None])
+    sampler = gpu_run.Sampler(0.1, lambda: next(held))
+    sampler.start()
+    sampler._thread.join(10)
+    sampler.stop()
+    said = sampler.summary()
+    assert "peak 9.000 GiB, typical 5.000 GiB (3 samples)" in said, said
+    record = node_benchmark._parse(said, "", 0)
+    assert record["stepping_peak_gib"] == 9, record
+    assert record["stepping_typical_gib"] == 5, record
 
     def times(n_carried: int) -> tuple[float, float]:
         flow = SimpleNamespace(n_carried=n_carried, Lk_op=1, Hk_op=1)

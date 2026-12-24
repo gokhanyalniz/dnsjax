@@ -14,7 +14,7 @@ the others are timed against::
     .venv/bin/python lab/scripts/performance/kernel_ab.py --solve-only \
         --arms triton triton:{1,2,4,8}x{16,32,64,128}:w{1,2,4,8} \
         --csv sweep.csv --dist.platform cuda ...
-    # the fastest of such a table
+    # the fastest of such a table, per kernel
     .venv/bin/python lab/scripts/performance/kernel_ab.py --pick sweep.csv
 
 An arm is a kernel (``triton``, ``mosaic``, or ``pallas``, the reference in
@@ -33,7 +33,9 @@ Per arm, for ``Lk_op`` and ``Hk_op``:
 
 - the largest difference from the portable sweep's solution, relative to
   the solution, on a random right-hand side.  An arm above ``--tol`` is
-  wrong: it is reported, not timed, and the exit status is 1;
+  wrong: it is reported, not timed, and the exit status is 1.  ``--check N``
+  stops here, after N more solves with the components on either axis: a
+  miscompiled program has been seen to change its answer from run to run;
 - the time of one solve, and the size of the factors;
 
 and, without ``--solve-only``, for the whole step from a random
@@ -243,11 +245,11 @@ def paired(
     return statistics.median(times[1]), statistics.median(times[0]), ratios
 
 
-def pick(table: Path) -> str:
-    """The Triton or other arm with the smallest geometric-mean ratio.
+def pick(table: Path) -> dict[str, str]:
+    """Each kernel's arm with the smallest geometric-mean ratio.
 
-    Over the solves of *table* that were timed for it, among the arms that
-    have a row for every one of them.
+    Over the solves of *table*, among the arms that were right and timed on
+    every one of them, the reference with its ratio of 1 included.
     """
     with table.open() as f:
         rows = [r for r in csv.DictReader(f) if r["quantity"] != "step"]
@@ -264,7 +266,10 @@ def pick(table: Path) -> str:
     }
     if not mean:
         raise SystemExit(f"{table}: no arm was timed on every solve")
-    return min(mean, key=mean.get)
+    best: dict[str, str] = {}
+    for arm in sorted(mean, key=mean.get):
+        best.setdefault(arm.partition(":")[0], arm)
+    return best
 
 
 def jitted_step(mod: object, scheme: str) -> tuple[Callable, object, object]:
@@ -283,6 +288,7 @@ def main() -> int:
     )
     ap.add_argument("--arms", nargs="+", default=["triton"])
     ap.add_argument("--solve-only", action="store_true")
+    ap.add_argument("--check", type=int, default=0, metavar="REPEATS")
     ap.add_argument("--pairs", type=int, default=10)
     ap.add_argument("--sample-ms", type=float, default=50.0)
     ap.add_argument("--steps", type=int, default=5, help="steps per call")
@@ -292,7 +298,8 @@ def main() -> int:
     ap.add_argument("--pick", type=Path, metavar="CSV")
     args, solver_args = ap.parse_known_args()
     if args.pick:
-        print(pick(args.pick))
+        for arm in pick(args.pick).values():
+            print(arm)
         return 0
 
     arms = [parse_arm(name) for name in dict.fromkeys(args.arms)]
@@ -379,12 +386,14 @@ def main() -> int:
         want = [solve(*pair, b[:, c]) for c, pair in enumerate(pairs)]
         return b, jnp.stack(want, axis=1)
 
-    def solver(arm: Arm, name: str, b: object) -> tuple[Callable, float]:
+    def solver(
+        arm: Arm, name: str, b: object, axis: int = 1
+    ) -> tuple[Callable, float]:
         """*arm*'s compiled solve, and its factors' MiB."""
         with chosen(arm, args.on_cpu):
             op = operator(factors[name], arm)
             solve = (
-                jax.jit(lambda op, b: op.solve(b, component_axis=1))
+                jax.jit(lambda op, b: op.solve(b, component_axis=axis))
                 .lower(op, b)
                 .compile()
             )
@@ -404,6 +413,17 @@ def main() -> int:
             try:
                 fn, size = solver(arm, name, b)
                 row["error"] = difference(fn(), want)
+                if args.check:
+                    first = jnp.swapaxes(b, 0, 1)
+                    other, _ = solver(arm, name, first, axis=0)
+                    row["error"] = max(
+                        row["error"],
+                        *(difference(fn(), want) for _ in range(args.check)),
+                        *(
+                            difference(jnp.swapaxes(other(), 0, 1), want)
+                            for _ in range(args.check)
+                        ),
+                    )
             except Exception as err:  # noqa: BLE001 - reported, and counted
                 said = f"{type(err).__name__}: {err}".splitlines()[0][:200]
                 record(**row, status=said)
@@ -415,10 +435,12 @@ def main() -> int:
                 row["status"] = "wrong"
                 wrong.add(arm)
                 print(f"{name} {arm.name}: WRONG by {row['error']:.1e}")
+            elif args.check:
+                print(f"{name} {arm.name}: right to {row['error']:.1e}")
             elif arm is reference:
                 run[arm] = fn
+                row["ratio"] = 1.0
                 print(f"{name} {arm.name}: right to {row['error']:.1e}")
-                continue
             elif reference in run:
                 ms, ref, ratios = paired(
                     run[reference], fn, args.pairs, args.sample_ms
@@ -439,7 +461,7 @@ def main() -> int:
                 )
             record(**row)
         del run, b, want
-    if args.solve_only or reference in wrong:
+    if args.solve_only or args.check or reference in wrong:
         return int(bool(wrong))
 
     from dnsjax.ic.random_field import generate_random_state

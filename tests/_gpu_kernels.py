@@ -46,6 +46,18 @@ def _interpreted() -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def portable() -> Iterator[None]:
+    """The pure-JAX sweep, also in a GPU run."""
+    from dnsjax.parameters import params
+
+    held, params.solver.gpu_kernel = params.solver.gpu_kernel, "none"
+    try:
+        yield
+    finally:
+        params.solver.gpu_kernel = held
+
+
+@contextlib.contextmanager
 def executing(kernel: str) -> Iterator[None]:
     """Run *kernel*: on the GPU of a GPU run, else its source on the CPU."""
     if jax.default_backend() == "gpu":

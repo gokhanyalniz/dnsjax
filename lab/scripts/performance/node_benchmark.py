@@ -65,11 +65,13 @@ cache looks for its standard library beside the copy ("No module named
 Arms and repeats
 ----------------
 ``--variant NAME=ARGS`` adds solver flags as a named arm (e.g.
-``chunks2="--solver.rhs_transform_chunks 2"``); ``--exe NAME=PATH``
+``chunks2="--solver.rhs_transform_chunks 2"``); ``--exe NAME=COMMAND``
 names a ``dnsjax`` executable per arm, so two checkouts of the code
-can be compared in one sweep.  ``--repeats R`` runs the whole row list
-R times, reversing the order on every second pass, so drift over the
-allocation does not favour whichever arm runs first.
+can be compared in one sweep, or any command that takes the solver's
+arguments: ``gpu_run.py`` runs a variant of the GPU kernel.
+``--repeats R`` runs the whole row list R times, reversing the order on
+every second pass, so drift over the allocation does not favour whichever
+arm runs first.
 
 What is reported
 ----------------
@@ -82,9 +84,10 @@ What is reported
   hours per unit of simulated time (``CU/t``);
 - the peak memory: the CPU ``Peak host memory`` line (per rank, and
   the fullest node with shared pages counted once) or the GPU
-  ``Peak device memory`` line; on CPU also what is still resident at
-  the end (``Resident host memory``, the same two figures), which a
-  start-up transient does not reach;
+  ``Peak device memory`` line, and of a ``gpu_run.py --sample-memory``
+  row the peak and the median while stepping; on CPU also what is still
+  resident at the end (``Resident host memory``, the same two figures),
+  which a start-up transient does not reach;
 - the start-up phases from the solver's own timestamps: the first
   rank's ``Alive`` line (its interpreter up and the pre-JAX modules
   imported) to the distributed runtime (the JAX import, rank
@@ -208,6 +211,10 @@ DNSJAX = REPO / ".venv" / "bin" / "dnsjax"
 
 #: The solver's closing peak-memory lines.
 PEAK_PATTERN = re.compile(r"Peak device memory: ([\d.]+) GiB")
+#: The line ``gpu_run.py --sample-memory`` adds.
+STEPPING_PATTERN = re.compile(
+    r"Stepping device memory: peak ([\d.]+) GiB, typical ([\d.]+) GiB"
+)
 HOST_PATTERN = re.compile(
     r"Peak host memory: ([\d.]+) GiB per rank .*?, ([\d.]+) GiB per node"
 )
@@ -321,7 +328,7 @@ def _cpu_rows(a: argparse.Namespace) -> list[Row]:
                     "-np",
                     str(n),
                     *binding,
-                    ep,
+                    *shlex.split(ep),
                     *_dist_args(np0, np1),
                     *solver,
                     *shlex.split(va),
@@ -359,7 +366,7 @@ def _cpu_rows(a: argparse.Namespace) -> list[Row]:
                     f"--distribution={dist}",
                     *SRUN_FIXED,
                     *extra,
-                    ep,
+                    *shlex.split(ep),
                     *_dist_args(np0, np1),
                     *solver,
                     *shlex.split(va),
@@ -444,9 +451,9 @@ def _gpu_rows(a: argparse.Namespace) -> list[Row]:
         extra += ["--res.double_precision", str(prec == "double")]
         cmd = [
             *prefix,
-            ep,
+            *shlex.split(ep),
             "--dist.platform",
-            "cuda",
+            a.platform,
             "--dist.np0",
             str(np0),
             "--dist.np1",
@@ -536,6 +543,10 @@ def _parse(out: str, err: str, status: int) -> dict:
         hits = pat.findall(out)
         if hits:
             rec[key] = float(hits[-1])
+    stepping = STEPPING_PATTERN.findall(out)
+    if stepping:
+        rec["stepping_peak_gib"] = float(stepping[-1][0])
+        rec["stepping_typical_gib"] = float(stepping[-1][1])
     host = HOST_PATTERN.findall(out)
     if host:
         rec["host_rank_gib"] = float(host[-1][0])
@@ -840,6 +851,8 @@ def _write_csv(rows: list[Row], path: str, hosts: list[str]) -> None:
         "host_rank_end_gib",
         "host_node_end_gib",
         "peak_device_gib",
+        "stepping_peak_gib",
+        "stepping_typical_gib",
         "t_init_s",
         "t_setup_s",
         "t_first_step_s",
@@ -976,8 +989,8 @@ def main() -> int:
         "--exe",
         action="append",
         default=[],
-        metavar="NAME=PATH",
-        help="an arm that runs this dnsjax; repeatable",
+        metavar="NAME=COMMAND",
+        help="an arm that runs this dnsjax, or command; repeatable",
     )
     ap.add_argument(
         "--repeats",
@@ -1003,6 +1016,12 @@ def main() -> int:
         default=None,
         help="largest deviation a row may show; above it the row "
         "'deviates' and the sweep fails",
+    )
+    ap.add_argument(
+        "--platform",
+        default="cuda",
+        choices=["cuda", "rocm", "cpu"],
+        help="GPU target: the solver's dist.platform (cpu: a rehearsal)",
     )
     ap.add_argument(
         "--gpus",

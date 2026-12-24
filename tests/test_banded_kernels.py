@@ -36,12 +36,15 @@ rates `$A'$` and `$b'$`,
     lowered on a GPU only (``lab/scripts/diagnostics/grad_probe.py``).
 
 All but ``sweep`` run on one device and on a ``(2, 2)`` mesh, a process
-each.  What this cannot show is that the compiled program is right on a card,
-nor its speed.
+each.  What a CPU cannot show is that the compiled program is right on a
+card.  ``--dist.platform cuda`` runs the compiled kernels, all but
+``lowering``, and ``--meshes 1x1`` leaves out what takes four GPUs.
 
 Usage::
 
     uv run python tests/test_banded_kernels.py [--only solve ...]
+    uv run python tests/test_banded_kernels.py --dist.platform cuda \
+        --meshes 1x1
 """
 
 from __future__ import annotations
@@ -54,7 +57,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 from _live import report
 
-MESHES = ((1, 1), (2, 2))
 CHECKS = ("sweep", "solve", "derivatives", "batches", "lowering")
 N, P = 14, 4
 
@@ -424,7 +426,7 @@ def check_lowering(kernel: str) -> None:
 
 
 def _worker(check: str, kernel: str, np0: int, np1: int) -> None:
-    from dnsjax.bootstrap import configure_jax_platform
+    from dnsjax.bootstrap import configure_jax_platform, platform_from_argv
     from dnsjax.parameters import (
         Parameters,
         padded_res,
@@ -438,16 +440,23 @@ def _worker(check: str, kernel: str, np0: int, np1: int) -> None:
         )
     )
     padded_res.set_padded_resolution(params)
-    configure_jax_platform("cpu", double_precision=True)
+    configure_jax_platform(platform_from_argv(), double_precision=True)
     globals()[f"check_{check}"](kernel)
 
 
-def _main(only: list[str], kernels: list[str], jobs: int) -> None:
+def _main(
+    only: list[str],
+    kernels: list[str],
+    meshes: list[tuple[int, int]],
+    platform: str,
+    jobs: int,
+) -> None:
     rows = [
         (check, kernel, mesh)
         for kernel in kernels
         for check in only
-        for mesh in (MESHES if check != "sweep" else MESHES[:1])
+        for mesh in meshes
+        if check != "sweep" or mesh == (1, 1)
     ]
 
     def run(row) -> tuple[str, str]:
@@ -456,7 +465,7 @@ def _main(only: list[str], kernels: list[str], jobs: int) -> None:
         flag = f"--xla_force_host_platform_device_count={np0 * np1}"
         proc = subprocess.run(
             [sys.executable, os.path.abspath(__file__), "--worker"]
-            + [check, kernel, str(np0), str(np1)],
+            + [check, kernel, str(np0), str(np1), "--dist.platform", platform],
             capture_output=True,
             text=True,
             env={**os.environ, "DNSJAX_QUIET_STARTUP": "1", "XLA_FLAGS": flag},
@@ -488,12 +497,19 @@ def main() -> None:
         "--kernels", nargs="+", choices=list(KERNELS), default=list(KERNELS)
     )
     ap.add_argument("--jobs", type=int, default=4, help="processes at once")
+    ap.add_argument("--meshes", nargs="+", default=["1x1", "2x2"])
+    ap.add_argument("--dist.platform", dest="platform", default="cpu")
     args = ap.parse_args()
     if args.worker:
         check, kernel, np0, np1 = args.worker
         _worker(check, kernel, int(np0), int(np1))
     else:
-        _main(args.only, args.kernels, args.jobs)
+        meshes = [tuple(map(int, mesh.split("x"))) for mesh in args.meshes]
+        # A card holds one process, whose kernels are compiled for good.
+        gpu = args.platform != "cpu"
+        only = [c for c in args.only if not (gpu and c == "lowering")]
+        jobs = 1 if gpu else args.jobs
+        _main(only, args.kernels, meshes, args.platform, jobs)
 
 
 if __name__ == "__main__":

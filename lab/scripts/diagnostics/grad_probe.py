@@ -43,6 +43,9 @@ card, which no check on another machine runs.
 configuration with a fixed corrector count: the time of the energy alone
 and, as multiples of it, of one forward and of one reverse derivative
 (the fastest of five calls), and the temporaries of each compiled program.
+
+``--mesh 2 2`` steps on four devices, in this process: four GPUs, or on a
+CPU ``XLA_FLAGS=--xla_force_host_platform_device_count=4``.
 """
 
 from __future__ import annotations
@@ -175,7 +178,7 @@ def run_child(a: argparse.Namespace) -> None:
         solver["gpu_kernel"] = a.gpu_kernel
     update_parameters(
         Parameters(
-            dist={"np0": 1, "np1": 1},
+            dist={"np0": a.mesh[0], "np1": a.mesh[1]},
             phys={"system": a.system, "re": 100.0},
             geo={"lx": 5.0} if a.system == "pipe" else {"lx": 5.0, "lz": 5.0},
             res={
@@ -241,7 +244,10 @@ def run_child(a: argparse.Namespace) -> None:
             rec[what] = f"{type(exc).__name__}: {_first_line(exc)}"
 
     # Complex, so that the imaginary half of a derivative counts too.
-    d = jax.random.normal(jax.random.key(0), s0.shape, s0.dtype)
+    d = jax.jit(
+        lambda: jax.random.normal(jax.random.key(0), s0.shape, s0.dtype),
+        out_shardings=s0.sharding,
+    )()
     eps = 1e-6
 
     def central(f: Callable) -> Callable:
@@ -315,7 +321,11 @@ def _reason(message: str) -> str:
 
 
 def spawn(
-    row: _Row, platform: str, timeout: int, cost: list[int] | None = None
+    row: _Row,
+    platform: str,
+    timeout: int,
+    mesh: list[int],
+    cost: list[int] | None = None,
 ) -> dict:
     """Run one configuration in its own process; parse its result."""
     system, scheme, n, backend, kern = row
@@ -325,6 +335,7 @@ def spawn(
         "--scheme", scheme,
         "--corrector-iterations", str(n),
         "--dist.platform", platform,
+        "--mesh", *map(str, mesh),
     ]  # fmt: skip
     if kern:
         cmd += ["--gpu-kernel", kern]
@@ -437,6 +448,14 @@ def main() -> None:
         help="Sweep the whole cross product instead of the 12 curated rows.",
     )
     ap.add_argument(
+        "--mesh",
+        type=int,
+        nargs=2,
+        default=[1, 1],
+        metavar=("NP0", "NP1"),
+        help="the device mesh of every configuration (default 1 1)",
+    )
+    ap.add_argument(
         "--timeout", type=int, default=900, help="Per-child timeout (s)."
     )
     a = ap.parse_args()
@@ -454,7 +473,7 @@ def main() -> None:
     results = []
     for i, row in enumerate(rows, 1):
         print(f"  [{i}/{len(rows)}] {label(row)}", flush=True)
-        results.append(spawn(row, a.platform, a.timeout, a.cost))
+        results.append(spawn(row, a.platform, a.timeout, a.mesh, a.cost))
 
     if a.cost:
         print("\n" + render_cost(rows, results) + "\n")
