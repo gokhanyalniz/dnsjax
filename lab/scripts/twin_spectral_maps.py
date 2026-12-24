@@ -101,8 +101,7 @@ to be equal energy.  The abscissa always asks for one,
 which is ``--premultiply k``, the default and the near-universal
 convention for these maps: a vertical cut then reads as the spectrum
 *at* that wall distance, whose area over `$\log\lambda$` is the local
-variance, and the ordinate is logarithmic to put the near-wall region
-and the log layer in one frame rather than to be integrated over.
+variance.
 
 ``ky`` adds the second factor -- the paper's (2.8),
 `$\int\!\!\int \Phi\,\mathrm{d}k\,\mathrm{d}y = \int\!\!\int
@@ -145,13 +144,12 @@ both halves of that convention: its (2.5) defines
 `$\hat e = (|\hat u|^2 + |\hat v|^2 + |\hat w|^2)/2$`, so the
 `$\tfrac12$` the writer carries is the standard one, and its
 (2.7)-(2.8) integrate `$\int_0^h \ldots \mathrm{d}y$` over the
-physical wall distance, never over a channel-averaged one.  The
-numbers agree: at plane-Poiseuille `$Re = 4200$`,
-`$Re_\tau = 178.6$`, the `$k$`-premultiplied reference spectrum (the
-``u`` panel of ``spectra_r_x``) peaks at
-`$k_z E^{x+}_{uu} \approx 3.8$`, at `$y^+ \approx 14$`,
-`$\lambda_z^+ \approx 130$`, the textbook near-wall peak.  Without
-the factor every map is a factor of two low.
+physical wall distance, never over a channel-averaged one.  In
+plane Poiseuille flow at `$Re = 4200$`, `$Re_\tau = 178.6$`, the
+time-averaged ``u`` panel of ``spectra_r_x`` then peaks at 2.3, at
+`$y^+ \approx 14$`, `$\lambda_z^+ \approx 120$`: the near-wall streaks,
+4.7 as a variance, without the `$\tfrac12$`.  Without the factor every
+map is a factor of two low.
 
 Units
 -----
@@ -230,25 +228,22 @@ number of members works; ``--tree`` takes an
 Members out of phase
 --------------------
 Members meet on the relative clock because ``dnsjax-twin`` counts
-every cadence from the member's own perturbation step; a member
+every cadence from the member's own perturbation step.  A member
 recorded under an absolute-step cadence carries a displaced grid
-(:mod:`dnsjax_lab.analysis.twin.ensemble`, module docstring).  Members
-whose parents' iteration numbers differed modulo the cadence then
-have no relative sample time in common but `$t = 0$`, which the
-driver records unconditionally -- a single frame per stream, and
-nothing to say why.
+(:mod:`dnsjax_lab.analysis.twin.ensemble`, module docstring): where the
+parents' iteration numbers differed modulo the cadence, the members
+have no relative sample time in common but `$t = 0$`, which the driver
+records unconditionally.
 
 That set is **refused** (:func:`_check_phase`), with the measured
 offset and the ``--align-atol`` that accepts it.  Widening the
 tolerance pairs each frame with every member's *nearest* sample
-rather than its own, which is exact for nothing and useful for a
-recorded ensemble that cannot be run again: the frames come back, and
-each averages fields recorded up to that far apart on their own
-clocks.  Half the cadence is the cap -- a nearest neighbour is never
-further than that from a uniform grid -- and the run report prints
-the widest spread any frame pairs across
-(:meth:`YSeries.alignment_spread`), so the size of the approximation
-is on the page rather than in the flag.
+rather than its own, for a recorded ensemble that cannot be run again:
+each frame averages fields recorded up to that far apart on their own
+clocks.  Half the cadence is the cap, a nearest neighbour on a uniform
+grid being no further, and the run report prints the widest spread any
+frame pairs across (:meth:`YSeries.alignment_spread`).  Members on
+different cadences meet where the two coincide.
 
 The reference average
 ---------------------
@@ -272,78 +267,53 @@ sums are wall-normal **averages** and not integrals: `$\sum_j w_j$` is
 The mean mode leaves the total because it is the wall-parallel mean,
 common to both states of a pair and never decorrelating; left in, it
 would dominate the total (a plane-Poiseuille `$R_u$` is some 89 % its
-own `$(0, 0)$` mode), and the difference would be measured against a
-number that is mostly mean flow.  It comes off the stored `$(0, 0)$`
-mode itself (``r_xz00``) and *not* off ``r_x[..., 0]``, the whole
-`$k_z = 0$` column.
+own `$(0, 0)$` mode).  It comes off the stored `$(0, 0)$` mode itself
+(``r_xz00``) and *not* off ``r_x[..., 0]``, the whole `$k_z = 0$`
+column.
 
-No map is drawn over it.  Every energy panel is in `$E/u_\tau^2$`
-("Units"), which already puts a difference map and its
-reference map on one scale, and the reading every measurement here
-rests on is legible there directly: two statistically identical fields
-that have decorrelated completely differ by twice the energy of
-either, mode by mode, so a saturated pair's ``e_*`` panel is twice its
-``r_*`` panel, and its difference energy twice `$E^{\mathrm{ref}}$`.
+Two statistically identical fields that have decorrelated completely
+differ by twice the energy of either, mode by mode: a saturated
+pair's ``e_*`` panel is twice its ``r_*`` panel, both in
+`$E/u_\tau^2$`, and its difference energy twice `$E^{\mathrm{ref}}$`.
 
-`$E^{\mathrm{ref}}$` is averaged over **distinct reference
-instants**: the members of an ensemble are subsampled from one long
-turbulent run, so their reference halves are not independent --
-members built from one parent snapshot start from one state, and
-members from different parents cover the same stretch of the run
-wherever their windows overlap.  Samples are therefore grouped on
-**absolute** time (the ensemble alignment above is relative) and each
-instant counted once, to the same tolerance as the frame grid and for
-the same reason: a rounded key would count a straddling pair twice
-and double-weight the reference state it names.  Every record of
-every stream feeds that average, independently of ``--stride`` /
-``--first`` / ``--last``; ``--ref-stride`` subsamples it for a
-cheaper pass.
-
-The copies of one instant are not one state, though.  Each reference
-half is integrated afresh from its parent: it matches the run it came
-from bit for bit only where both ran the same arithmetic (the same
-padded mode counts, hardware and software), and to round-off
+The average runs over **distinct reference instants**: members are
+subsampled from one long turbulent run, and those from different
+parents cover the same stretch of it wherever their windows overlap.
+Samples are therefore grouped on **absolute** time, to the frame
+grid's tolerance, and each instant is counted once -- the copy of the
+member whose parent is the latest.  The copies are not one state: each
+reference half is integrated afresh from its parent, equal to the run
+bit for bit only where both ran the same arithmetic and to round-off
 otherwise, which the flow amplifies at its leading Lyapunov exponent
-until the copies are independent states (Design notes, "Copies of
-one reference instant").  The copy counted is therefore the one from
-the member whose parent is the latest: integrated the shortest time
-since it left the run, it is the closest to the run's own state.  The
-average is then the run's own time average as closely as the parents'
-spacing allows, whatever order the members are given in.
+until the copies are independent states (Design notes, "Copies of one
+reference instant").  The latest parent's was integrated the shortest
+time since it left the run, so the average is the run's own time
+average as closely as the parents' spacing allows, whatever order the
+members are given in.  Every record of every stream feeds it,
+independently of ``--stride`` / ``--first`` / ``--last``;
+``--ref-stride`` subsamples it for a cheaper pass.
 
-Two members meet on that key when their parents are separated by a
-whole number of sample cadences, as a harvest spacing that is a
-multiple of ``it_* * dt`` gives: ``dnsjax-twin`` counts each member's
-cadence from its own perturbation step, so the parents' separation
-decides this, not their ``it`` residues.  Parents spaced otherwise
-put the members on interleaved absolute grids: there is then nothing
-to deduplicate, the report's instant count comes out at the sample
-count, and the average becomes coverage-weighted -- the middle of the
-covered window, where every member's stream overlaps, carries more
-weight than its ends -- rather than uniform over the union.  Both
-estimate the same time average, and the two counts side by side say
-which one was taken.
+Members share instants when their parents are a whole number of sample
+cadences apart, as a harvest spacing that is a multiple of
+``it_* * dt`` gives.  Parents spaced otherwise put the members on
+interleaved absolute grids: there is nothing to deduplicate, the
+report's instant count comes out at the sample count, and the middle
+of the covered window, where every member's stream overlaps, carries
+more weight than its ends.  Both estimate the same time average, and
+the two counts side by side say which one was taken.
 
-That key is exact for **one** reference trajectory and wrong
-otherwise: members subsampled from two *different* turbulent runs
-would be merged wherever their absolute times met.  Nothing recorded
-separates them: ``twin.json`` carries ``parent`` and ``parent_t``
-(the member's own start) and the harvest manifest the source
-``run_dir``, but neither is a signature of the trajectory, and
-neither travels into the stream.  The report therefore prints how
-many distinct parent snapshots are in play beside the instant count,
-so a member set that is not one trajectory is at least visible.
+The grouping is right for **one** reference trajectory only: members
+of two *different* turbulent runs would be merged wherever their
+absolute times met, and nothing in a stream identifies its run.  The
+report therefore prints how many distinct parent snapshots are in play
+beside the instant count.
 
-That pass accumulates the **mean reference record**: both complete
-``r_*`` marginals, the `$(0, 0)$` mode subtracted once, on arrival
-(:meth:`YSeries.reference_spectrum`) -- never a `$k_x = 0$` plane the
-stream may also carry, which nothing divides by and which would add
-a third to the pass.  `$E^{\mathrm{ref}}$` is one of its three
-reductions and the next section's two divisors are the other two, so
-"a reference divisor never carries the `$(0, 0)$` mode" is a
-statement about one array rather than three that could drift.  It is
-exact: every step from a stored entry to `$E^{\mathrm{ref}}$` is
-linear, so the mean of the reductions is the reduction of the mean.
+The pass accumulates the **mean reference record**: both complete
+``r_*`` marginals, the `$(0, 0)$` mode subtracted once
+(:meth:`YSeries.reference_spectrum`).  `$E^{\mathrm{ref}}$` is one of
+its three reductions and the next section's two divisors are the
+others, exactly, every step from a stored entry to any of them being
+linear.
 
 Decorrelation
 -------------
@@ -360,12 +330,12 @@ only in what the divisor does with `$k$`:
     \mathcal{R}_\alpha(y, m) = \frac{e_\alpha(y, m)}
         {2\,\bar r_\alpha(y, m)} .
 
-Both saturate at 1, by the reading of "The reference average"
-applied where it is resolved.  `$\mathcal{R}$` is the sharper of the
-two, each mode against its own reference energy; `$\mathcal{R}^k$`
-weighs every mode against the same number and so still says which
-modes carry the difference.  The summed panel of either is one ratio
-of sums -- `$\sum_\alpha$` on each half separately.
+By "The reference average", `$\mathcal{R}$` saturates at 1 in every
+cell, each mode against its own reference energy, and
+`$\mathcal{R}^k$` in its `$k$`-sum alone: it weighs every mode against
+one number and so says which modes carry the difference.  The summed
+panel of either is one ratio of sums -- `$\sum_\alpha$` on each half
+separately.
 
 **Only the reference loses its `$(0, 0)$` mode.**  The reason is the
 one "The reference average" gives for `$E^{\mathrm{ref}}$`; the
@@ -448,8 +418,7 @@ instead, as it does every other map: each is frozen on the frames so
 far past the perturbation ("Colour scales"), which leaves the summed
 spectrum's `$[0, 1]$` as it was and lets the production's negative
 side and every other panel's range grow with the run.  ``--quantile``
-reaches no shape panel.  The band below the first level stays
-unfilled, as on every non-negative map here.
+reaches no shape panel.
 
 Whatever is constant over a frame cancels from the map: the unit
 conversion and ``volume_fac``.  So do the units of `$y$`: a shape map
@@ -514,7 +483,8 @@ for `$\lambda_x$`).  Each is then area-true on its logarithmic axis:
 `$k \int \Phi\,\mathrm{d}y = \int k\,y\,\Phi\,\mathrm{d}\ln y$`, so the
 pair are the two marginals of the shape map's density, and their
 moments the shape map's centroid and spreads, one coordinate at a
-time.
+time -- but for the `$m = 0$` column, which no wavelength axis can
+hold and the ``_y`` map's sum keeps.
 
 Three series, all three under ``--history``: ``history_e``, the
 difference spectra in wall units (u, v, w, sum); ``history_s``, the
@@ -527,12 +497,14 @@ unit factor and the premultiplier's `$Re_\tau$` cancel; and
 `$Re_\tau$` of "Premultiplication"; the wavelength average is the
 volume average per mode (:func:`half_weights`: the half-channel
 quadrature, doubled, which a symmetric field contracts to the whole
-channel), and ``volume_fac`` does not reach it.  The `$m = 0$` column
-is dropped from the wavelength maps, as from every map.
+channel), and ``volume_fac`` does not reach it.
 
 The non-negative panels carry the 10, 50 and 90 % quantiles of each
-time row's as-drawn density (:func:`quantile_curves`) -- where the
-bulk sits and how wide it is along that coordinate.  An absolute
+time row (:func:`quantile_curves`) -- where the bulk sits and how wide
+it is along that coordinate.  Over a wavelength they are the energy's:
+every harmonic counts by what it holds, as in "Size and tilt".  Over
+the wall distance the row's trapezoidal widths make the mass.  An
+absolute
 history is drawn under both colour scales, as a spacetime map is; a
 shape or budget history under the linear one.  ``--first`` / ``--last``
 choose the time window, which matters: a run saturated for most of its
@@ -566,12 +538,15 @@ wavelength centroid and variance and the covariance.  The groups are
 space budget's pressure group carries the driving input too.
 
 Each figure draws every group, their sum, and the moments' own rate by
-second-order differences.  The identity is exact, so where those two
+differences, centred and one-sided at the two ends
+(:func:`~dnsjax_lab.analysis.twin.growth.time_derivative`).  The
+identity is exact, so where those two
 part, it is the stream's closure or the sampling cadence: on a run's
 first few samples the moments change faster than a difference at the
 stream's cadence can follow.  A net drift is a small residual of
 large terms of opposite sign, so read the closure against the largest
-term, not against the drift.  The two streams must share their frames.
+term, not against the drift.  The two streams must share their frames,
+which takes ``twin.it_ybudget`` equal to ``twin.it_yspectra``.
 
 Decorrelation front
 -------------------
@@ -588,51 +563,59 @@ lines drawn: the front's position at those times.
 
 Growth laws
 -----------
-Which law the difference energy grows by, and when
-(:mod:`dnsjax_lab.analysis.twin.growth`).  With `$R = E/E_\mathrm{sat}$`,
-`$E_\mathrm{sat}$` twice the reference's fluctuation energy, each law
-is a straight line on one set of axes: an exponential in `$\ln E$`
-against `$t$` and flat in the log-log `$\gamma$`-`$R$` diagram
-(`$\gamma = \mathrm{d}\ln E/\mathrm{d}t$`); an algebraic law
-`$E \propto (t - t_0)^\alpha$` a line of slope `$-1/\alpha$` in that
-diagram; constant-rate decorrelation, the twin correlation `$C = 1 - R$`
-decaying as `$e^{-\kappa t}$`, a line of slope `$\kappa$` in
-`$-\ln(1 - R)$` against `$t$` (`$\kappa$`, since `$\nu$` is the
-viscosity).  Saturation alone -- the logistic at the exponential's
-rate -- bends the `$\gamma$`-`$R$` diagram only as `$R \to 1$`, by
-`$-R/(1 - R)$`, and gives `$-\ln(1 - R)$` a late slope equal to the
-early rate; a slowing at `$R \ll 1$`, or a late rate well below the
-early one, is therefore no inflection.
+Which law the difference energy grows by, and when.  With
+`$R = E/E_\mathrm{sat}$`, `$E_\mathrm{sat}$` twice the reference's
+fluctuation energy, each law is a straight line on one set of axes
+(:mod:`dnsjax_lab.analysis.twin.growth` derives them, and says what a
+constant stretch does not prove):
 
-The phases are found on the streams' clock and drawn in outer units
-("Units"): time in `$t\,u_\tau/h$`, `$\gamma$` and `$\kappa$` in
-`$u_\tau/h$`, with `$t^+$` and `$u_\tau^2/\nu$` on secondary axes.
+- an exponential, in `$\ln E$` against `$t$`, and flat in the log-log
+  `$\gamma$`-`$R$` diagram, `$\gamma = \mathrm{d}\ln E/\mathrm{d}t$`;
+- an algebraic law `$E \propto (t - t_0)^\alpha$`, of slope
+  `$-1/\alpha$` in that diagram;
+- constant-rate decorrelation, the twin correlation `$C = 1 - R$`
+  decaying as `$e^{-\kappa t}$`, of slope `$\kappa$` in `$-\ln(1 - R)$`
+  against `$t$` (`$\kappa$`, since `$\nu$` is the viscosity).
 
-``growth_global`` is the summary: the total difference energy on each
-member's ``twin.dat`` cadence (aligned on whole steps since the
-perturbation; the spectra stream's totals where any member lacks one,
-the figure saying which), the member geometric mean, on the four sets
-of axes (:func:`growth_summary_figure`), with an exponential phase and
-a constant-rate decorrelation phase marked by a stated criterion
-(:func:`growth_phases`: the longest window within
-:data:`GROWTH_TOLERANCE` of its own mean).  The rates it prints,
-`$\gamma_0$` and `$\kappa$`, are each window's mean and so depend on
-the window: the onset's legend names it as the longest.  Its
-`$\gamma$`-`$R$` panel shades the members' standard error of
-`$\gamma$` (:func:`member_rate_error`) and, given
-``--two-lambda-plus`` (a published `$2\lambda_1^+$`) or
+Saturation alone -- the logistic at the exponential's rate -- bends the
+`$\gamma$`-`$R$` diagram only as `$R \to 1$`, by `$-R/(1 - R)$`, and
+gives `$-\ln(1 - R)$` a late slope equal to the early rate.  Every
+growth figure draws it at one `$\gamma_0$`, the summary's
+(:func:`exponential_rate`).
+
+The phases are found on the streams' clock (:func:`growth_phases`: the
+longest window within :data:`GROWTH_TOLERANCE` of its own mean, the
+exponential's at `$R < 1/2$`, the decorrelation's after it) and drawn
+in outer units ("Units"): time in `$t\,u_\tau/h$`, `$\gamma$` and
+`$\kappa$` in `$u_\tau/h$`, with `$t^+$` and `$u_\tau^2/\nu$` on
+secondary axes.  Every `$\gamma$`-`$R$` curve starts at its largest
+`$\gamma$` (:func:`_rate_path`).
+
+``growth_global`` is the summary (:func:`growth_summary_figure`): the
+total difference energy on each member's ``twin.dat`` cadence (the
+spectra stream's totals where any member lacks one or it is the
+coarser, the figure saying which), the **geometric** member mean, on
+the four sets of axes.  Its rates, `$\gamma_0$` and `$\kappa$`, are
+each window's mean and so depend on the window: the onset's legend
+names it as the longest.  Its `$\gamma$`-`$R$` panel shades the
+members' standard error of `$\gamma$` (:func:`member_rate_error`) and,
+given ``--two-lambda-plus`` (a published `$2\lambda_1^+$`) or
 ``--copies-lambda-plus`` (the `$\lambda_1^+$` the members' reference
 copies give; Design notes, "Copies of one reference instant"), draws
 `$2\lambda_1$` across it: the rate at which the energy of an
-infinitesimal difference grows.  ``growth_x`` /
-``growth_z`` follow one band per octave of `$m$` and the `$m = 0$`
-column (the `$(0, 0)$` mode off both halves), ``growth_y`` a row per
-octave of wall distance, each against twice its own reference share,
-with -- where the budget stream shares the frames -- the band budget
-per unit energy: the same-`$k$` production `$\mathcal{P}^{\mathbf{U}}
-_\Delta$`, which grows a band in proportion to itself, against the
-cross-scale terms, which feed it from other bands whatever its own
-energy (the production and the transport, for a row).
+infinitesimal difference grows.
+
+``growth_x`` / ``growth_z`` follow one band per octave of `$m$` and the
+`$m = 0$` column, and ``growth_y`` a row per octave of wall distance,
+each the arithmetic member mean against twice its own reference share.
+Every curve, the summary's included, leaves the difference's own
+`$(0, 0)$` mode out, as the reference's is.  Where the budget stream shares the
+frames they add the band budget per unit energy: the same-`$k$`
+production `$\mathcal{P}^{\mathbf{U}}_\Delta$`, which grows a band in
+proportion to itself, against the cross-scale terms, which feed it from
+other bands whatever its own energy (the production and the transport,
+for a row).
+
 ``growth_ssp`` splits the `$k_x$` marginal into the self-sustaining
 process's parts -- the streaks `$\Delta u$` and rolls `$\Delta v$`,
 `$\Delta w$` at `$k_x = 0$`, the waves at `$k_x \neq 0$` (the
@@ -668,88 +651,64 @@ run's own asymmetry is inspected.
 
 Colour scales
 -------------
-Non-negativity is **declared**, not inferred: the energies are sums
-of squares, which either decorrelation's division by a positive
+**Sign.**  Non-negativity is declared, not inferred: the energies are
+sums of squares, which either decorrelation's division by a positive
 reference, and a shape map's by a positive peak, leaves them
 (:data:`NON_NEGATIVE`), so those get the grey scale and everything
-else the diverging one; a budget term's shape map keeps its term's
-family.  The budget's `$-\mathcal{D}_\Delta$` is minus a sum of
-squares, declared non-positive (:data:`NON_POSITIVE`) and drawn on the
-diverging scale, whose negative side it fills.  Either declaration is
-asserted against the data once per series, and an excursion across
-zero is reported with its size relative to the peak: as truncation at
-round-off (:data:`SIGN_TOLERANCE`), as worth looking at above it, the
-map drawn either way.  ``--signs-from-data`` infers the sign instead,
-for a stream this list does not cover.
+else the diverging one.  The budget's `$-\mathcal{D}_\Delta$` is
+declared non-positive (:data:`NON_POSITIVE`) and fills the diverging
+scale's negative side.  Either declaration is asserted against the data
+once per series, and an excursion across zero is reported with its size
+relative to the peak: as truncation at round-off
+(:data:`SIGN_TOLERANCE`), as worth looking at above it, the map drawn
+either way.  ``--signs-from-data`` infers the sign instead, for a
+stream this list does not cover.  The sign is one for the whole series,
+so a panel never changes colour map mid-run.
 
-Both fills are handed the *same* band colours, so ``--fill contour``
-and ``--fill pcolormesh`` differ in geometry and in nothing else, and
-a signed scale is **two-slope**: zero sits on the colour map's neutral
-centre exactly and each side is stretched on its own, so the most
-negative band is the darkest blue and the most positive the darkest
-red however lopsided the range (:func:`band_colors`).
+**Bands.**  Both fills are handed the same band colours, and a signed
+scale is two-slope: zero sits on the colour map's neutral centre and
+each side is stretched on its own, so the most negative band is the
+darkest blue and the most positive the darkest red however lopsided the
+range (:func:`band_colors`).  ``--levels`` sets the level **step**,
+``peak / levels``, not the level count, which it bounds: at or below it
+on a non-negative field, because the step is rounded up to a round
+number, and up to twice it on a signed one, which spends that step on
+both sides of zero (:func:`contour_levels`).
 
-``--levels`` sets the level **step**, ``peak / levels``, not the level
-count, which it bounds: at or below it on a non-negative field,
-because the step is rounded up to a round number, and up to twice it
-on a signed one, which spends that step on both sides of zero
-(:func:`contour_levels`).
+**Fill.**  The `$y$` grid is the solver's own, and nothing here assumes
+it is uniform.  Where the samples are sparse, ``--fill pcolormesh`` is
+the better fill: the same bands, one flat cell per sample on midpoint
+edges (:func:`cell_edges`), with no interpolation between them.  Wall
+clustering makes the grid coarse in `$\log y$` at the wall (a cell
+spans a tenth of a decade at `$y^+ = 1$`) and coarse in plain `$y$` at
+the centreline.  The contour lines are drawn on top either way.
 
-The `$y$` grid is the solver's own (CGL by default), and nothing here
-assumes it is uniform: ``contourf`` / ``contour`` are handed the
-coordinate arrays, so a contour lands at the wall distance it belongs
-to.  Where the samples are sparse, ``--fill pcolormesh`` is the better
-fill: the same bands, one flat cell per sample on midpoint edges
-(:func:`cell_edges` -- geometric on a logarithmic axis, arithmetic on
-a linear one), with no interpolation between them.  Which end is
-sparse follows the ordinate's scale: wall clustering makes the grid
-coarse in `$\log y$` at the wall (its first plotted cell spans 0.6 of
-a decade) and coarse in plain `$y$` at the centreline.  The contour
-lines are drawn on top either way.
+**Range.**  Every colour scale is read off the plotted quantity --
+premultiplied, folded, in the plotted units -- over what the axes box
+shows (:meth:`Map.shown`, :func:`y_limits`): the ordinate's floor and
+both limits included.  That matters most for `$-\mathcal{D}_\Delta$`,
+whose peak is at the wall, below the default floor.  ``--quantile``
+clips each frame's extremes to a quantile of its absolute values.  Over
+the frames, ``--clim`` takes the range as
 
-Every colour scale, per frame, ramped or frozen, is read off the
-**plotted** quantity -- premultiplied, folded, in the plotted units, over
-exactly the rows the axes box shows: the ordinate's floor and limits
-included, not merely the wall row a logarithmic axis cannot place
-(:meth:`Map.drawn`, :func:`y_limits`).  The colour bar therefore
-labels the same numbers the contours do, which matters most for
-`$-\mathcal{D}_\Delta$`: its peak is at the wall, below the default
-floor, and would otherwise set a scale no visible contour reaches.
+- ``series`` (the default): the extremes over every rendered frame, so
+  one panel means the same thing in every figure of a sequence.  A
+  difference field that saturates four decades above its initial energy
+  leaves the first frames below the first contour level, and they come
+  out blank;
+- ``frame``: the figure's own, which shows the shape while the
+  amplitude is still climbing, with a moving colour bar;
+- ``ramped``: the extremes of every frame up to and including its own
+  (:meth:`PanelScale.data_range`), each side of a signed panel on its
+  own.  The scale never shrinks and always contains the frame's own; it
+  is the frame's own while the field grows, and the frozen one from the
+  frame that holds the series extreme onward.  The record at
+  `$t_\mathrm{rel} = 0$` is left out of the ramp and drawn as under
+  ``frame``: it is the random field the twin was seeded with, not yet
+  shaped by the flow, and its extremes would hold for the rest of the
+  run (:func:`ramp_start`).
 
-Each panel's scale is frozen (``--clim series``, the default) on the
-ensemble-global extremes of that quantity over the rendered frames, so
-one panel means the same thing in every figure of a sequence and the
-colour bar can be read once.  The price is the growth phase: a
-difference field that saturates four decades above its initial energy
-leaves the first frames below the first contour level, and they come
-out blank rather than rescaled.  ``--clim frame`` rescales every
-figure to its own peak instead, which shows the *shape* while the
-amplitude is still climbing, at the cost of a moving colour bar.
-
-``--clim ramped`` sits between the two: each figure is frozen on the
-extremes of every frame up to and including its own
-(:meth:`PanelScale.data_range`), each side of a signed panel on its
-own.  That scale never shrinks and always contains the frame's own
-extremes, so nothing is clipped; while the field grows it is the
-frame's own scale, and from the frame that holds the series extreme
-onward it is the frozen one exactly.  In between -- through
-saturation -- it still rises a little whenever a frame sets a new
-extreme, which is what freezing on the frames seen so far costs
-against freezing on all of them.  The sign family is decided once for
-the whole series in every mode, so a panel never changes colour map
-mid-run.
-
-The ramp leaves out the perturbation: the record at
-`$t_\mathrm{rel} = 0$` is the random field the twin was seeded with,
-not yet shaped by the flow, and its extremes would otherwise hold for
-the rest of the run.  That frame is drawn exactly as
-``--clim frame`` draws it, and the ramp counts from the next one
-(:func:`ramp_start`); a selection whose ``--first`` already skips it
-ramps from its own first frame.  So the ramp ends on the frozen scale
-only where the series extreme falls after the perturbation.
-
-A shape map takes the first two its own way, and ramps every panel
-under ``--clim ramped`` ("Shape maps").
+A shape map takes the first two its own way ("Shape maps").
 
 Peak tracking
 -------------
@@ -797,9 +756,9 @@ Size and tilt
 -------------
 Where the track says where a panel's peak is, its **moments** say how
 large and how tilted the whole field is: the plotted quantity read as
-a density on the plotted plane -- value times the trapezoidal widths
-in `$\ln\lambda$` and `$\ln y$`, over the rows the box shows, the
-track's own measure applied to every cell rather than to the top band
+a density on the plotted plane -- value times `$\Delta k/k = 1/m$` in
+`$\ln\lambda$` (:func:`_harmonic_widths`) and the trapezoidal widths
+in `$\ln y$`, over the rows the box shows
 (:func:`map_moment_sums`) -- has a centroid, spreads
 `$\sigma_{\ln\lambda}$` and `$\sigma_{\ln y}$`, an area measure
 `$\sqrt{\det C}$` (the one-sigma ellipse's area over `$\pi$`), a
@@ -813,9 +772,15 @@ decides the weighting (:mod:`dnsjax_lab.analysis.twin.moments`).  On
 a shape map the `$k\,y$` premultiplier is the Jacobian of
 `$(k, y) \to (\ln k, \ln y)$`, `$\Phi\,\mathrm{d}k\,\mathrm{d}y =
 k\,y\,\Phi\,\mathrm{d}\ln k\,\mathrm{d}\ln y$`, so each cell's weight
-is its energy -- to the quadrature, and to the half cells the
-trapezoid gives the first and last wavelength and the rows at the
-box's edges; there the moments are those of the energy distribution.
+is its energy: exactly along the wavelength, where every harmonic
+counts by what it holds, and to the trapezoidal rule along `$y$`, which
+gives the rows at the box's edges half a cell.  There the moments are
+those of the energy distribution.  The trapezoidal rule in
+`$\ln\lambda$` would weigh `$m = 1$` by `$\tfrac12\ln 2 = 0.35$` of
+its energy and `$m = 2$` by `$\ln 3 = 1.10$`.  The
+peak tracks keep it: they mark where the drawn map is largest, not an
+amount of energy, and for a top band of the two longest wavelengths
+`$1/m$` would pull the point to the edge of the box.
 On a `$k$`-premultiplied map (a local spectrum per unit `$y$`) each
 row is weighted by `$1/y$` against its energy instead, so its
 centroid sits nearer the wall: the moments of what that map shows,
@@ -886,12 +851,12 @@ dependency group::
         --members RUN1 RUN2 --out FIGDIR \
         --re 4200 --re-tau 178.6 --stride 10
 
-Every number above is a knob; ``--help`` lists the rest.
+``--help`` lists the options.
 
 As a library (in a notebook, one stream at a time)::
 
     from twin_spectral_maps import (
-        MapOptions, Units, draw_map, draw_spacetime, make_map,
+        MapOptions, Units, draw_map, draw_time_map, make_map,
         make_spacetime, open_series)
 
     s = open_series(["twin1", "twin2"], "twin_ybudget", stride=10)
@@ -901,7 +866,7 @@ As a library (in a notebook, one stream at a time)::
 
     e = open_series(["twin1", "twin2"], "twin_yspectra", stride=10)
     r = make_spacetime(e, "decorr_k", options=opts, component=0)
-    draw_spacetime(ax, r, units=opts.units, scale="log")
+    draw_time_map(ax, r, units=opts.units, scale="log")
 
 The whole-run families on a long run, without redrawing its frames::
 
@@ -966,7 +931,8 @@ import math
 import shutil
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from fractions import Fraction
 from pathlib import Path
 from typing import ClassVar
 
@@ -980,6 +946,7 @@ from dnsjax_lab.analysis.twin.growth import (
     log_slope,
     logistic_rate,
     longest_window,
+    time_derivative,
 )
 from dnsjax_lab.analysis.twin.moments import (
     LogMoments,
@@ -1032,6 +999,11 @@ from matplotlib.ticker import FuncFormatter
 #: transitive, so samples closer together than this would chain into
 #: one instant, and :func:`_check_cadence` refuses such a stream.
 _T_ATOL: float = INSTANT_ATOL
+
+#: Tolerance on the wall-normal nodes, in `$[-1, 1]$`, and on their
+#: quadrature weights: above the round-off of a single-precision run's
+#: grid (some ``1e-7``), below the closest nodes of any grid in use.
+_GRID_ATOL: float = 1e-6
 
 #: The two streams this script understands, with their reader floors.
 STEMS: dict[str, int] = {
@@ -1132,9 +1104,10 @@ COMPLETE_MARGINALS: frozenset[str] = frozenset({"x", "z"})
 
 #: Default bottom of a **logarithmic** ordinate, in wall units.  The
 #: grid reaches far below it (`$y^+ \approx 0.02$` at the resolutions
-#: these runs use), and nothing but `$\mathcal{D}_\Delta$` reaches its
-#: first contour level down there, so the decade below `$y^+ = 1$`
-#: buys a taller box and no information.  A linear ordinate keeps the
+#: these runs use), and only the two budget terms that balance each
+#: other at the wall, the dissipation and the viscous transport, hold
+#: anything there: the decades below `$y^+ = 1$` would buy a taller box
+#: and little else.  A linear ordinate keeps the
 #: wall itself, which is a position it can show.
 Y_FLOOR_PLUS: float = 1.0
 
@@ -1224,9 +1197,9 @@ SPACETIME_PANELS: tuple[str, ...] = tuple(
 #: other two alone would leave unexplained.
 HISTORY_BUDGET_PANELS: tuple[str, ...] = ("prod", "prod_mean", "prod_fluct")
 
-#: The quantiles of each time row's as-drawn density that a history map
-#: draws as lines, in the order they are drawn: the median and the two
-#: that bound the central 80 % (module docstring, "History maps").
+#: The quantiles of each time row's mass that a history map draws as
+#: lines, in the order they are drawn: the median and the two that bound
+#: the central 80 % (module docstring, "History maps").
 HISTORY_QUANTILES: tuple[float, ...] = (0.1, 0.5, 0.9)
 
 #: The moment budget's term groups, in the order drawn: the balance
@@ -1306,8 +1279,8 @@ TERM_LABELS: dict[str, tuple[str, str]] = {
 #:
 #: ``xz00`` is deliberately absent (module docstring, "What is drawn").
 #: ``x0`` is here but is **not** drawn by default
-#: (:data:`DEFAULT_MARGINALS`); only a pre-``xz00`` stream or a run
-#: under ``twin.x0_planes`` carries it at all.
+#: (:data:`DEFAULT_MARGINALS`); only a run under ``twin.x0_planes``
+#: carries it at all.
 MARGINALS: dict[str, tuple[str, str]] = {
     "x": ("z", "x"),
     "z": ("x", "z"),
@@ -1646,7 +1619,6 @@ class _Reference:
     (``twin.it_yspectra_ref``, by default the difference stream's).
     """
 
-    meta: dict
     records: np.memmap | streamio.CappedRecords
     rows: np.ndarray
     t_abs: np.ndarray
@@ -1752,7 +1724,17 @@ def _open_member(path: Path, stem: str) -> _Member:
             r_meta, r_records, r_rows, r_t = _map_stream(
                 path, "twin_yspectra_ref", MIN_YSPECTRA_REF_VERSION
             )
-            ref = _Reference(r_meta, r_records, r_rows, r_t, r_t - t0)
+            # The version alone is each stream's own.
+            differs = _sidecar_mismatch(
+                meta, r_meta, (*_SHARED_KEYS[1:], "suffixes")
+            )
+            if differs:
+                raise ValueError(
+                    f"{path}: twin_yspectra_ref.json disagrees with "
+                    f"twin_yspectra.json on {', '.join(differs)}, so its "
+                    "reference is not this difference's."
+                )
+            ref = _Reference(r_records, r_rows, r_t, r_t - t0)
         meta["has_ref"] = ref is not None
     return _Member(
         path,
@@ -1814,8 +1796,8 @@ class YSeries:
     index: np.ndarray  # (n_frames,) row in members[0], the frame label
     t_rel: np.ndarray  # (n_frames,) time since the perturbation
     t_members: np.ndarray  # (n_members, n_frames) each member's own
-    matched: np.ndarray  # (n_members,) hits on members[0]'s full grid
     meta: dict  # the first member's sidecar
+    align_atol: float = _T_ATOL  # how far apart a frame's samples may be
     ref_stride: int = 1  # subsampling of the reference average
     # (n_members, n_frames) reference record per frame, -1 where a
     # member's reference has no sample there; None without references.
@@ -1842,18 +1824,22 @@ class YSeries:
         :func:`_check_phase`, which diagnoses the phase case first and
         names it as such.
         """
-        full = self.members[0].t_rel.size
-        if int(np.min(self.matched)) == full:
+        times = self.members[0].t_rel
+        hits = np.stack(
+            [
+                _match(member.t_rel, times, self.align_atol) >= 0
+                for member in self.members
+            ]
+        )
+        if hits.all():
             return None
         return (
-            f"{self.stem}: {int(np.min(self.matched))} of "
-            f"{full} sample times of {self.members[0].path} are in "
+            f"{self.stem}: {int(hits.all(axis=0).sum())} of "
+            f"{times.size} sample times of {self.members[0].path} are in "
             "every member; per member "
             + ", ".join(
-                f"{member.path.name} {int(hits)}"
-                for member, hits in zip(
-                    self.members, self.matched, strict=True
-                )
+                f"{member.path.name} {int(own.sum())}"
+                for member, own in zip(self.members, hits, strict=True)
             )
         )
 
@@ -2218,15 +2204,19 @@ class YSeries:
             )
 
 
+def recorded_re(meta: dict) -> float | None:
+    """The ``phys.re`` a stream's sidecar records, or ``None``."""
+    return meta.get("params", {}).get("phys", {}).get("re")
+
+
 def _sidecar_mismatch(
     first: dict, other: dict, keys: tuple[str, ...]
 ) -> list[str]:
     """Which of *keys* two members' sidecars disagree on.
 
-    The wall-normal grid and its weights are compared to the same
-    ``1e-12`` the driver uses when it re-derives a grid it already
-    holds (``twin/driver.py``), so a member written by another build
-    is not refused over a last-bit difference; everything else,
+    The wall-normal grid and its weights are compared to
+    :data:`_GRID_ATOL`, so that a member written by another build or in
+    single precision is not refused over round-off; everything else,
     including the integer harmonic lists, is compared exactly.
     """
     bad: list[str] = []
@@ -2237,7 +2227,7 @@ def _sidecar_mismatch(
                 np.asarray(a, dtype=np.float64),
                 np.asarray(b, dtype=np.float64),
                 rtol=0.0,
-                atol=1e-12,
+                atol=_GRID_ATOL,
             )
         else:
             same = a == b
@@ -2249,14 +2239,26 @@ def _sidecar_mismatch(
 def _nearest(times: np.ndarray, wanted: np.ndarray) -> np.ndarray:
     """Index in ascending *times* of the nearest value to each *wanted*.
 
-    Ties (a *wanted* exactly between two samples) go to the earlier
-    one; :func:`_match` applies the tolerance.
+    A tie (a *wanted* midway between two samples, to :data:`_T_ATOL`)
+    goes to the earlier one, so that round-off cannot give two frames
+    half a cadence from their samples the same one; :func:`_match`
+    applies the tolerance.
     """
     after = np.searchsorted(times, wanted)
     before = np.clip(after - 1, 0, times.size - 1)
     after = np.clip(after, 0, times.size - 1)
-    nearer = np.abs(times[before] - wanted) <= np.abs(times[after] - wanted)
-    return np.where(nearer, before, after)
+    to_before = np.abs(times[before] - wanted)
+    to_after = np.abs(times[after] - wanted)
+    return np.where(to_before <= to_after + _T_ATOL, before, after)
+
+
+def _no_farther(distance, atol: float):
+    """Whether *distance* is at most *atol*, whatever its round-off.
+
+    Half a cadence is both a displaced member's distance and the largest
+    tolerance :func:`open_series` takes, and the two are computed apart.
+    """
+    return distance <= atol * (1.0 + 1e-6)
 
 
 def _match(
@@ -2278,11 +2280,12 @@ def _match(
     if times.size == 0:
         return np.full(wanted.shape, -1, dtype=int)
     nearest = _nearest(times, wanted)
-    return np.where(np.abs(times[nearest] - wanted) <= atol, nearest, -1)
+    inside = _no_farther(np.abs(times[nearest] - wanted), atol)
+    return np.where(inside, nearest, -1)
 
 
 def _cadence(grids: list[np.ndarray]) -> float:
-    """The coarsest member's sampling interval, or ``inf``.
+    """The finest member's sampling interval, or ``inf``.
 
     The median gap: a stream carries a few rows off its own cadence
     grid (a resume seam, the driver's unconditional final row) and the
@@ -2294,38 +2297,58 @@ def _cadence(grids: list[np.ndarray]) -> float:
     return min(gaps) if gaps else float("inf")
 
 
-def _phase_offsets(grids: list[np.ndarray], cadence: float) -> np.ndarray:
+#: The largest denominator of a ratio of two cadences.  Cadences are
+#: whole numbers of steps, so it is at most the first one's steps (times
+#: that of the ratio of two step sizes); the round-off of a cadence, some
+#: 1e-10 of it, tells apart fractions of denominators up to 1e4.
+_RATIO_MAX = 10_000
+
+
+def _phase_offsets(grids: list[np.ndarray]) -> np.ndarray:
     r"""Each later member's grid displacement against the first's.
 
     A member samples at `$p + n\,c$`; this returns `$p_i - p_0$` for
-    every member after the first, folded onto
-    `$[-c/2, c/2)$`.  Zero to the last bits for members recorded on
-    one clock, and a nonzero value is a **phase** offset -- the whole
-    grid displaced, so the members have no relative sample time in
-    common beyond whatever coincides by accident.
+    every member after the first, folded onto `$[-g/2, g/2)$` for `$g$`
+    the largest interval both cadences are multiples of -- the cadence
+    itself where they share it.  Two such grids meet somewhere exactly
+    when the offset is zero: members sampling every 2 and every 3 meet
+    every 6.  Zero to the last bits for members recorded on one clock;
+    a nonzero value is a **phase** offset, the whole grid displaced, so
+    that the members have no relative sample time in common beyond
+    whatever coincides by accident.
 
-    Modulo the cadence rather than a distance, so that members
-    covering *different stretches* of the relative clock -- a short
-    member, one that starts later -- still read as in phase; their
-    grids do not overlap and that is the intersection's business, not
-    this one's.  A median rather than a mean, so the handful of
-    off-grid rows a stream carries cannot move it, and the
-    **difference** is folded as well as each phase, so two in-phase
-    members landing on opposite sides of the fold read as the same
-    phase rather than as a whole cadence apart.
+    Folded rather than a distance, so that members covering *different
+    stretches* of the relative clock -- a short member, one that starts
+    later -- still read as in phase; their grids do not overlap and that
+    is the intersection's business, not this one's.  Each phase is a
+    median, so the handful of off-grid rows a stream carries cannot move
+    it, and is taken about the middle sample's, so that a phase at the
+    fold's edge is not split between its two ends.
 
     Which sets are out of phase: module docstring, "Members out of
     phase"; the cadence counting itself: :mod:`dnsjax_lab.twin.driver`,
     "Diagnostic streams".
     """
-    if len(grids) < 2 or not np.isfinite(cadence):
-        return np.zeros(0)
 
-    def fold(x):
-        return (x + 0.5 * cadence) % cadence - 0.5 * cadence
+    def fold(x, period: float):
+        return (x + 0.5 * period) % period - 0.5 * period
 
-    phases = [float(np.median(fold(g))) for g in grids]
-    return fold(np.array(phases[1:]) - phases[0])
+    def phase(grid: np.ndarray, period: float) -> float:
+        middle = float(grid[grid.size // 2])
+        return middle + float(np.median(fold(grid - middle, period)))
+
+    cadences = [_cadence([grid]) for grid in grids]
+    offsets = []
+    for grid, cadence in zip(grids[1:], cadences[1:], strict=True):
+        if not (np.isfinite(cadence) and np.isfinite(cadences[0])):
+            offsets.append(0.0)  # a single sample has no grid
+            continue
+        ratio = Fraction(cadence / cadences[0]).limit_denominator(_RATIO_MAX)
+        common = cadences[0] / ratio.denominator
+        offsets.append(
+            fold(phase(grid, common) - phase(grids[0], common), common)
+        )
+    return np.asarray(offsets)
 
 
 def _check_phase(
@@ -2346,14 +2369,17 @@ def _check_phase(
     half a cadence: a folded offset cannot be, and neither can the
     distance to the nearest sample of a uniform grid.
     """
-    offsets = _phase_offsets(grids, cadence)
-    if offsets.size == 0 or float(np.max(np.abs(offsets))) <= atol:
+    offsets = _phase_offsets(grids)
+    worst = float(np.max(np.abs(offsets), initial=0.0))
+    if _no_farther(worst, atol):
         return
-    worst = float(np.max(np.abs(offsets)))
+    # Short enough to type, and never rounded past the half cadence that
+    # open_series caps it at.
+    advised = min(float(f"{1.05 * worst:.6g}"), 0.5 * cadence)
     named = ", ".join(
         f"{member.path}: {offset:+.6g}"
         for member, offset in zip(opened[1:], offsets, strict=True)
-        if abs(offset) > atol
+        if not _no_farther(abs(offset), atol)
     )
     raise ValueError(
         f"{opened[0].path}: the members' sample grids are out of "
@@ -2366,7 +2392,7 @@ def _check_phase(
         "displaced grid; dnsjax-twin anchors the cadence on the "
         "member's own perturbation step and no longer does that.  To "
         "use the members as recorded, pass --input-code-units "
-        f"--align-atol {min(1.05 * worst, 0.5 * cadence):.6g} (up to "
+        f"--align-atol {advised!r} (up to "
         f"half the {cadence:.6g} cadence; every time here is code "
         "time, h/U_cl), which pairs each frame with every member's "
         "nearest sample instead of its own."
@@ -2431,10 +2457,17 @@ def open_series(
         raise ValueError(f"unknown stream {stem!r}; expected {set(STEMS)}")
     if not members:
         raise ValueError("need at least one member directory")
+    if min(stride, ref_stride) < 1:
+        raise ValueError(
+            f"stride and ref_stride count records, from 1; got {stride} "
+            f"and {ref_stride}"
+        )
     opened = [_open_member(Path(m), stem) for m in members]
     keys = _SHARED_KEYS + _STREAM_KEYS[stem]
     for member in opened[1:]:
         differs = _sidecar_mismatch(opened[0].meta, member.meta, keys)
+        if recorded_re(member.meta) != recorded_re(opened[0].meta):
+            differs.append("params.phys.re")
         if differs:
             raise ValueError(
                 f"{member.path}: its {stem}.json disagrees with "
@@ -2450,7 +2483,7 @@ def open_series(
     grids = [member.t_rel for member in opened]
     # Half a cadence caps the tolerance; the error below says why.
     cadence = _cadence(grids)
-    if align_atol > 0.5 * cadence:
+    if not _no_farther(align_atol, 0.5 * cadence):
         raise ValueError(
             f"align_atol = {align_atol:g} is more than half the "
             f"{cadence:g} sample cadence.  Nothing above that pairs "
@@ -2459,9 +2492,6 @@ def open_series(
             "record to every frame after it."
         )
     _check_phase(opened, grids, align_atol, cadence)
-    matched = np.array(
-        [int((_match(g, grids[0], align_atol) >= 0).sum()) for g in grids]
-    )
     keep = np.arange(grids[0].size)
     for other in grids[1:]:
         keep = keep[_match(other, grids[0][keep], align_atol) >= 0]
@@ -2490,8 +2520,8 @@ def open_series(
         t_members=np.stack(
             [grid[pick] for grid, pick in zip(grids, picks, strict=True)]
         ),
-        matched=matched,
         meta=opened[0].meta,
+        align_atol=align_atol,
         ref_stride=ref_stride,
         ref_rows=reference_rows(opened, common, align_atol),
     )
@@ -2556,6 +2586,21 @@ class MapOptions:
     y_log: bool = True
 
 
+def _within(x: np.ndarray, lim: tuple[float, float]) -> np.ndarray:
+    """Which samples of an ascending axis a box *lim* shows, as a mask.
+
+    Those inside it and one neighbour either side: a fill interpolates
+    between samples, so the pair straddling a limit still colours the
+    strip inside it.
+    """
+    keep = (x >= lim[0]) & (x <= lim[1])
+    inside = np.flatnonzero(keep)
+    if inside.size:
+        keep[max(int(inside[0]) - 1, 0)] = True
+        keep[min(int(inside[-1]) + 1, keep.size - 1)] = True
+    return keep
+
+
 def _drawn_rows(
     y: np.ndarray, y_log: bool, ylim: tuple[float, float] | None
 ) -> np.ndarray:
@@ -2567,15 +2612,7 @@ def _drawn_rows(
     (:func:`make_map`), before there is a :class:`Map` to ask.
     """
     shown = y > 0.0 if y_log else np.ones(y.size, dtype=bool)
-    keep = shown.copy()
-    if ylim is not None:
-        keep &= (y >= ylim[0]) & (y <= ylim[1])
-        inside = np.flatnonzero(keep)
-        if inside.size:  # the interpolation neighbours, if any
-            keep[max(int(inside[0]) - 1, 0)] = True
-            keep[min(int(inside[-1]) + 1, keep.size - 1)] = True
-        keep &= shown
-    return keep
+    return shown if ylim is None else shown & _within(y, ylim)
 
 
 @dataclass(frozen=True)
@@ -2639,6 +2676,19 @@ class Map:
         keep = _drawn_rows(self.y, self.y_log, ylim)
         return self.y[keep], self.values[keep]
 
+    def shown(
+        self,
+        ylim: tuple[float, float] | None = None,
+        xlim: tuple[float, float] | None = None,
+    ) -> np.ndarray:
+        """The values the box *xlim* by *ylim* shows, for a colour scale.
+
+        :meth:`drawn`'s rows, and the same rule for the wavelengths: one
+        kept beyond each end (:func:`_within`).
+        """
+        values = self.drawn(ylim)[1]
+        return values if xlim is None else values[:, _within(self.lam, xlim)]
+
 
 def _select_half(
     values: np.ndarray, y: np.ndarray, mode: str
@@ -2681,7 +2731,9 @@ def _half_grid(y: np.ndarray, mode: str) -> np.ndarray:
             "wall distance; the streams carry the solver's own grid, "
             "which runs from the lower wall up."
         )
-    if mode != "lower" and not np.allclose(y, -y[::-1], rtol=0.0, atol=1e-12):
+    if mode != "lower" and not np.allclose(
+        y, -y[::-1], rtol=0.0, atol=_GRID_ATOL
+    ):
         raise ValueError(
             "the wall-normal grid is not symmetric about the centreline, "
             "so the mid-plane fold has no partner row to average against, "
@@ -2702,13 +2754,15 @@ def _running_mean(values: np.ndarray, window: int) -> np.ndarray:
     """
     if window <= 1:
         return values
-    window += 1 - window % 2
-    kernel = np.ones(window) / window
-    norm = np.convolve(np.ones(values.shape[-1]), kernel, mode="same")
-    smoothed = np.apply_along_axis(
-        lambda row: np.convolve(row, kernel, mode="same"), -1, values
-    )
-    return smoothed / norm
+    n = values.shape[-1]
+    half = min(window // 2, n - 1)  # past that no neighbour is left
+    kernel = np.ones(2 * half + 1)
+
+    def centred(row: np.ndarray) -> np.ndarray:
+        return np.convolve(row, kernel)[half : half + n]
+
+    total = np.apply_along_axis(centred, -1, values)
+    return total / centred(np.ones(n))
 
 
 def _ratio(numerator: np.ndarray, divisor: np.ndarray) -> np.ndarray:
@@ -3168,6 +3222,8 @@ def scan_panels(
     *,
     declared: bool = True,
     ylim: tuple[float, float] | None = None,
+    xlim: tuple[float, float] | None = None,
+    quantile: float | None = None,
 ) -> tuple[dict[tuple[str, int | None], PanelScale], list[str]]:
     """Series-global extremes per panel, and the sign-check report.
 
@@ -3182,19 +3238,21 @@ def scan_panels(
     Either way the family is decided once for the whole series, so a
     panel cannot change colour map from frame to frame.
 
-    *ylim* restricts the scan to the rows the axes box will show
-    (:meth:`Map.drawn`; module docstring, "Colour scales").  Each
-    frame's own extremes over those rows are kept as well, with the
-    frame the ramp starts from, for ``--clim ramped``
-    (:meth:`PanelScale.data_range`).
+    *ylim* and *xlim* restrict the scan to what the axes box will show
+    (:meth:`Map.shown`; module docstring, "Colour scales").  Each
+    frame's own extremes there are kept as well, with the frame the ramp
+    starts from, for ``--clim ramped`` (:meth:`PanelScale.data_range`).
+    *quantile* clips each frame's extremes (:func:`_extremes`), a shape
+    map's apart, so a frozen range is the widest of the clipped ones;
+    the sign is judged on the whole range.
     """
     scales: dict[tuple[str, int | None], PanelScale] = {}
     notes: list[str] = []
     for name, component in panels:
-        frame_lo = np.full(series.t_rel.size, np.nan)
-        frame_hi = np.full(series.t_rel.size, np.nan)
+        whole = np.full((series.t_rel.size, 2), np.nan)
+        drawn = np.full((series.t_rel.size, 2), np.nan)
         for frame in range(series.t_rel.size):
-            _, values = make_map(
+            map_ = make_map(
                 series,
                 name,
                 frame,
@@ -3202,14 +3260,11 @@ def scan_panels(
                 component=component,
                 non_negative=True,  # irrelevant here; decided below
                 ylim=ylim,
-            ).drawn(ylim)
-            finite = values[np.isfinite(values)]
-            if finite.size:
-                frame_lo[frame] = finite.min()
-                frame_hi[frame] = finite.max()
-        seen = np.isfinite(frame_lo)
-        lo = float(frame_lo[seen].min()) if seen.any() else 0.0
-        hi = float(frame_hi[seen].max()) if seen.any() else 0.0
+            )
+            values = map_.shown(ylim, xlim)
+            whole[frame] = _extremes(values)
+            drawn[frame] = _extremes(values, None if map_.clim else quantile)
+        lo, hi = _widest(whole)
         label = (
             name if component is None else f"{name}[{COMPONENTS[component]}]"
         )
@@ -3222,14 +3277,24 @@ def scan_panels(
         if note is not None:
             notes.append(note)
         scales[(name, component)] = PanelScale(
-            lo,
-            hi,
+            *_widest(drawn),
             non_negative,
-            frame_lo,
-            frame_hi,
+            drawn[:, 0],
+            drawn[:, 1],
             ramp_from=ramp_start(series.t_rel),
         )
     return scales, notes
+
+
+def _widest(ranges: np.ndarray) -> tuple[float, float]:
+    """The range holding every finite row of ``(n, 2)`` *ranges*.
+
+    ``(0, 0)`` where there is none, which draws as identically zero.
+    """
+    seen = ranges[np.isfinite(ranges).all(axis=1)]
+    if seen.size == 0:
+        return 0.0, 0.0
+    return float(seen[:, 0].min()), float(seen[:, 1].max())
 
 
 def _sign_note(
@@ -3279,6 +3344,24 @@ def nice_step(raw: float) -> float:
     return 10.0 ** (exponent + 1)
 
 
+def _extremes(
+    values: np.ndarray, quantile: float | None = None
+) -> tuple[float, float]:
+    """The finite extremes of *values*, ``nan`` where nothing is finite.
+
+    *quantile* (0-1) clips both at that quantile of ``|values|``, a guard
+    against one near-wall cell setting a colour scale.
+    """
+    finite = values[np.isfinite(values)]
+    if finite.size == 0:
+        return math.nan, math.nan
+    lo, hi = float(finite.min()), float(finite.max())
+    if quantile is not None:
+        cap = float(np.quantile(np.abs(finite), quantile))
+        lo, hi = max(lo, -cap), min(hi, cap)
+    return lo, hi
+
+
 def contour_levels(
     values: np.ndarray,
     n_levels: int,
@@ -3315,24 +3398,14 @@ def contour_levels(
 
     *data_range* freezes the scale on a range computed elsewhere
     (``--clim series`` / ``ramped``); without it the map's own extremes
-    are used.
-    *quantile* (0-1) clips the peak to a quantile of ``|values|``
-    instead of its maximum -- a guard against one near-wall cell
-    setting the scale.  With *nice* the step is rounded up to a round
+    are used, clipped at *quantile* (:func:`_extremes`).  With *nice*
+    the step is rounded up to a round
     number (:func:`nice_step`), which is what keeps the colour-bar
     labels short across panels whose magnitudes differ by decades.
     """
-    finite = values[np.isfinite(values)]
-    if data_range is not None:
-        lo, hi = data_range
-    elif finite.size:
-        lo, hi = float(finite.min()), float(finite.max())
-    else:
-        return np.asarray([], dtype=float)
+    lo, hi = data_range or _extremes(values, quantile)
     peak = max(abs(lo), abs(hi))
-    if quantile is not None and finite.size:
-        peak = float(np.quantile(np.abs(finite), quantile))
-    if peak <= 0.0:
+    if not peak > 0.0:
         return np.asarray([], dtype=float)
 
     step = peak / max(n_levels, 2)  # a filled band needs two levels
@@ -3409,9 +3482,14 @@ def band_colors(
                 vmin=lo if lo < 0.0 else -span,
                 vmax=hi if hi > 0.0 else span,
             )
-    shaded = ListedColormap(base(scale(layers)))
-    shaded.set_under((1.0, 1.0, 1.0, 0.0))  # below the first level
-    shaded.set_over(shaded(shaded.N - 1))  # only --quantile reaches it
+    colours = base(scale(layers))
+    # A one-signed map stays unpainted below its first level.  Past the
+    # outermost bands, where --quantile leaves values, their colours
+    # hold.
+    shaded = ListedColormap(colours).with_extremes(
+        under=(1.0, 1.0, 1.0, 0.0) if log or non_negative else colours[0],
+        over=colours[-1],
+    )
     return shaded, BoundaryNorm(levels, shaded.N)
 
 
@@ -3422,7 +3500,7 @@ def cell_edges(centres: np.ndarray, *, log: bool) -> np.ndarray:
     their arithmetic mean on a linear axis and their **geometric**
     mean on a logarithmic one -- the difference is visible in the
     near-wall cells of a `$\log y$` ordinate, where the CGL grid is
-    coarsest in that measure (its first plotted cell spans 0.6 of a
+    coarsest in that measure (its first off-wall cell spans 0.6 of a
     decade).  The two outermost edges are extrapolated by the same
     half-step, so a linear ordinate's first edge falls *inside* the
     wall; the axis limits clip it back.
@@ -3439,7 +3517,7 @@ def cell_edges(centres: np.ndarray, *, log: bool) -> np.ndarray:
 
 
 def _bar_ticks(levels: np.ndarray) -> np.ndarray:
-    """At most :data:`_BAR_TICKS` of the contour levels, zero kept."""
+    """At most :data:`_BAR_TICKS` of the contour levels, zero among them."""
     every = max(1, math.ceil(levels.size / _BAR_TICKS))
     if every == 1:
         return levels
@@ -3530,22 +3608,18 @@ def draw_map(
     the layout of :func:`panel_geometry` sizes the box so that costs
     nothing.  *cax* is where the colour bar goes (``None``: no bar).
 
-    *ylim* both limits the axis and restricts the rows the **levels**
-    are read from (:meth:`Map.drawn`), so the colour bar is a legend
-    for the visible map whether the scale is frozen or ramped
-    (*data_range*, already restricted by :func:`scan_panels`) or taken
-    from this frame.  Everything inside the box is still drawn from the
-    unrestricted array.
+    *xlim* and *ylim* both limit the axes and restrict what the
+    **levels** are read from (:meth:`Map.shown`), so the colour bar is a
+    legend for the visible map whether the scale is frozen or ramped
+    (*data_range*, already restricted by :func:`scan_panels`, *quantile*
+    included) or taken from this frame.  Everything inside the box is
+    still drawn from the unrestricted array.
     """
     ax.set_xscale("log")
     ax.set_yscale("log" if map_.y_log else "linear")
     y, values = map_.drawn()
-    # Levels off the rows inside *ylim*, the fill off every row
-    # (docstring); this is what makes ``--clim frame`` and
-    # ``--quantile`` agree with a restricted *data_range*.
-    scaled = values if ylim is None else map_.drawn(ylim)[1]
     levels = contour_levels(
-        scaled,
+        map_.shown(ylim, xlim),
         n_levels,
         non_negative=map_.non_negative,
         data_range=data_range,
@@ -3572,9 +3646,10 @@ def draw_map(
                 norm=norm,
             )
         else:
-            # ``extend`` only where something can land above the
-            # top level: without ``--quantile`` the levels cover the
-            # data, and an arrowed colour bar would be misleading.
+            # ``extend`` only where something can land outside the
+            # levels: without ``--quantile`` they cover the data, and an
+            # arrowed colour bar would be misleading.
+            beyond = "max" if map_.non_negative else "both"
             filled = ax.contourf(
                 map_.lam,
                 y,
@@ -3582,7 +3657,7 @@ def draw_map(
                 levels=levels,
                 cmap=shaded,
                 norm=norm,
-                extend="neither" if quantile is None else "max",
+                extend="neither" if quantile is None else beyond,
             )
         if lines:
             ax.contour(
@@ -3958,6 +4033,15 @@ def _trapezoid_widths(x: np.ndarray) -> np.ndarray:
     return widths
 
 
+def _harmonic_widths(lam: np.ndarray) -> np.ndarray:
+    r"""The width `$\Delta k/k = 1/m$` of each harmonic in `$\ln\lambda$`.
+
+    *lam* is `$\lambda_1/m$` for every `$m \ge 1$`, in any unit.  Times a
+    `$k$`-premultiplied value it is the harmonic's own energy.
+    """
+    return lam / lam.max()
+
+
 def peak_centroid(
     map_: Map, n_levels: int, ylim: tuple[float, float] | None = None
 ) -> tuple[float, float]:
@@ -3997,9 +4081,9 @@ def map_moment_sums(
 ) -> tuple[np.ndarray, float]:
     r"""The raw moment sums of one map as drawn, and its negative share.
 
-    The measure of :func:`peak_centroid` applied to the whole map
-    rather than to its top band, over the rows the box shows (module
-    docstring, "Size and tilt").  Returns
+    Every cell counts by its value times its harmonic's width
+    (:func:`_harmonic_widths`) and its row's trapezoidal one, over the
+    rows the box shows (module docstring, "Size and tilt").  Returns
     :func:`~dnsjax_lab.analysis.twin.moments.log_moment_sums` of the
     positive part, and the mass of the negative part over that of the
     positive one -- zero for a spectrum, the measure of what a signed
@@ -4010,7 +4094,7 @@ def map_moment_sums(
     along_y = np.log(y) if map_.y_log else y
     widths = (
         _trapezoid_widths(along_y)[:, None]
-        * _trapezoid_widths(ln_lam)[None, :]
+        * _harmonic_widths(map_.lam)[None, :]
     )
     finite = np.where(np.isfinite(values), values, 0.0)
     sums = log_moment_sums(np.maximum(finite, 0.0), widths, ln_lam, along_y)
@@ -4077,6 +4161,15 @@ def track_peak(
     )
 
 
+def _halo() -> list:
+    """The white halo of a line over a map (:data:`_TRACK_HALO`)."""
+    return [
+        patheffects.withStroke(
+            linewidth=_TRACK_LINE + _TRACK_HALO, foreground="white"
+        )
+    ]
+
+
 def draw_track(
     ax, track: PeakTrack, frame: int, *, colour: str, y_log: bool = True
 ) -> None:
@@ -4089,17 +4182,12 @@ def draw_track(
     moments, the frame's one-sigma ellipse is drawn as well
     (:func:`draw_ellipse`; module docstring, "Size and tilt").
     """
-    halo = [
-        patheffects.withStroke(
-            linewidth=_TRACK_LINE + _TRACK_HALO, foreground="white"
-        )
-    ]
     ax.plot(
         track.lam[: frame + 1],
         track.y[: frame + 1],
         color=colour,
         linewidth=_TRACK_LINE,
-        path_effects=halo,
+        path_effects=_halo(),
         zorder=3,
     )
     if np.isfinite(track.lam[frame]) and np.isfinite(track.y[frame]):
@@ -4154,18 +4242,13 @@ def draw_ellipse(
     pts = ellipse_points(moments, frame)
     if pts is None:
         return
-    halo = [
-        patheffects.withStroke(
-            linewidth=_TRACK_LINE + _TRACK_HALO, foreground="white"
-        )
-    ]
     ax.plot(
         np.exp(pts[0]),
         np.exp(pts[1]) if y_log else pts[1],
         color=colour,
         linewidth=_TRACK_LINE,
         linestyle=(0, (3, 1.5)),
-        path_effects=halo,
+        path_effects=_halo(),
         zorder=3,
     )
 
@@ -4235,25 +4318,18 @@ def track_figure(
     return fig
 
 
-def write_track_npz(
-    path: Path,
+def _track_payload(
     series: YSeries,
     keys: list[tuple[str, int | None]],
-    tracks: dict[tuple[str, int | None], PeakTrack],
     options: MapOptions,
-    n_levels: int,
-) -> Path:
-    """Dump the tracks of one series, and what they were taken from.
+    ylim: tuple[float, float],
+) -> dict:
+    """What the track's and the moments' ``.npz`` both record.
 
-    A row per tracked panel, in the plotted units the maps use (the
-    factors that undo them beside), with the band's threshold and the
-    measure: enough to redraw the figure, or to set a track against
-    another estimate of the same peak, without it.
+    The panels, the frames, and what their maps took: a number of
+    either file depends on every one of these.
     """
-    units = options.units
-    payload = {
-        "lam": np.stack([tracks[key].lam for key in keys]),
-        "y": np.stack([tracks[key].y for key in keys]),
+    return {
         "fields": np.asarray([name for name, _ in keys]),
         "panels": np.asarray(
             [
@@ -4266,8 +4342,39 @@ def write_track_npz(
             ]
         ),
         "t": series.t_rel,
-        "t_plotted": units.time(series.t_rel),
+        "t_plotted": options.units.time(series.t_rel),
         "index": series.index,
+        # A shape map fixes its own.
+        "premultiply": map_premultiplier(keys[0][0], options),
+        "volume_fac_applied": options.volume_fac,
+        "smooth": options.smooth,
+        "ylim": np.asarray(ylim),
+        "stem": series.stem,
+        "n_members": series.n_members,
+        "members": np.asarray([str(m.path) for m in series.members]),
+        **_units_payload(options),
+    }
+
+
+def write_track_npz(
+    path: Path,
+    series: YSeries,
+    keys: list[tuple[str, int | None]],
+    tracks: dict[tuple[str, int | None], PeakTrack],
+    options: MapOptions,
+    n_levels: int,
+    ylim: tuple[float, float],
+) -> Path:
+    """Dump the tracks of one series, and what they were taken from.
+
+    A row per tracked panel, in the plotted units the maps use (the
+    factors that undo them beside), with the band's threshold and the
+    measure: enough to redraw the figure, or to set a track against
+    another estimate of the same peak, without it.
+    """
+    payload = {
+        "lam": np.stack([tracks[key].lam for key in keys]),
+        "y": np.stack([tracks[key].y for key in keys]),
         "threshold": 1.0 - 1.0 / max(n_levels, 2),
         "measure": (
             "value x trapezoidal widths in ln(lambda) and "
@@ -4275,14 +4382,7 @@ def write_track_npz(
             + "; centroid of ln(lambda) and "
             + ("ln(y)" if options.y_log else "y")
         ),
-        **_units_payload(options),
-        # What the tracked maps took, which a shape map fixes itself.
-        "premultiply": map_premultiplier(keys[0][0], options),
-        "volume_fac_applied": options.volume_fac,
-        "smooth": options.smooth,
-        "stem": series.stem,
-        "n_members": series.n_members,
-        "members": np.asarray([str(m.path) for m in series.members]),
+        **_track_payload(series, keys, options, ylim),
     }
     np.savez_compressed(path, **payload)
     return path
@@ -4380,6 +4480,7 @@ def write_moments_npz(
     keys: list[tuple[str, int | None]],
     tracks: dict[tuple[str, int | None], PeakTrack],
     options: MapOptions,
+    ylim: tuple[float, float],
 ) -> Path:
     r"""Dump the moments of each tracked panel, and how they were taken.
 
@@ -4388,7 +4489,6 @@ def write_moments_npz(
     division by `$\ln 10$` away), the correlation, the ridge slope,
     the principal-axis angle, the mass and the negative share.
     """
-    units = options.units
     moments = [tracks[key].moments for key in keys]
 
     def stack(name: str) -> np.ndarray:
@@ -4409,32 +4509,13 @@ def write_moments_npz(
         "cov": stack("cov"),
         "mass": stack("mass"),
         "negative_share": np.stack([tracks[key].negative for key in keys]),
-        "fields": np.asarray([name for name, _ in keys]),
-        "panels": np.asarray(
-            [
-                panel_label(
-                    series,
-                    (shape_source(name) or name).rpartition("_")[0],
-                    component,
-                )
-                for name, component in keys
-            ]
-        ),
-        "t": series.t_rel,
-        "t_plotted": units.time(series.t_rel),
-        "index": series.index,
         "measure": (
-            "plotted value x trapezoidal widths in ln(lambda) and "
+            "plotted value x 1/m in ln(lambda) x trapezoidal widths in "
             + ("ln(y)" if options.y_log else "y")
             + " over the rows the box shows; positive part"
         ),
         "y_log": options.y_log,
-        "premultiply": map_premultiplier(keys[0][0], options),
-        "smooth": options.smooth,
-        "stem": series.stem,
-        "n_members": series.n_members,
-        "members": np.asarray([str(m.path) for m in series.members]),
-        **_units_payload(options),
+        **_track_payload(series, keys, options, ylim),
     }
     np.savez_compressed(path, **payload)
     return path
@@ -4457,23 +4538,29 @@ def render_tracks(
     In ``<tag>_track``, a directory of its own beside the series'
     frames (module docstring, "Peak tracking").  A selection of fewer
     than two frames has no time axis to draw and gets the ``.npz``
-    files alone, as a spacetime map does.
+    files alone, as a spacetime map does, and so does one with nothing
+    positive in any frame, whose tracks are ``nan`` throughout.
     """
+    ylim = y_limits(series, options, style.ylim)
     target = out_dir / f"{tag}_track"
     target.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
-    if series.t_rel.size >= 2:
+    missing = ""
+    if series.t_rel.size < 2:
+        missing = (
+            "a track needs two sample times and this selection has "
+            f"{series.t_rel.size}"
+        )
+    elif not any(np.isfinite(tracks[key].lam).any() for key in keys):
+        missing = "nothing positive in any frame"
+    if not missing:
         fig = track_figure(series, keys, tracks, options, style)
         path = target / f"{tag}_track.{fmt}"
         fig.savefig(path, dpi=style.dpi)
         plt.close(fig)
         written.append(path)
     elif not quiet:
-        print(
-            f"  {tag}_track: no figure, a track needs two sample times "
-            f"and this selection has {series.t_rel.size}",
-            flush=True,
-        )
+        print(f"  {tag}_track: no figure, {missing}", flush=True)
     written.append(
         write_track_npz(
             target / f"{tag}_track.npz",
@@ -4482,10 +4569,11 @@ def render_tracks(
             tracks,
             options,
             style.n_levels,
+            ylim,
         )
     )
     if all(tracks[key].moments is not None for key in keys):
-        if series.t_rel.size >= 2:
+        if not missing:
             fig = moments_figure(series, keys, tracks, options, style)
             path = target / f"{tag}_moments.{fmt}"
             fig.savefig(path, dpi=style.dpi)
@@ -4493,7 +4581,12 @@ def render_tracks(
             written.append(path)
         written.append(
             write_moments_npz(
-                target / f"{tag}_moments.npz", series, keys, tracks, options
+                target / f"{tag}_moments.npz",
+                series,
+                keys,
+                tracks,
+                options,
+                ylim,
             )
         )
     if not quiet:
@@ -4589,31 +4682,36 @@ def k_summed(series: YSeries, base: str, marginal: str = "") -> np.ndarray:
     )
 
 
-def check_k_sum(series: YSeries, base: str) -> None:
+def check_k_sum(series: YSeries, base: str = "e") -> None:
     r"""Both marginals must give the same complete `$k$`-sum.
 
-    ``<base>_x`` and ``<base>_z``, each summed over its own axis, give
+    ``<field>_x`` and ``<field>_z``, each summed over its own axis, give
     the same total at every `$y$`, which is why a `$k$`-summed map is
     drawn once rather than twice (module docstring, "Spacetime maps");
-    asserted on the first frame, off single records.  The
-    difference-field twin of :meth:`YSeries._check_marginals`, which
-    says why the two agree and checks the reference half once per
-    member, and the one check that covers a budget term.
+    asserted on the first frame, off single records, for the spectrum
+    *base* (``e`` or ``r``) or for every stored density of a budget
+    stream, which its balance terms are combinations of.  The two agree
+    to the round-off of the entries summed, so the tolerance is relative
+    to the sum of their magnitudes: the entries of a transfer term
+    cancel.  The reference half is checked once per member as well
+    (:meth:`YSeries._check_marginals`, which says why the two agree).
     """
-    by_x, by_z = (
-        _frame_mean(series, f"{base}_{suffix}", 0).sum(axis=-1)
-        for suffix in ("x", "z")
-    )
+    budget = series.stem == "twin_ybudget"
     tol = 1e-9 if series.meta["value_dtype"] == "<f8" else 1e-4
-    if not np.allclose(
-        by_x, by_z, rtol=tol, atol=tol * float(np.max(np.abs(by_x)))
-    ):
-        raise ValueError(
-            f"{series.members[0].path}: the k_z and k_x marginals of "
-            f"{base} disagree on the k-summed profile at "
-            f"t = {series.t_rel[0]:g}; one of them is not a complete "
-            "sum over the mode plane."
+    for name in series.meta["terms"] if budget else (base,):
+        by_x, by_z = (
+            _frame_mean(series, f"{name}_{suffix}", 0) for suffix in ("x", "z")
         )
+        scale = float(np.max(np.abs(by_x).sum(axis=-1)))
+        if not np.allclose(
+            by_x.sum(axis=-1), by_z.sum(axis=-1), rtol=0.0, atol=tol * scale
+        ):
+            raise ValueError(
+                f"{series.members[0].path}: the k_z and k_x marginals of "
+                f"{name} disagree on the k-summed profile at "
+                f"t = {series.t_rel[0]:g}; one of them is not a complete "
+                "sum over the mode plane."
+            )
 
 
 def spacetime_title(
@@ -4818,16 +4916,7 @@ def y_averaged(
     on the way, :func:`balance_field`); every mode is kept, `$m = 0$`
     included, so the caller decides what an axis can show.
     """
-    weights = half_weights(series)
-    name = f"{base}_{marginal}"
-
-    def reduce(read) -> np.ndarray:
-        folded, _ = _select_half(
-            balance_field(read, series.meta, name), series.y, half
-        )
-        return np.einsum("j,...jk->...k", weights, folded)
-
-    return series.reduced(reduce)
+    return _y_averaged_many(series, [f"{base}_{marginal}"], half)[0]
 
 
 @dataclass(frozen=True)
@@ -4863,13 +4952,9 @@ class ScaleMap:
         no wall column to drop, only the box's limits, and the
         neighbours are kept because the fill interpolates.
         """
-        keep = np.ones(self.lam.size, dtype=bool)
-        if xlim is not None:
-            keep = (self.lam >= xlim[0]) & (self.lam <= xlim[1])
-            inside = np.flatnonzero(keep)
-            if inside.size:
-                keep[max(int(inside[0]) - 1, 0)] = True
-                keep[min(int(inside[-1]) + 1, keep.size - 1)] = True
+        if xlim is None:
+            return self.lam, self.values
+        keep = _within(self.lam, xlim)
         return self.lam[keep], self.values[:, keep]
 
 
@@ -4990,7 +5075,7 @@ def spacetime_maps(
     """
     panels = spacetime_panels(series, spec)
     if not spec.marginal:  # a complete sum claims to be marginal-free
-        check_k_sum(series, "e" if spec.base == DECORR_K else panels[0][0])
+        check_k_sum(series, "r" if spec.base == "r" else "e")
     return [
         make_spacetime(
             series, base, spec.marginal, options=options, component=c
@@ -5039,66 +5124,6 @@ def spacetime_scales(
     return scales, floors, notes
 
 
-def draw_spacetime(
-    ax,
-    map_: SpacetimeMap,
-    *,
-    units: Units,
-    scale: str = "linear",
-    n_levels: int = 10,
-    cmap_positive: str = "Greys",
-    cmap_signed: str = "RdBu_r",
-    data_range: tuple[float, float] | None = None,
-    floor: float | None = None,
-    decades: float = LOG_DECADES,
-    nice: bool = True,
-    fill: str = "contour",
-    lines: bool = True,
-    cax=None,
-    secondary: bool = True,
-    title: bool = True,
-    ylim: tuple[float, float] | None = None,
-):
-    r"""Draw one `$(y, t)$` map on *ax*; returns the fill artist.
-
-    Wall distance on the abscissa, wall on the left and on whichever
-    scale the `$(\lambda, y)$` maps use their ordinate; time up the
-    ordinate, always linear.  No ``set_aspect``: a decade of `$y$`
-    against a time interval is not a ratio that means anything.
-
-    *scale* picks the colour scale.  ``"linear"`` is the banded one
-    the rest of the module uses, unchanged; ``"log"`` spends
-    :func:`log_levels` on the decades from *floor* up, colours them
-    logarithmically (:func:`band_colors`), draws its contour lines and
-    labels its bar on the decades alone, and extends the bar downward
-    to say that something falls below the floor.  *floor* defaults to
-    :func:`log_floor` of the columns inside *ylim* at *decades*, which
-    is what :func:`render_spacetime` hands it anyway.
-
-    The body is :func:`draw_time_map`'s, which a wavelength abscissa
-    (:class:`ScaleMap`) shares.
-    """
-    return draw_time_map(
-        ax,
-        map_,
-        units=units,
-        scale=scale,
-        n_levels=n_levels,
-        cmap_positive=cmap_positive,
-        cmap_signed=cmap_signed,
-        data_range=data_range,
-        floor=floor,
-        decades=decades,
-        nice=nice,
-        fill=fill,
-        lines=lines,
-        cax=cax,
-        secondary=secondary,
-        title=title,
-        lim=ylim,
-    )
-
-
 def _time_map_abscissa(
     map_, units: Units
 ) -> tuple[np.ndarray, bool, str, str]:
@@ -5138,23 +5163,34 @@ def draw_time_map(
     lim: tuple[float, float] | None = None,
     quantiles: np.ndarray | None = None,
 ):
-    r"""Draw a map against time -- `$(y, t)$` or `$(\lambda, t)$`.
+    r"""Draw a map against time on *ax*; returns the fill artist.
 
-    :func:`draw_spacetime`'s rules for either abscissa: the wall
-    distance of a :class:`SpacetimeMap` on the maps' ordinate scale, or
-    the logarithmic wavelength of a :class:`ScaleMap`; time up the
-    ordinate, linear.  *lim* is the abscissa's limits, and the levels
-    are read off the columns inside it while the fill gets them all,
-    so a contour reaches the edge of the box.
+    The abscissa is the wall distance of a :class:`SpacetimeMap`, wall
+    on the left and on whichever scale the `$(\lambda, y)$` maps use
+    their ordinate, or the logarithmic wavelength of a
+    :class:`ScaleMap`; time goes up the ordinate, linear.  No
+    ``set_aspect``: a decade of `$y$` or `$\lambda$` against a time
+    interval is not a ratio that means anything.  *lim* is the
+    abscissa's limits, and the levels are read off the columns inside it
+    while the fill gets them all, so a contour reaches the edge of the
+    box.
+
+    *scale* picks the colour scale.  ``"linear"`` is the banded one of
+    the `$(\lambda, y)$` maps; ``"log"`` spends :func:`log_levels` on the
+    decades from *floor* up, colours them logarithmically
+    (:func:`band_colors`), draws its contour lines and labels its bar on
+    the decades alone, and extends the bar downward to say that
+    something falls below the floor.  *floor* defaults to
+    :func:`log_floor` of the columns inside *lim* at *decades*.
 
     *quantiles* is ``(n_t, n_q)`` positions on the abscissa
     (:func:`quantile_curves`), drawn as lines over the fill: the median
     solid, the others dashed, haloed in white like a track
     (:func:`draw_track`).
     """
-    x, x_log, x_label, x_other = _time_map_abscissa(map_, units)
+    _, x_log, x_label, x_other = _time_map_abscissa(map_, units)
     ax.set_xscale("log" if x_log else "linear")
-    _, values = map_.drawn()
+    x, values = map_.drawn()
     scaled = values if lim is None else map_.drawn(lim)[1]
     log = scale == "log"
     if log:
@@ -5173,7 +5209,6 @@ def draw_time_map(
             data_range=data_range,
             nice=nice,
         )
-    x = map_.drawn()[0]
 
     filled = None
     if levels.size > 1:  # a single level bounds no band
@@ -5252,27 +5287,39 @@ def draw_time_map(
     return filled
 
 
+def _history_widths(x: np.ndarray, key: str, x_log: bool) -> np.ndarray:
+    r"""What turns the columns of a history map into masses.
+
+    The wavelength histories (*key* ``x`` / ``z``) are harmonics
+    (:func:`_harmonic_widths`); the wall-distance one is samples of a
+    field in `$\ln y$`, or in `$y$` on a linear axis.
+    """
+    if key != "y":
+        return _harmonic_widths(x)
+    return _trapezoid_widths(np.log(x) if x_log else x)
+
+
 def quantile_curves(
     x: np.ndarray,
     values: np.ndarray,
+    widths: np.ndarray,
     quantiles: tuple[float, ...] = HISTORY_QUANTILES,
     *,
     x_log: bool = True,
 ) -> np.ndarray:
-    r"""Quantiles of each row's as-drawn density, ``(n_t, n_q)``.
+    r"""Quantiles of the mass each row holds, ``(n_t, n_q)``.
 
     Each row of *values* -- a history map's premultiplied field on the
-    columns *x* the box shows -- is a density along its axis; times the
-    trapezoidal widths in `$\ln x$` (`$x$` on a linear axis) it is a
-    mass per column, the same measure the peak tracks and the size and
-    tilt descriptors use (module docstring, "Size and tilt").  The
-    quantiles interpolate the cumulative mass, each column's mass
-    centred on its own sample, in `$\ln x$`.  Negative values carry no
-    mass, and a row with none is ``nan`` throughout.
+    columns *x* the box shows -- is a density along its axis; times
+    *widths*, one per column up to a constant (:func:`_history_widths`),
+    it is a mass per column.  The quantiles interpolate the cumulative
+    mass, each column's mass centred on its own sample, in `$\ln x$`
+    (`$x$` on a linear axis).  Negative values carry no mass, and a row
+    with none is ``nan`` throughout.
     """
     along = np.log(x) if x_log else np.asarray(x, dtype=np.float64)
     mass = np.where(np.isfinite(values), np.maximum(values, 0.0), 0.0)
-    mass = mass * _trapezoid_widths(along)[None, :]
+    mass = mass * widths[None, :]
     total = mass.sum(axis=1)
     cumulative = np.cumsum(mass, axis=1) - 0.5 * mass
     out = np.full((values.shape[0], len(quantiles)), np.nan)
@@ -5291,11 +5338,6 @@ def draw_quantiles(
     :data:`HISTORY_QUANTILES`) solid, the rest dashed; the axes limits
     are the map's, already fixed or about to be, so neither moves them.
     """
-    halo = [
-        patheffects.withStroke(
-            linewidth=_TRACK_LINE + _TRACK_HALO, foreground="white"
-        )
-    ]
     middle = quantiles.shape[1] // 2
     for column in range(quantiles.shape[1]):
         ax.plot(
@@ -5304,7 +5346,7 @@ def draw_quantiles(
             color=colour,
             linewidth=_TRACK_LINE,
             linestyle="-" if column == middle else (0, (4, 2)),
-            path_effects=halo,
+            path_effects=_halo(),
             zorder=3,
         )
 
@@ -5314,30 +5356,6 @@ def _spacetime_suptitle(series: YSeries, units: Units) -> str:
     first, last = float(series.t_rel[0]), float(series.t_rel[-1])
     return rf"${series.n_members}$ member(s), " + units.time_header(
         first, last
-    )
-
-
-def spacetime_figure(
-    series: YSeries,
-    maps: list[SpacetimeMap],
-    scales: list[PanelScale],
-    floors: list[float],
-    options: MapOptions,
-    style: PlotStyle,
-    *,
-    scale: str,
-    ylim: tuple[float, float],
-):
-    """One figure of the pair, one `$k$`-summed panel per component."""
-    return time_map_figure(
-        series,
-        maps,
-        scales,
-        floors,
-        options,
-        style,
-        scale=scale,
-        lim=ylim,
     )
 
 
@@ -5378,7 +5396,8 @@ def time_map_figure(
     for panel, map_ in enumerate(maps):
         draw_time_map(
             fig.add_axes(geometry.axes_rect(panel)),
-            map_,
+            # The scale's sign, which --signs-from-data infers.
+            replace(map_, non_negative=scales[panel].non_negative),
             units=options.units,
             scale=scale,
             n_levels=style.n_levels,
@@ -5417,20 +5436,6 @@ def write_spacetime_npz(
     unrestricted by *ylim* (stored beside them): enough also to check
     a number against the stream without the figures.
     """
-    meta = {
-        key: series.meta.get(key)
-        for key in (
-            *_SHARED_KEYS,
-            *_STREAM_KEYS[series.stem],
-            "dt",
-            "value_dtype",
-            "git_hash",
-            "twin",
-            "it_yspectra",
-            "it_ybudget",
-        )
-        if key in series.meta
-    }
     divisors = [m.provenance["divisor"] for m in maps]
     payload = {
         "values": np.stack([m.values for m in maps]),
@@ -5460,7 +5465,9 @@ def write_spacetime_npz(
             ]
         ),
         "premultiplied": False,
-        "volume_fac_applied": options.volume_fac,
+        "volume_fac_applied": (
+            options.volume_fac and maps[0].provenance["kind"] != "ratio"
+        ),
         "volume_fac": series.volume_fac,
         **_units_payload(options),
         "mode_sum": (
@@ -5474,7 +5481,7 @@ def write_spacetime_npz(
         "n_members": series.n_members,
         "members": np.asarray([str(m.path) for m in series.members]),
         "parents": np.asarray([m.parent for m in series.members]),
-        "meta_json": json.dumps(meta),
+        "meta_json": json.dumps(_stream_meta(series)),
     }
     np.savez_compressed(path, **payload)
     return path
@@ -5532,7 +5539,7 @@ def render_spacetime(
                     flush=True,
                 )
             continue
-        fig = spacetime_figure(
+        fig = time_map_figure(
             series,
             maps,
             scales,
@@ -5540,7 +5547,7 @@ def render_spacetime(
             options,
             style,
             scale="log" if scale == "log" else "linear",
-            ylim=ylim,
+            lim=ylim,
         )
         path = target / f"{tag}_{scale}.{fmt}"
         fig.savefig(path, dpi=style.dpi)
@@ -5597,8 +5604,7 @@ def history_maps(
     *ylim* is what a shape history reads its row peaks over.
     """
     panels = history_panels(series, spec)
-    stored = "e" if spec.stem == "twin_yspectra" else panels[0][0]
-    check_k_sum(series, stored)
+    check_k_sum(series)
     out: dict[str, list] = {
         "y": [
             make_spacetime(
@@ -5797,7 +5803,8 @@ def render_history(
                 quantiles.append(None)
                 continue
             x, values = map_.drawn(lim)
-            quantiles.append(quantile_curves(x, values, x_log=x_log))
+            widths = _history_widths(x, key, x_log)
+            quantiles.append(quantile_curves(x, values, widths, x_log=x_log))
         for scale in ("lin", "log") if drawable else ():
             if scale == "log" and (
                 shape or not all(sc.non_negative for sc in scales)
@@ -5952,18 +5959,30 @@ def moment_budget_sums(
     return spectra.reduced(energy), budget.reduced(terms), groups
 
 
+def shares_frames(spectra: YSeries, budget: YSeries) -> bool:
+    """Whether the two streams' selected frames are the same instants.
+
+    ``--stride`` counts each stream's own records, so two streams on
+    different cadences never do, whatever it is set to.
+    """
+    return spectra.t_rel.shape == budget.t_rel.shape and np.allclose(
+        spectra.t_rel, budget.t_rel, rtol=0.0, atol=_T_ATOL
+    )
+
+
 def _check_shared_frames(spectra: YSeries, budget: YSeries) -> None:
     """A moment budget needs both streams on one frame grid."""
-    if spectra.t_rel.shape != budget.t_rel.shape or not np.allclose(
-        spectra.t_rel, budget.t_rel, rtol=0.0, atol=_T_ATOL
-    ):
+    if not shares_frames(spectra, budget):
         raise ValueError(
             "the moment budget sets the rates of the spectra stream's "
             "moments against the budget stream's terms frame by frame, "
-            "so both need the same frames; these were recorded on "
-            f"different grids ({spectra.t_rel.size} vs "
-            f"{budget.t_rel.size} frames).  Select frames both streams "
-            "carry with --stride / --first / --last."
+            "so both need the same frames; these streams' differ "
+            f"({spectra.t_rel.size} vs {budget.t_rel.size} frames).  It "
+            "needs a run with twin.it_ybudget equal to "
+            "twin.it_yspectra; --stride counts each stream's own "
+            "records and cannot align two cadences.  Where the cadences "
+            "agree and only the ends differ, --first / --last select "
+            "the frames both have."
         )
 
 
@@ -5977,10 +5996,11 @@ def moment_budget(
 
     A dict of ``(n_groups, n_t)`` contributions per
     :class:`~dnsjax_lab.analysis.twin.moments.MomentRates` field, their
-    sum over the groups, and the same rate by second-order finite
-    differences of the moments themselves, the closure check (module
-    docstring, "Moment budget").  Rates are per `$h/u_\tau$`, the
-    presented time (:meth:`Units.per_time`).
+    sum over the groups, and the same rate by finite differences of the
+    moments themselves
+    (:func:`~dnsjax_lab.analysis.twin.growth.time_derivative`), the
+    closure check (module docstring, "Moment budget").  Rates are per
+    `$h/u_\tau$`, the presented time (:meth:`Units.per_time`).
     """
     _check_shared_frames(spectra, budget)
     e_sums, t_sums, groups = moment_budget_sums(
@@ -5993,12 +6013,12 @@ def moment_budget(
     fields = ("mass", "mean_lam", "mean_y", "var_lam", "var_y", "cov")
     with np.errstate(divide="ignore", invalid="ignore"):
         own = {
-            "mass": np.gradient(np.log(m.mass), t),
-            "mean_lam": np.gradient(m.mean_lam, t),
-            "mean_y": np.gradient(m.mean_y, t),
-            "var_lam": np.gradient(m.var_lam, t),
-            "var_y": np.gradient(m.var_y, t),
-            "cov": np.gradient(m.cov, t),
+            "mass": log_rate(t, m.mass),
+            "mean_lam": time_derivative(t, m.mean_lam),
+            "mean_y": time_derivative(t, m.mean_y),
+            "var_lam": time_derivative(t, m.var_lam),
+            "var_y": time_derivative(t, m.var_y),
+            "cov": time_derivative(t, m.cov),
         }
     contributions = {
         name: per_time * np.stack([getattr(r, name) for r in rates])
@@ -6213,13 +6233,20 @@ def front_times(
     return np.where(crossed, t[i0] + frac * (t[i1] - t[i0]), out)
 
 
+def front_symbol(level: float) -> str:
+    r"""The front time's symbol: `$t_{1/2}$`, or the *level* it is at."""
+    if level == 0.5:
+        return "t_{1/2}"
+    return rf"t_{{\mathcal{{R}} = {level:g}}}"
+
+
 def front_maps(
     series: YSeries,
     marginal: str,
     options: MapOptions,
     level: float = FRONT_LEVEL,
 ) -> list[Map]:
-    r"""The four `$t_{1/2}$` panels of one marginal: u, v, w and the sum.
+    r"""The four front panels of one marginal: u, v, w and the sum.
 
     Each from the mode-by-mode decorrelation
     `$\mathcal{R} = e/(2\bar r)$` (the ``decorr`` maps'
@@ -6245,7 +6272,7 @@ def front_maps(
                 lam=options.units.length(series.wavelengths(marginal)),
                 y=options.units.length(wall_distance),
                 values=front_times(t, folded, level),
-                title=rf"$t_{{1/2}}$ of ${symbol}$",
+                title=rf"${front_symbol(level)}$ of ${symbol}$",
                 name=f"e_{marginal}",
                 non_negative=True,
                 y_log=options.y_log,
@@ -6266,7 +6293,7 @@ def draw_front(
     xlim: tuple[float, float] | None = None,
     ylim: tuple[float, float] | None = None,
 ):
-    r"""One `$t_{1/2}$` panel: every band filled, the iso-time lines drawn.
+    r"""One front panel: every band filled, the iso-time lines drawn.
 
     Unlike a spectrum's map no band is left unfilled -- the earliest
     times are as much data as the latest -- and a cell that never stays
@@ -6352,20 +6379,21 @@ def render_front(
     r"""Render one marginal's decorrelation front: a figure and an ``.npz``.
 
     The four panels share one colour range, the extremes of every
-    finite `$t_{1/2}$` the box shows, so a colour is one time across
-    the components (module docstring, "Decorrelation front").
+    finite time the box shows, ``--xlim`` and ``--ylim`` included, so a
+    colour is one time across the components (module docstring,
+    "Decorrelation front").  The ``.npz`` names the time ``t_half`` at
+    any *level*, which it holds beside it.
     """
     maps = front_maps(series, spec.marginal, options, level)
     ylim = y_limits(series, options, style.ylim)
-    shown = np.concatenate(
-        [m.drawn(ylim)[1][np.isfinite(m.drawn(ylim)[1])] for m in maps]
-    )
+    xlim = style.xlim or (float(maps[0].lam.min()), float(maps[0].lam.max()))
+    shown = np.stack([m.shown(ylim, xlim) for m in maps])
+    shown = shown[np.isfinite(shown)]
     data_range = (
         (float(shown.min()), float(shown.max())) if shown.size else (0.0, 1.0)
     )
     target = out_dir / tag
     target.mkdir(parents=True, exist_ok=True)
-    xlim = style.xlim or (float(maps[0].lam.min()), float(maps[0].lam.max()))
     geometry = panel_geometry(
         len(maps), xlim, ylim, style, y_log=options.y_log
     )
@@ -6439,8 +6467,7 @@ _TWIN_RECORD_FILES: tuple[str, ...] = (
 )
 
 #: The wall distances, in wall units, whose rows a ``growth_y`` figure
-#: follows: one per octave from the viscous sublayer to the centreline,
-#: each the nearest row of the grid.
+#: follows: about one per octave, each the nearest row of the grid.
 GROWTH_Y_PLUS: tuple[float, ...] = (2.0, 5.0, 10.0, 20.0, 40.0, 80.0, 160.0)
 
 
@@ -6610,17 +6637,15 @@ def growth_bands(
     )
     axis = MARGINALS[marginal][0]
     plus = options.units.suffix
+    # Whole wall units; an outer wavelength may be a fraction of h.
+    lengths = [f"{x:.0f}" if x >= 10.0 else f"{x:.3g}" for x in lam]
     labels = [
-        rf"$k_{axis} = 0$"
-        if c == 0
-        else rf"$\lambda_{axis}{plus} = {lam[i]:.0f}$"
-        for i, c in enumerate(columns)
+        rf"$k_{axis} = 0$" if c == 0 else rf"$\lambda_{axis}{plus} = {length}$"
+        for c, length in zip(columns, lengths, strict=True)
     ]
     coords = np.where(columns == 0, np.inf, lam)
     rates = None
-    if budget is not None and np.allclose(
-        budget.t_rel, series.t_rel, rtol=0.0, atol=_T_ATOL
-    ):
+    if budget is not None and shares_frames(series, budget):
         rates = _band_rates(budget, marginal, columns, energy, options.half)
     return GrowthCurves(
         t=series.t_rel,
@@ -6664,9 +6689,7 @@ def growth_rows(
     coords = options.units.length(wall[rows])
     labels = [rf"$y{options.units.suffix} = {c:.3g}$" for c in coords]
     rates = None
-    if budget is not None and np.allclose(
-        budget.t_rel, series.t_rel, rtol=0.0, atol=_T_ATOL
-    ):
+    if budget is not None and shares_frames(series, budget):
         try:
             balance_terms(budget.meta)
             groups = {
@@ -6729,9 +6752,7 @@ def growth_ssp(
         [ref[0, 0], ref[1, 0] + ref[2, 0], ref[:, 1:].sum()]
     )
     rates = None
-    if budget is not None and np.allclose(
-        budget.t_rel, series.t_rel, rtol=0.0, atol=_T_ATOL
-    ):
+    if budget is not None and shares_frames(series, budget):
         try:
             balance_terms(budget.meta)
             names = [f"{g}_z" for g in GROWTH_TERMS]
@@ -6759,8 +6780,42 @@ def growth_ssp(
     )
 
 
+def _without_mean_mode(
+    member: _Member, t: np.ndarray, energies: dict, weights: np.ndarray
+) -> np.ndarray:
+    r"""``twin.dat``'s ``E_d`` at the relative times *t*, less `$(0, 0)$`.
+
+    The mode is ``E_dU`` where ``twin.bins`` recorded it.  Otherwise its
+    share of the energy is taken at the spectra's records and
+    interpolated linearly between them: the share stays below a per cent
+    or so and varies slowly, while both energies grow by decades.
+    *weights* are the wall-normal quadrature.
+    """
+    total = energies["E_d"]
+    if "E_dU" in energies:
+        return total - energies["E_dU"]
+    at = _match(t, member.t_rel)
+    found = at >= 0
+    if not found.any():
+        raise ValueError(
+            "no twin.dat sample at a spectra record, which gives the (0, 0) "
+            "mode's share"
+        )
+    profile = np.asarray(
+        member.records["e_xz00"][member.rows[found]], dtype=np.float64
+    )
+    mode = profile.sum(axis=1) @ weights
+    there = total[at[found]]
+    share = np.divide(mode, there, out=np.zeros_like(mode), where=there > 0.0)
+    return total * (1.0 - np.interp(t, member.t_rel[found], share))
+
+
 def growth_global(series: YSeries, options: MapOptions) -> GrowthCurves:
-    r"""The total difference energy, every member, on its finest clock.
+    r"""The difference energy of all modes but one, on its finest clock.
+
+    The `$(0, 0)$` mode, the mean-flow difference, is left out of every
+    member's energy (:func:`_without_mean_mode`) as it is out of
+    `$E_\mathrm{sat}$`.
 
     Each member's ``twin.dat`` where every member has one -- the
     ``twin.it_energy`` cadence, finer than the spectra's -- counted in
@@ -6769,14 +6824,19 @@ def growth_global(series: YSeries, options: MapOptions) -> GrowthCurves:
     to its own cadence grid on that clock (never on the ``.dat``
     column's absolute ``t``, which 9 significant digits do not resolve
     to the grid's tolerance) and to the frames' window; the spectra
-    stream's own per-member totals otherwise.  The curve is the
+    stream's own per-member totals otherwise.  The members meet on that
+    clock as the frames do (:func:`_match`, to
+    :attr:`YSeries.align_atol`), so they may differ in ``dt`` and in
+    cadence; where that leaves fewer samples than there are frames, the
+    spectra stream's totals are the finer curve and are taken.  The
+    curve is the
     **geometric** member mean, `$(\prod_i E_i)^{1/n}$`: a rate is a
     logarithmic derivative, and the arithmetic mean would let the
     fastest member set it.  `$E_\mathrm{sat}$` is twice the reference's
     fluctuation energy (:meth:`YSeries.reference_scale`).
     """
     lo, hi = float(series.t_rel[0]), float(series.t_rel[-1])
-    curves = []
+    curves, cadences = [], []
     source = "twin.dat"
     try:
         for member in series.members:
@@ -6785,19 +6845,29 @@ def growth_global(series: YSeries, options: MapOptions) -> GrowthCurves:
             ):
                 twin = read_twin(member.path)
             t_rel = twin.t_rel
-            dt, on_grid = uniform_grid(t_rel)
-            t_rel = t_rel[on_grid]
-            step = float(twin.meta["dt"]) if twin.meta else dt
-            keep = (t_rel >= lo - 0.5 * step) & (t_rel <= hi + 0.5 * step)
-            keys = np.rint(t_rel[keep] / step).astype(np.int64)
-            curves.append((keys, twin.energies["E_d"][on_grid][keep], step))
-        common = curves[0][0]
-        for keys, _, _ in curves[1:]:
-            common = np.intersect1d(common, keys)
-        energies = np.stack(
-            [e[np.searchsorted(keys, common)] for keys, e, _ in curves]
-        )
-        t = common * curves[0][2]
+            cadence, on_grid = uniform_grid(t_rel)
+            energies = {
+                name: twin.energies[name][on_grid]
+                for name in ("E_d", "E_dU")
+                if name in twin.energies
+            }
+            energy = _without_mean_mode(
+                member, t_rel[on_grid], energies, series.y_weights
+            )
+            curves.append((t_rel[on_grid], energy))
+            cadences.append(cadence)
+        # Under half a cadence, so that no sample serves two instants.
+        atol = min(series.align_atol, 0.49 * min(cadences))
+        t = curves[0][0]
+        t = t[(t >= lo - atol) & (t <= hi + atol)]
+        for times, _ in curves[1:]:
+            t = t[_match(times, t, atol) >= 0]
+        if t.size < series.t_rel.size:
+            raise ValueError(
+                f"the members' twin.dat share {t.size} sample time(s) "
+                f"in a window of {series.t_rel.size} frames"
+            )
+        energies = np.stack([e[_match(times, t, atol)] for times, e in curves])
     except (FileNotFoundError, ValueError, KeyError, TypeError) as exc:
         # Every member's twin.dat or none: a mixed set would put the
         # members on two clocks.  Which source was used is recorded.
@@ -6817,13 +6887,17 @@ def growth_global(series: YSeries, options: MapOptions) -> GrowthCurves:
 
 
 def member_energies(series: YSeries) -> np.ndarray:
-    """Each member's total difference energy on the frames, ``(n, n_t)``."""
+    """Each member's difference energy on the frames, ``(n, n_t)``.
+
+    Every mode but `$(0, 0)$`.
+    """
     weights = series.y_weights
     out = []
     for index in range(series.n_members):
         records, rows = series.source(index, "e_x")
-        e = np.asarray(records["e_x"][rows], dtype=np.float64)
-        out.append(np.einsum("j,tcjk->t", weights, e))
+        e = np.asarray(records["e_x"][rows], dtype=np.float64).sum(axis=-1)
+        e -= np.asarray(records["e_xz00"][rows], dtype=np.float64)
+        out.append(np.einsum("j,tcj->t", weights, e))
     return np.stack(out)
 
 
@@ -6881,7 +6955,7 @@ def growth_phases(
     if stop > start:
         exponential = (float(t[start]), float(t[stop - 1]), gamma0)
     f = np.where(r <= GROWTH_R_MAX, bound_free(r), np.nan)
-    df = np.gradient(f, t)
+    df = time_derivative(t, f)
     after = t > (exponential[1] if exponential else -np.inf)
     a, b, nu = longest_window(
         df, GROWTH_TOLERANCE, valid=after & (r <= GROWTH_R_MAX) & (df > 0.0)
@@ -6890,6 +6964,21 @@ def growth_phases(
     if b > a:
         decorrelation = (float(t[a]), float(t[b - 1]), nu)
     return GrowthPhases(exponential, decorrelation)
+
+
+def exponential_rate(total: GrowthCurves) -> float:
+    r"""The summary's `$\gamma_0$`: the rate every growth figure refers to.
+
+    Per unit code time, of the exponential window of *total*
+    (:func:`growth_global`); ``nan`` where it has none.  Bands and rows
+    grow together over that phase, and the total determines it best: a
+    band's own longest window can lie past the exponential phase, where
+    the rate is lower, and moves with the sampling rate.
+    """
+    window = growth_phases(
+        total.t, total.energy[0], float(total.saturation[0])
+    ).exponential
+    return math.nan if window is None else window[2]
 
 
 #: Pale tints that mark the two phases on a growth figure's time axes,
@@ -6968,9 +7057,7 @@ def _slope_key(ax, r_end: float, g_end: float) -> None:
     )
 
 
-def _saturation_time(
-    t: np.ndarray, r: np.ndarray, level: float = 0.98
-) -> float:
+def _saturation_time(t: np.ndarray, r: np.ndarray, level: float) -> float:
     """When *r* first reaches *level*, or the end of the record."""
     hit = np.flatnonzero(r >= level)
     return float(t[hit[0]]) if hit.size else float(t[-1])
@@ -7100,9 +7187,7 @@ def growth_summary_figure(
 
     # (b) ln gamma against ln R, the rate per h/u_tau.
     gamma = units.per_time(gamma)
-    ok = (gamma > 0.0) & (r > 0.0) & np.isfinite(gamma)
-    peak = int(np.nanargmax(np.where(ok, gamma, -np.inf)))
-    path = ok & (np.arange(t.size) >= peak)
+    path = _rate_path(r, gamma)
     if path.any():
         r_lo = float(r[path].min())
         slow = gamma[path & (r < 0.99)]
@@ -7296,7 +7381,7 @@ def growth_summary_figure(
     # (d) R against t: the inflection, and the logistic of its slope.
     time_axes(ax_r, top=False)
     ax_r.plot(tp, r, color="black", linewidth=1.4, label=r"$R$")
-    dr = np.gradient(r, t)
+    dr = time_derivative(t, r)
     rising = np.where(r < 0.9, dr, -np.inf)
     k = int(np.nanargmax(rising))
     # -inf, and nothing drawn, where no sample is below R = 0.9.
@@ -7366,9 +7451,73 @@ def _band_colours(curves: GrowthCurves) -> list:
     return out
 
 
+def _rate_path(r: np.ndarray, gamma: np.ndarray) -> np.ndarray:
+    r"""The samples a `$\gamma$`-`$R$` curve is drawn over, as a mask.
+
+    Those with a positive rate from the largest one on: before it the
+    difference is still settling out of its seed, whose transient would
+    cross the laws' lines.  Sampling noise can put that maximum inside
+    the exponential stage, whose first part the curve then leaves out;
+    the phases (:func:`growth_phases`) are found on every sample.
+    """
+    ok = (gamma > 0.0) & (r > 0.0) & np.isfinite(gamma)
+    peak = int(np.argmax(np.where(ok, gamma, -np.inf)))
+    return ok & (np.arange(r.size) >= peak)
+
+
+def _law_axes(
+    ax_g,
+    ax_f,
+    curves: GrowthCurves,
+    gamma_0: float,
+    units: Units,
+    lines: list[dict],
+) -> None:
+    r"""Draw a family of curves on the two axes that tell the laws apart.
+
+    The `$\gamma$`-`$R$` diagram on *ax_g* (:func:`_rate_path`), with
+    saturation alone at *gamma_0* (per unit code time, not drawn when
+    ``nan``) and the algebraic slopes for reference, and
+    `$-\ln(1 - R)$` against time on *ax_f*; *lines* holds each curve's
+    line style, its legend entry on *ax_g* included.
+    """
+    r_all, gamma_all = curves.r, units.per_time(curves.gamma)
+    for r, gamma, f, line in zip(
+        r_all, gamma_all, curves.f, lines, strict=True
+    ):
+        path = _rate_path(r, gamma)
+        ax_g.plot(r[path], gamma[path], **line)
+        ax_f.plot(units.time(curves.t), f, **(line | {"label": None}))
+    if np.isfinite(gamma_0):
+        rr = np.logspace(-6, 0, 200)
+        ax_g.plot(
+            rr,
+            logistic_rate(rr, units.per_time(gamma_0)),
+            color="black",
+            linewidth=0.8,
+            linestyle=(0, (5, 2)),
+            label=r"$\gamma_0(1 - R)$",
+        )
+    ax_g.set_xscale("log")
+    ax_g.set_yscale("log")
+    r_lo = float(r_all[r_all > 0.0].min())
+    ax_g.set_xlim(max(r_lo, 1e-8) * 0.5, 1.5)
+    ax_g.set_ylim(*GROWTH_RATE_RANGE)
+    _slope_key(
+        ax_g, r_end=10.0 ** (math.log10(max(r_lo, 1e-8)) + 3.0), g_end=0.1
+    )
+    ax_g.set_xlabel(r"$R$")
+    _rate_axis(ax_g, units, r"$\gamma$")
+    ax_g.grid(True, color="0.92", linewidth=0.5, which="both")
+    ax_f.set_ylim(0.0, float(bound_free(np.array(GROWTH_R_MAX))) * 1.05)
+    ax_f.set_ylabel(r"$-\ln(1 - R)$")
+    ax_f.set_xlabel(units.t_label)
+
+
 def growth_bands_figure(
     series: YSeries,
     curves: GrowthCurves,
+    gamma_0: float,
     title: str,
     options: MapOptions,
     style: PlotStyle,
@@ -7397,56 +7546,18 @@ def growth_bands_figure(
         squeeze=False,
     )
     ax_g, ax_f = axes[0]
-    r_all, gamma_all = curves.r, units.per_time(curves.gamma)
-    for index, label in enumerate(curves.labels):
-        r, gamma = r_all[index], gamma_all[index]
-        ok = (gamma > 0.0) & (r > 0.0)
-        peak = int(np.nanargmax(np.where(ok, gamma, -np.inf)))
-        path = ok & (np.arange(t.size) >= peak)
-        dash = (0, (4, 2)) if not np.isfinite(curves.coords[index]) else "-"
-        ax_g.plot(
-            r[path],
-            gamma[path],
-            color=colours[index],
-            linewidth=1.1,
-            linestyle=dash,
-            label=label,
+    lines = [
+        {
+            "color": colour,
+            "linewidth": 1.1,
+            "linestyle": "-" if np.isfinite(coord) else (0, (4, 2)),
+            "label": label,
+        }
+        for colour, coord, label in zip(
+            colours, curves.coords, curves.labels, strict=True
         )
-        ax_f.plot(
-            tp,
-            curves.f[index],
-            color=colours[index],
-            linewidth=1.1,
-            linestyle=dash,
-        )
-    g0 = float(
-        np.nanmedian(
-            np.nanmax(np.where(gamma_all > 0, gamma_all, np.nan), axis=1)
-        )
-    )
-    rr = np.logspace(-6, 0, 200)
-    ax_g.plot(
-        rr,
-        logistic_rate(rr, g0),
-        color="black",
-        linewidth=0.8,
-        linestyle=(0, (5, 2)),
-        label=r"$\gamma_0(1 - R)$",
-    )
-    ax_g.set_xscale("log")
-    ax_g.set_yscale("log")
-    r_lo = float(np.nanmin(np.where(r_all > 0, r_all, np.nan)))
-    ax_g.set_xlim(max(r_lo, 1e-8) * 0.5, 1.5)
-    ax_g.set_ylim(*GROWTH_RATE_RANGE)
-    _slope_key(
-        ax_g, r_end=10.0 ** (math.log10(max(r_lo, 1e-8)) + 3.0), g_end=0.1
-    )
-    ax_g.set_xlabel(r"$R$")
-    _rate_axis(ax_g, units, r"$\gamma$")
-    ax_g.grid(True, color="0.92", linewidth=0.5, which="both")
-    ax_f.set_ylim(0.0, float(bound_free(np.array(GROWTH_R_MAX))) * 1.05)
-    ax_f.set_ylabel(r"$-\ln(1 - R)$")
-    ax_f.set_xlabel(units.t_label)
+    ]
+    _law_axes(ax_g, ax_f, curves, gamma_0, units, lines)
     _time_axis(ax_f, tp, units, top=True)
     if curves.rates:
         for ax, (heading, groups) in zip(axes[1], rate_panels, strict=True):
@@ -7486,6 +7597,8 @@ def growth_bands_figure(
 def growth_ssp_figure(
     series: YSeries,
     curves: GrowthCurves,
+    phases: list[GrowthPhases],
+    gamma_0: float,
     options: MapOptions,
     style: PlotStyle,
 ):
@@ -7537,32 +7650,19 @@ def growth_ssp_figure(
         bbox_to_anchor=(1.0, 0.42),
         frameon=False,
     )
-    r_all, f_all = curves.r, curves.f
-    gamma_all = units.per_time(curves.gamma)
-    for index in range(len(curves.labels)):
-        r, gamma = r_all[index], gamma_all[index]
-        ok = (gamma > 0.0) & (r > 0.0)
-        peak = int(np.nanargmax(np.where(ok, gamma, -np.inf)))
-        path = ok & (np.arange(t.size) >= peak)
-        ax_g.plot(
-            r[path],
-            gamma[path],
-            color=colours[index],
-            linestyle=_TRACK_DASHES[index],
-            linewidth=1.2,
-        )
-        ax_f.plot(
-            tp,
-            f_all[index],
-            color=colours[index],
-            linestyle=_TRACK_DASHES[index],
-            linewidth=1.2,
-        )
-        phases = growth_phases(
-            t, curves.energy[index], float(curves.saturation[index])
-        )
-        if phases.decorrelation is not None:
-            a, b, nu = phases.decorrelation
+    f_all = curves.f
+    lines = [
+        {
+            "color": colours[index],
+            "linewidth": 1.2,
+            "linestyle": _TRACK_DASHES[index],
+        }
+        for index in range(len(curves.labels))
+    ]
+    _law_axes(ax_g, ax_f, curves, gamma_0, units, lines)
+    for index, phase in enumerate(phases):
+        if phase.decorrelation is not None:
+            a, b, nu = phase.decorrelation
             sel = (t >= a) & (t <= b) & np.isfinite(f_all[index])
             if sel.sum() >= 2:
                 slope, intercept = np.polyfit(t[sel], f_all[index][sel], 1)
@@ -7574,42 +7674,15 @@ def growth_ssp_figure(
                     alpha=0.35,
                     label=rf"$\kappa = {units.per_time(nu):.3g}$",
                 )
-    g0 = float(
-        np.nanmedian(
-            np.nanmax(np.where(gamma_all > 0, gamma_all, np.nan), axis=1)
-        )
-    )
-    rr = np.logspace(-6, 0, 200)
-    ax_g.plot(
-        rr,
-        logistic_rate(rr, g0),
-        color="black",
-        linewidth=0.8,
-        linestyle=(0, (5, 2)),
-        label=r"$\gamma_0(1 - R)$",
-    )
-    ax_g.set_xscale("log")
-    ax_g.set_yscale("log")
-    r_lo = float(np.nanmin(np.where(r_all > 0, r_all, np.nan)))
-    ax_g.set_xlim(max(r_lo, 1e-8) * 0.5, 1.5)
-    ax_g.set_ylim(*GROWTH_RATE_RANGE)
-    _slope_key(
-        ax_g, r_end=10.0 ** (math.log10(max(r_lo, 1e-8)) + 3.0), g_end=0.1
-    )
-    ax_g.set_xlabel(r"$R$")
-    _rate_axis(ax_g, units, r"$\gamma$")
-    ax_g.grid(True, color="0.92", linewidth=0.5, which="both")
     ax_g.legend(fontsize="x-small", loc="upper right", frameon=False)
-    ax_f.set_ylim(0.0, float(bound_free(np.array(GROWTH_R_MAX))) * 1.05)
-    ax_f.set_ylabel(r"$-\ln(1 - R)$")
-    ax_f.set_xlabel(units.t_label)
-    ax_f.legend(
-        fontsize="x-small",
-        loc="upper left",
-        frameon=False,
-        title=r"decorrelation rate ($u_\tau/h$)",
-        title_fontsize="x-small",
-    )
+    if ax_f.get_legend_handles_labels()[0]:
+        ax_f.legend(
+            fontsize="x-small",
+            loc="upper left",
+            frameon=False,
+            title=r"decorrelation rate ($u_\tau/h$)",
+            title_fontsize="x-small",
+        )
     _time_axis(ax_f, tp, units, top=False)
     if curves.rates:
         terms = (
@@ -7659,6 +7732,7 @@ def write_growth_npz(
     curves: GrowthCurves,
     options: MapOptions,
     phases: list[GrowthPhases],
+    gamma_0: float,
     *,
     two_lambda_plus: float | None = None,
     copies_lambda_plus: float | None = None,
@@ -7667,7 +7741,9 @@ def write_growth_npz(
 
     ``t`` is the curves' own clock, in code time; every other time is
     in `$h/u_\tau$` and every rate in `$u_\tau/h$`, as drawn.  The
-    energies stay in code units (they enter only as ratios).  The
+    energies stay in code units (they enter only as ratios).
+    *gamma_0* is the rate of saturation alone, per unit code time
+    (:func:`exponential_rate`), stored as drawn.  The
     summary's curve adds ``gamma_member_se`` (:func:`member_rate_error`)
     and the two Lyapunov references as given, in wall units, ``nan``
     where not given (:func:`growth_summary_figure`).
@@ -7697,6 +7773,7 @@ def write_growth_npz(
             else curves.coords
         ),
         "exponential": np.stack([window(p.exponential) for p in phases]),
+        "gamma_0": units.per_time(gamma_0),
         "decorrelation": np.stack([window(p.decorrelation) for p in phases]),
         "windows": "(t_start, t_stop, rate): times in h/u_tau, rate in "
         "u_tau/h",
@@ -7759,14 +7836,37 @@ def render_growth(
         curves = growth_rows(spectra, options, budget)
     else:
         curves = growth_bands(spectra, kind, options, budget)
+    if kind == "global":
+        # The whole channel's energy, whose half is the folds' mean.
+        options = replace(options, half="mean")
+    if budget is not None and curves.rates is None and kind != "global":
+        print(
+            f"{tag}: no budget panels, the twin_ybudget frames are not "
+            "the twin_yspectra ones"
+            if not shares_frames(spectra, budget)
+            else f"{tag}: no budget panels, the balance cannot be built "
+            "from this twin_ybudget stream",
+            file=sys.stderr,
+        )
     phases = [
         growth_phases(curves.t, curves.energy[i], float(curves.saturation[i]))
         for i in range(curves.energy.shape[0])
     ]
+    gamma_0 = exponential_rate(
+        curves if kind == "global" else growth_global(spectra, options)
+    )
     target = out_dir / tag
     target.mkdir(parents=True, exist_ok=True)
     written: list[Path] = []
-    if curves.t.size >= 5:
+    missing = ""
+    if curves.t.size < 5:
+        missing = (
+            "a growth law needs five sample times and this selection has "
+            f"{curves.t.size}"
+        )
+    elif not (curves.energy > 0.0).any():
+        missing = "the difference is zero throughout"
+    if not missing:
         if kind == "global":
             fig = growth_summary_figure(
                 spectra,
@@ -7778,11 +7878,14 @@ def render_growth(
                 copies_lambda_plus=copies_lambda_plus,
             )
         elif kind == "ssp":
-            fig = growth_ssp_figure(spectra, curves, options, style)
+            fig = growth_ssp_figure(
+                spectra, curves, phases, gamma_0, options, style
+            )
         elif kind == "y":
             fig = growth_bands_figure(
                 spectra,
                 curves,
+                gamma_0,
                 "Growth at fixed wall distances",
                 options,
                 style,
@@ -7796,6 +7899,7 @@ def render_growth(
             fig = growth_bands_figure(
                 spectra,
                 curves,
+                gamma_0,
                 rf"Growth of the $\lambda_{axis}$ bands",
                 options,
                 style,
@@ -7816,6 +7920,8 @@ def render_growth(
         fig.savefig(path, dpi=style.dpi)
         plt.close(fig)
         written.append(path)
+    elif not quiet:
+        print(f"  {tag}: no figure, {missing}", flush=True)
     written.append(
         write_growth_npz(
             target / f"{tag}.npz",
@@ -7823,6 +7929,7 @@ def render_growth(
             curves,
             options,
             phases,
+            gamma_0,
             two_lambda_plus=two_lambda_plus,
             copies_lambda_plus=copies_lambda_plus,
         )
@@ -8022,6 +8129,48 @@ def default_series(
     ]
 
 
+def unserved_flags(
+    args: argparse.Namespace,
+    registry: dict[str, SeriesSpec],
+    tags: list[str],
+) -> list[str]:
+    """A line per selection flag of *args* that selected none of *tags*.
+
+    A flag asks for a family the streams may not carry, and a run that
+    drew the rest without a word would read as if they did.
+    ``--series`` overrides the flags, so its caller asks nothing here.
+    """
+    reference = "the members have no reference spectra (twin.spectra_ref)"
+    budget = (
+        "--no-budget leaves the twin_ybudget stream out"
+        if not args.budget
+        else "it needs twin_yspectra and twin_ybudget"
+    )
+    spectra = "there is no twin_yspectra stream"
+
+    def unless(name: str, why: str) -> str:
+        """*why*, or that the stream the family is read from is absent."""
+        has = any(s.stem == "twin_yspectra" for s in registry.values())
+        return why if has or name == "spacetime" else spectra
+
+    wanted = (
+        ("reference", lambda s: s.base == "r", reference),
+        ("decorr", lambda s: s.base == DECORR, reference),
+        ("decorr_k", lambda s: s.base == DECORR_K, reference),
+        ("x0", lambda s: s.marginal == "x0", "no k_x = 0 plane is stored"),
+        ("spacetime", lambda s: s.family == SPACETIME, budget),
+        ("history", lambda s: s.family == HISTORY, budget),
+        ("moment_budget", lambda s: s.family == MOMENT_BUDGET, budget),
+        ("front", lambda s: s.family == FRONT, reference),
+        ("growth", lambda s: s.family == GROWTH, reference),
+    )
+    return [
+        f"--{name.replace('_', '-')}: nothing drawn, {unless(name, why)}"
+        for name, serves, why in wanted
+        if getattr(args, name) and not any(serves(registry[t]) for t in tags)
+    ]
+
+
 def needs_reference(spec: SeriesSpec) -> bool:
     """Whether rendering *spec* touches the reference average.
 
@@ -8054,7 +8203,8 @@ def render_series(
     """Render every frame of one series into ``out_dir/tag``.
 
     Filenames are ``<tag>_<index>.<fmt>`` with *index* the frame
-    label of :attr:`YSeries.index`, zero-padded so a lexical sort is
+    label of :attr:`YSeries.index`, zero-padded to the stream's last
+    record rather than the selection's, so that a lexical sort is
     the time order.  The series is scanned once first
     (:func:`scan_panels`) for the sign check and the frozen scale, and
     its :data:`TRACKED` panels once more for their tracks and moments
@@ -8085,6 +8235,8 @@ def render_series(
             options,
             declared=declared_signs,
             ylim=ylim,
+            xlim=style.xlim,
+            quantile=style.quantile,
         )
         if notes and not quiet:
             print("\n".join(notes), flush=True)
@@ -8101,7 +8253,7 @@ def render_series(
     }
 
     target = out_dir / tag
-    width = pad or len(str(int(series.index.max())))
+    width = pad or len(str(series.members[0].t_rel.size - 1))
     written: list[Path] = []
     if frames:
         target.mkdir(parents=True, exist_ok=True)
@@ -8149,6 +8301,14 @@ def clock_tolerance(
     return value if code_units else value / units.u_tau
 
 
+def _count(text: str) -> int:
+    """An ``argparse`` ``type``: a whole number of 1 or more."""
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"{text}: not a count of 1 or more")
+    return value
+
+
 def _positive(text: str) -> float:
     """An ``argparse`` ``type``: a positive, finite number."""
     value = float(text)
@@ -8189,7 +8349,7 @@ def build_parser() -> argparse.ArgumentParser:
         "outer units h/u_tau every time is drawn in",
     )
     p.add_argument(
-        "--stride", type=int, default=10, help="keep every Nth record"
+        "--stride", type=_count, default=10, help="keep every Nth record"
     )
     p.add_argument("--first", type=int, default=0, help="first record kept")
     p.add_argument(
@@ -8238,7 +8398,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--x0",
         action="store_true",
         help="also render the k_x = 0 plane series, where the stream "
-        "carries one (twin.x0_planes, or a pre-xz00 member)",
+        "carries one (twin.x0_planes)",
     )
     p.add_argument(
         "--decorr-k",
@@ -8346,7 +8506,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--ref-stride",
-        type=int,
+        type=_count,
         default=1,
         help="keep every Nth record of the reference average (default: "
         "every one, whatever --stride is)",
@@ -8365,7 +8525,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--clim",
         choices=("series", "frame", "ramped"),
         default="series",
-        help="colour scale frozen on the whole series, per figure, or "
+        help="colour scale of the (lambda, y) maps: "
+        "frozen on the whole series, per figure, or "
         "ramped: frozen on the frames so far, so it grows with the "
         "field, leaving out the perturbation at t = 0, whose frame is "
         "drawn as under frame; ramped reaches every panel, while under "
@@ -8375,7 +8536,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--signs-from-data",
         action="store_true",
-        help="infer non-negativity instead of declaring it",
+        help="infer each panel's non-negativity from its values "
+        "instead of declaring it",
     )
     p.add_argument(
         "--levels",
@@ -8394,7 +8556,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--quantile",
         type=float,
         default=None,
-        help="clip the colour scale to this quantile of |values|",
+        help="clip the colour scale of the (lambda, y) maps, the shape "
+        "maps apart, to this quantile of |values|",
     )
     p.add_argument(
         "--fill",
@@ -8409,7 +8572,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--smooth",
         type=int,
         default=1,
-        help="running mean over this many adjacent wavenumbers",
+        help="running mean of the (lambda, y) maps over this many "
+        "adjacent wavenumbers",
     )
     p.add_argument(
         "--xlim",
@@ -8471,7 +8635,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--half",
         choices=("mean", "lower", "upper"),
         default="mean",
-        help="how the two channel halves collapse onto one y+",
+        help="how the two channel halves collapse onto one y+; "
+        "growth_global is the whole channel's either way",
     )
     p.add_argument(
         "--no-volume-fac",
@@ -8556,6 +8721,13 @@ def _render(args: argparse.Namespace) -> int:
         except FileNotFoundError as exc:
             print(f"skipping {stem}: {exc}", file=sys.stderr)
             opened[stem] = None
+            continue
+        ran_at = recorded_re(opened[stem].meta)
+        if ran_at is not None and not math.isclose(ran_at, args.re):
+            raise SystemExit(
+                f"--re {args.re:g}, but {opened[stem].members[0].path} ran "
+                f"at phys.re = {ran_at:g}: every unit here is built on it"
+            )
 
     registry = available_series(
         opened["twin_yspectra"], opened["twin_ybudget"]
@@ -8578,14 +8750,25 @@ def _render(args: argparse.Namespace) -> int:
         raise SystemExit(
             f"unknown series {unknown}; available: {list(registry)}"
         )
+    if not args.series:
+        for line in unserved_flags(args, registry, tags):
+            print(line, file=sys.stderr)
     if not tags:
         raise SystemExit(
             "no stream found under the given members"
             if not registry
-            else "every series present is held back; add --history / "
-            "--reference / --decorr / --decorr-k / --spacetime / --x0, "
-            f"drop --no-budget, or name one of: {list(registry)}"
+            else "the members carry the twin_ybudget stream alone, which "
+            "--no-budget leaves out; drop it, or name one of: "
+            f"{list(registry)}"
         )
+    if any(registry[tag].family == MOMENT_BUDGET for tag in tags):
+        # Before the first figure, not when its turn comes.
+        try:
+            _check_shared_frames(
+                opened["twin_yspectra"], opened["twin_ybudget"]
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
     held = [t for t in registry if t not in tags]
     if held and not args.quiet:
         print(f"not rendering {' '.join(held)}", flush=True)

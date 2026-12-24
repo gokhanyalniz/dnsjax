@@ -443,7 +443,10 @@ def _capture(root: Path, scale: float = 1.0, **change) -> Path:
         json.dumps({"texts": texts, "runs": {"pipe": {"exit": 0}}})
     )
     x = np.linspace(1.0, 2.0, 5) * scale
-    np.savez(run_dir / "a.npz", x=x.astype(change.get("dtype", "f8")))
+    stored = x.astype(change.get("dtype", "f8"))
+    if "lost" in change:
+        stored[change["lost"]] = np.nan
+    np.savez(run_dir / "a.npz", x=stored)
     head = change.get("head", "# t E2")
     rows = [f"{i} {v:.15e}" for i, v in enumerate(x)]
     (run_dir / "stats.dat").write_text("\n".join([head, *rows]) + "\n")
@@ -476,6 +479,7 @@ def test_compare() -> None:
                 ({"dtype": "f4"}, "float64"),
                 ({"head": "# t E3"}, "header differs"),
                 ({"extra": True}, "extra.txt new file"),
+                ({"lost": 2}, "non-finite entries"),
             )
         ):
             new = _capture(root / f"new{k}", **change)
@@ -484,6 +488,10 @@ def test_compare() -> None:
             if why == "extra.txt new file":
                 out = run(REPO, tool, new, ref, status=1)
                 assert "extra.txt missing" in out, out
+            if why == "non-finite entries":  # nor is one gained
+                tolerance = ("--rtol", "1e-6")
+                out = run(REPO, tool, new, ref, *tolerance, status=1)
+                assert why in out, out
         run(REPO, tool, ref, root / "new0", "--reorder", "help")
         out = run(REPO, tool, ref, close, "--only", "typo", status=1)
         assert "nothing to compare" in out

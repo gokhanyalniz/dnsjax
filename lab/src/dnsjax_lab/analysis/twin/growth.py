@@ -37,7 +37,9 @@ What each law looks like, on the axes that make it a straight line:
   viscosity): `$f$` is a line of slope `$\kappa$`, and
   `$\gamma = \kappa (1 - R)/R$`.  A late `$\kappa$` well below the
   early `$\gamma_0$` is therefore a phase of its own, which the
-  logistic cannot produce.
+  logistic cannot produce.  The logistic's own slope is `$\dot f =
+  \gamma_0 R$`, so a window found on it (:func:`longest_window` at a
+  10 % tolerance, `$R \le 0.95$`) reads about `$0.89\,\gamma_0$`.
 
 An inflection of `$E$` -- the time where `$\ddot E = 0$` and `$\dot E$`
 is stationary -- is none of these.  Every saturating curve has one,
@@ -52,7 +54,12 @@ constant `$-1/\alpha$` already at `$R \ll 1$`.
 stays within a relative band of its own mean -- how a figure marks an
 exponential phase (`$\gamma$`) or an exponential-decorrelation phase
 (`$\mathrm{d}f/\mathrm{d}t$`) by a criterion it states, rather than by
-a window chosen by eye.
+a window chosen by eye.  Finding a window does not make it a law: any
+slowly varying rate holds one, `$\gamma = \alpha/(t - t_0)$` of an
+algebraic phase included, over a stretch of `$t - t_0$` in the ratio
+of about 1.2 at a 10 % tolerance.  The `$\gamma$`-`$R$` diagram tells
+the laws apart, and the decades of `$E$` a window spans say how much
+it holds.
 """
 
 from __future__ import annotations
@@ -60,30 +67,46 @@ from __future__ import annotations
 import numpy as np
 
 
+def time_derivative(t: np.ndarray, values: np.ndarray) -> np.ndarray:
+    r"""`$\mathrm{d}v/\mathrm{d}t$` along the last axis of *values*.
+
+    ``numpy.gradient`` on the (possibly non-uniform) *t*: second-order
+    differences at the interior samples and the first-order one-sided
+    difference at the first and the last, which amplifies noise less
+    than a second-order one there.  A single sample has no rate and
+    gives ``nan``.
+    """
+    values = np.asarray(values, dtype=np.float64)
+    if values.shape[-1] < 2:
+        return np.full_like(values, np.nan)
+    return np.gradient(values, np.asarray(t, dtype=np.float64), axis=-1)
+
+
 def log_rate(t: np.ndarray, energy: np.ndarray) -> np.ndarray:
     r"""`$\gamma = \mathrm{d}\ln E/\mathrm{d}t$` along the last axis.
 
-    Second-order differences on the (possibly non-uniform) *t*;
-    ``nan`` where *energy* is not positive, whose logarithm does not
-    exist.
+    :func:`time_derivative` of the logarithm; ``nan`` where *energy* is
+    not positive, whose logarithm does not exist.
     """
     energy = np.asarray(energy, dtype=np.float64)
     with np.errstate(divide="ignore", invalid="ignore"):
         log_e = np.where(energy > 0.0, np.log(energy), np.nan)
-    return np.gradient(log_e, np.asarray(t, dtype=np.float64), axis=-1)
+    return time_derivative(t, log_e)
 
 
 def log_slope(r: np.ndarray, gamma: np.ndarray) -> np.ndarray:
     r"""`$s = \mathrm{d}\ln\gamma/\mathrm{d}\ln R$` along a trajectory.
 
     Both differentiated against the sample index, so *r* need not be
-    monotonic; ``nan`` where either is not positive or `$R$` stalls.
+    monotonic; ``nan`` where either is not positive or `$R$` stalls,
+    and for a single sample.
     """
+    index = np.arange(np.shape(r)[-1])
     with np.errstate(divide="ignore", invalid="ignore"):
         lg = np.where(gamma > 0.0, np.log(gamma), np.nan)
         lr = np.where(r > 0.0, np.log(r), np.nan)
-        dlr = np.gradient(lr, axis=-1)
-        return np.where(dlr != 0.0, np.gradient(lg, axis=-1) / dlr, np.nan)
+        dlr = time_derivative(index, lr)
+        return np.where(dlr != 0.0, time_derivative(index, lg) / dlr, np.nan)
 
 
 def algebraic_exponent(t: np.ndarray, gamma: np.ndarray) -> np.ndarray:
@@ -96,7 +119,7 @@ def algebraic_exponent(t: np.ndarray, gamma: np.ndarray) -> np.ndarray:
     """
     with np.errstate(divide="ignore", invalid="ignore"):
         inv = np.where(gamma != 0.0, 1.0 / gamma, np.nan)
-        slope = np.gradient(inv, np.asarray(t, dtype=np.float64), axis=-1)
+        slope = time_derivative(t, inv)
         return np.where(slope != 0.0, 1.0 / slope, np.nan)
 
 

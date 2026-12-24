@@ -39,7 +39,7 @@ What each case pins:
    the ordinate's floor must not set the levels -- under ``--clim
    frame`` and ``--quantile`` as much as under the frozen default --
    and ``--fill contour`` extends exactly where ``--quantile`` can put
-   something above the top level.
+   something outside the levels.
 5. **The sign family is declared.** A budget term that never goes
    negative still draws signed; the declared non-positive
    `$-\mathcal{D}_\Delta$` with a round-off positive draws signed and
@@ -195,6 +195,32 @@ What each case pins:
     and ``np.fromfile`` refusing, renders the whole-run families of
     both streams into ``.npz`` arrays equal to an uncapped run's -- no
     read goes around the cap -- and lifts the cap on return.
+27. **Growth of a known law.** Members whose saturation fraction is one
+    curve in every mode give it back in the total, every band, row and
+    part, and a balance that adds up to its rate gives that too: with
+    unequal ``dt``, unequal ``twin.dat`` cadences, a member whose record
+    names no ``dt`` and a displaced one, each still on ``twin.dat``; with
+    a ``twin.dat`` coarser than the frames, off the spectra.  A budget on
+    another cadence leaves its panels out and says so, and one frame
+    writes the data and says why there is no figure.
+28. **Windows.** A `$\gamma$`-`$R$` curve starts at its largest rate,
+    a logistic holds a decorrelation window at 0.89 of its rate, and a
+    power law an "exponential" one over a fifth of its time.
+29. **What cannot be drawn is said.** Each flag nothing serves prints
+    its own reason; a difference that is zero throughout runs every
+    family; a ``--re`` the run did not have, members at two ``phys.re``,
+    a stride of 0 and a reference sidecar of another grid are refused.
+30. **Two cadences.** Members on cadences 2 and 3 meet on every sixth
+    step whatever their lengths; the report counts the times *every*
+    member has; and the ``--align-atol`` a refusal advises is accepted,
+    at half a cadence too, with one sample to a frame.
+31. **Clipped scales.** ``--quantile`` bounds the levels of either sign
+    family and the frozen and ramped ranges, on the box ``--xlim`` sets
+    as well; a front's colours and its level's symbol follow theirs; a
+    running mean wider than the axis is the axis's mean.
+32. **Records.** The `$k$`-sum check reads every stored density, an
+    inferred sign reaches the colours, and the ``.npz`` files and frame
+    names record what the selection was cut from.
 
 Usage::
 
@@ -209,7 +235,9 @@ import json
 import sys
 import tempfile
 import types
+from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 
@@ -402,7 +430,7 @@ def _member(
     reference = None
     if ref is not None:
         r_rows, r_t = resolve(ref[1])
-        reference = tsm._Reference(ref[0], ref[1], r_rows, r_t, r_t - t0)
+        reference = tsm._Reference(ref[1], r_rows, r_t, r_t - t0)
     if "includes_ref" in meta:  # a twin_yspectra sidecar
         meta = meta | {"has_ref": reference is not None}
     return tsm._Member(
@@ -422,7 +450,6 @@ def _series(stem: str, members, **over) -> tsm.YSeries:
         index=np.arange(n),
         t_rel=t_rel,
         t_members=np.stack([m.t_rel[:n] for m in members]),
-        matched=np.full(len(members), n),
         meta=members[0].meta,
         **over,
     )
@@ -902,6 +929,22 @@ def test_open_series() -> None:
             4,
             5,
         ]
+
+        # A member whose grid was written in single precision is on the
+        # same grid, and folds.
+        angles = np.arange(NY, dtype=np.float32) * np.float32(np.pi)
+        rounded = (-np.cos(angles / np.float32(NY - 1))).astype(float)
+        assert 1e-6 > np.abs(rounded + rounded[::-1]).max() > 1e-12
+        single = _write_member(
+            root / "single",
+            "twin_yspectra",
+            _meta("twin_yspectra", y=rounded.tolist()),
+            second,
+            parent_t=150.0,
+        )
+        assert tsm.open_series([root / "a", single], "twin_yspectra").n_members
+        folded = tsm._half_grid(rounded, "mean")
+        assert np.allclose(folded, 1.0 + _grid(NY)[: folded.size], atol=1e-6)
 
         # A member that is not the same flow is refused: the figure
         # reads the grid and the axes off the first member alone.
@@ -2486,7 +2529,8 @@ def test_main_renders_the_selected_series() -> None:
             assert parsed.budget is drawn, extra
 
         # Each switch adds exactly its own family (case 12); no reference
-        # map carries a track.
+        # map carries a track.  A whole-run family needs no frames and a
+        # map no second one.
         for extra, gained in (
             (["--reference"], {"spectra_r_x", "spectra_r_z"}),
             (["--decorr"], {"spectra_decorr_x", "spectra_decorr_z"}),
@@ -2526,7 +2570,11 @@ def test_main_renders_the_selected_series() -> None:
             ),
         ):
             target = root / "-".join(e.strip("-") for e in extra)
-            assert run(target, *extra) == 0
+            framed = any(tag.startswith("spectra_") for tag in gained)
+            fewer = ["--last", "0"] if framed else ["--no-frames"]
+            if framed and "--spacetime" in extra:
+                fewer = []
+            assert run(target, *extra, *fewer) == 0
             got = {p.name for p in target.iterdir()} - defaults
             assert got == gained, (extra, got)
 
@@ -2669,6 +2717,14 @@ def test_history_maps() -> None:
             assert str(stored["premultiplier"]) == "k"
             assert str(stored["abscissa"]) == "lambda_z"
             assert stored["quantiles"].shape == (n_panels, rec.size, 3)
+            if base:
+                # The median line halves the energy the harmonics hold,
+                # k E / m each, whatever the longest's width as drawn.
+                lam = stored["x_plotted"]
+                held = stored["values"][0, -1] * lam
+                below = (np.cumsum(held) - 0.5 * held) / held.sum()
+                median = np.log(stored["quantiles"][0, -1, 1])
+                assert np.isclose(np.interp(median, np.log(lam), below), 0.5)
             if base == tsm.SHAPE:
                 assert np.isfinite(stored["row_peaks"]).all()
             else:
@@ -2681,26 +2737,49 @@ def test_history_maps() -> None:
 
 
 def test_quantile_curves() -> None:
-    """The quantile lines of a history: of the as-drawn density."""
+    """The quantile lines of a history: of the mass each column holds."""
     x = np.logspace(0.0, 2.0, 201)
     values = np.ones((3, x.size))
     values[1] = 0.0  # nothing drawn: no quantile
     values[2] = -1.0  # negative values carry no mass either
-    q = tsm.quantile_curves(x, values, (0.1, 0.5, 0.9))
+    q = tsm.quantile_curves(
+        x, values, tsm._history_widths(x, "y", True), (0.1, 0.5, 0.9)
+    )
     # Uniform in ln x: the quantiles sit at those fractions of the axis.
     assert np.allclose(np.log10(q[0]), [0.2, 1.0, 1.8], atol=0.01)
     assert np.isnan(q[1:]).all()
     # A linear axis measures in x itself.
+    y = np.linspace(0.0, 10.0, 101)
     lin = tsm.quantile_curves(
-        np.linspace(0.0, 10.0, 101), np.ones((1, 101)), (0.5,), x_log=False
+        y,
+        np.ones((1, 101)),
+        tsm._history_widths(y, "y", False),
+        (0.5,),
+        x_log=False,
     )
     assert np.allclose(lin, 5.0, atol=0.06)
+    # Over the wavelengths the mass is the energy of each harmonic, the
+    # longest's included.
+    energy = np.array([0.5, 0.3, 0.2])  # of m = 1, 2, 3
+    m = np.array([1.0, 2.0, 3.0])
+    lam = 6.0 / m[::-1]
+    for key in ("x", "z"):
+        widths = tsm._history_widths(lam, key, True)
+        premultiplied = (m * energy)[::-1][None, :]
+        assert np.allclose(premultiplied * widths, energy[::-1])
+        # The cumulative energy to each sample: 0.1, 0.35, 0.75.
+        median = tsm.quantile_curves(lam, premultiplied, widths, (0.5,))
+        want = np.exp(np.interp(0.5, [0.1, 0.35, 0.75], np.log(lam)))
+        assert np.allclose(median, want), (median, want)
     print("quantile lines: OK")
 
 
 def _gaussian_map(values_scale: float = 1.0, shift: float = 0.0) -> tsm.Map:
-    """A planted Gaussian blob in (ln lambda, ln y), as a drawn map."""
-    lam = np.logspace(1.0, 3.0, 161)
+    """A planted Gaussian blob in (ln lambda, ln y), as a drawn map.
+
+    Its wavelengths are a box's harmonics, as every map's are.
+    """
+    lam = 15000.0 / np.arange(1, 3001)[::-1]
     y = np.logspace(0.0, 2.2, 151)
     dx = np.log(lam)[None, :] - np.log(150.0)
     dy = np.log(y)[:, None] - np.log(30.0)
@@ -2729,6 +2808,39 @@ def test_size_and_tilt() -> None:
         [m.var_lam, m.var_y, m.cov], [0.3, 0.25, 0.1], atol=3e-3
     )
     assert share == 0.0
+    # Few harmonics: each weighs what it holds, the longest included.
+    held = np.array([5.0, 3.0, 2.0, 1.0, 0.5])
+    order = np.arange(1, held.size + 1)
+    ln_lam = np.log(900.0 / order)
+    few = replace(
+        _gaussian_map(),
+        lam=(900.0 / order)[::-1],
+        values=(_gaussian_map().y[:, None] * order * held)[:, ::-1],
+    )
+    got = log_moments(tsm.map_moment_sums(few)[0])
+    mean = held @ ln_lam / held.sum()
+    assert np.isclose(got.mean_lam, mean, rtol=1e-12)
+    var = held @ (ln_lam - mean) ** 2 / held.sum()
+    assert np.isclose(got.var_lam, var, rtol=1e-10)
+    # The map's premultiplier is what makes that the stored energy.
+    spectra = _series(
+        "twin_yspectra",
+        [
+            _member(
+                _meta("twin_yspectra"),
+                _records(_meta("twin_yspectra"), "twin_yspectra", 2, seed=6),
+            )
+        ],
+    )
+    drawn = tsm.make_map(
+        spectra, "s_x", 1, options=tsm.MapOptions(tsm.Units(RE, RE_TAU))
+    )
+    stored, _ = tsm._select_half(
+        spectra.field("e_x")[1].sum(axis=0), spectra.y, "mean"
+    )
+    stored = stored[:, :0:-1]  # m = 1 last, as the map has it
+    share = (drawn.values * tsm._harmonic_widths(drawn.lam)) / stored
+    assert np.allclose(share, share[:, :1]), share
     scaled = log_moments(tsm.map_moment_sums(_gaussian_map(5.0))[0])
     for name in ("mean_lam", "mean_y", "var_lam", "var_y", "cov"):
         assert np.isclose(getattr(scaled, name), getattr(m, name))
@@ -2891,7 +3003,7 @@ def test_moment_budget() -> None:
     short = _series("twin_ybudget", [_member(b_meta, b_rec[:-1])])
     _raises(
         lambda: tsm.moment_budget(spectra, short, "x", options),
-        "different grids",
+        "both need the same frames",
     )
     labels = dict(tsm._MOMENT_ROWS_Y) | dict(tsm._MOMENT_ROWS_JOINT)
     assert r"\mu_{\ln y}" in labels["mean_y"]
@@ -3092,6 +3204,7 @@ def test_growth_laws() -> None:
             curves,
             options,
             [tsm.growth_phases(curves.t, curves.energy[0], 1.0)],
+            tsm.exponential_rate(curves),
             two_lambda_plus=0.042,
         )
         with np.load(npz) as z:
@@ -3153,6 +3266,665 @@ def test_growth_laws() -> None:
     )
     plt.close(fig)
     print("growth laws: OK")
+
+
+def _known_member(
+    directory: Path,
+    energy,
+    *,
+    dt: float = 0.01,
+    every: int = 20,
+    n_t: int = 40,
+    every_b: int | None = None,
+    n_b: int | None = None,
+    every_e: int = 1,
+    phase: int = 0,
+    t0: float = 100.0,
+    re: float | None = RE,
+    reference: bool = True,
+    record_dt: bool = True,
+    mean_share=None,
+    bins: bool = False,
+) -> Path:
+    r"""A member whose saturation fraction is ``energy(t)`` in every mode.
+
+    The reference is steady, and the difference is ``2 energy(t)`` times
+    it less its `$(0, 0)$` mode, so `$R$` is ``energy(t)`` in the total,
+    in every band, at every height and in each of the self-sustaining
+    process's parts.  Records every *every* steps of *dt* (the budget's
+    *n_b* every *every_b*, its terms adding up to `$\partial_t e$`),
+    displaced by *phase* steps after the first; ``twin.dat`` every
+    *every_e*.  Without *record_dt* ``twin.json`` names no ``dt``.
+    *mean_share* ``(t)`` adds a `$(0, 0)$` mode of that share of the rest
+    to the spectra and to ``E_d``; *bins* records it as ``E_dU`` too.
+    """
+    steps = np.arange(n_t) * every
+    if phase:
+        steps = np.concatenate([[0], phase + steps[:-1]])
+    params = {} if re is None else {"params": {"phys": {"re": re}}}
+    meta = _meta("twin_yspectra", dt=dt, it_yspectra=every, **params)
+    shape = _saturated(_meta("twin_yspectra"), n_t=1)
+    rec = np.zeros(
+        n_t,
+        dtype=tsm._record_dtype(
+            meta | {"includes_ref": reference}, "twin_yspectra"
+        ),
+    )
+    rec["t"] = t0 + dt * steps
+    fraction = energy(dt * steps)
+    for name in rec.dtype.names[1:]:
+        one = shape[name][0]
+        amount = fraction if name.startswith("e_") else np.ones(n_t)
+        rec[name] = amount.reshape(-1, *([1] * one.ndim)) * one
+    total = float(
+        np.einsum("j,cjk->", np.asarray(meta["y_weights"]), shape["e_x"][0])
+    )
+    mode_share = mean_share or np.zeros_like
+    if mean_share is not None:
+        profile = total * fraction * mode_share(dt * steps)
+        profile = profile[:, None] / np.sum(meta["y_weights"])
+        for name in ("e_x", "e_z"):
+            rec[name][:, 0, :, 0] += profile
+        rec["e_xz00"][:, 0] += profile
+    _write_member(directory, "twin_yspectra", meta, rec, parent_t=t0)
+
+    every_b, n_b = every_b or every, n_b or n_t
+    t_b = dt * every_b * np.arange(n_b)
+    rate = (energy(t_b + 1e-5) - energy(t_b - 1e-5)) / 2e-5
+    b_meta = _meta("twin_ybudget", dt=dt, it_ybudget=every_b, **params)
+    b_rec = np.zeros(n_b, dtype=tsm._record_dtype(b_meta, "twin_ybudget"))
+    b_rec["t"] = t0 + t_b
+    shares = {"P_U": 1.5, "P_r": 0.3, "T_ref": -0.2, "T_self": -0.1}
+    for term, share in (shares | {"V": -0.5, "eps": 0.5, "Wp": 0.0}).items():
+        for suffix in b_meta["suffixes"]:
+            one = shape[f"e_{suffix}"][0].sum(axis=0)
+            b_rec[f"{term}_{suffix}"] = (
+                share * rate.reshape(-1, *([1] * one.ndim)) * one
+            )
+    _write_member(directory, "twin_ybudget", b_meta, b_rec, parent_t=t0)
+
+    record = {"parent": f"{directory.name}.tar", "parent_t": t0}
+    record |= {"format_version": 1} | ({"dt": dt} if record_dt else {})
+    (directory / "twin.json").write_text(json.dumps(record))
+    at = np.arange(0, steps[-1] + 1, every_e)
+    if phase:
+        at = np.concatenate([[0], np.arange(phase, steps[-1] + 1, every_e)])
+    lines = ["#  t  E_d  E_ref" + ("  E_dU" if bins else "")]
+    for step in at:
+        t = np.asarray(dt * step)
+        rest = total * energy(t)
+        mode = rest * float(mode_share(t))
+        lines.append(
+            f"  {t0 + t:.9g}  {rest + mode:.12g}  1.0"
+            + (f"  {mode:.12g}" if bins else "")
+        )
+    (directory / "twin.dat").write_text("\n".join(lines) + "\n")
+    return directory
+
+
+def _main(out: Path, members, *extra: str) -> tuple[int, str]:
+    """``main()`` on *members*: its exit code, and all that it printed."""
+    argv = ["--members", *map(str, members), "--out", str(out)]
+    argv += ["--re", str(RE), "--re-tau", str(RE_TAU), "--stride", "1"]
+    argv += ["--usetex", "off", "--dpi", "40", "--no-frames", *extra]
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+        code = tsm.main(argv)
+    return code, said.getvalue()
+
+
+def test_growth_of_a_known_law() -> None:
+    """Members on a known curve give it back, whatever they were run at."""
+    rate = 0.6
+
+    def exponential(t):
+        return 1e-4 * np.exp(rate * np.asarray(t))
+
+    def logistic(t):
+        return 1.0 / (1.0 + np.exp(-rate * (np.asarray(t) - 6.0)))
+
+    options = tsm.MapOptions(tsm.Units(RE, RE_TAU))
+    outer = tsm.MapOptions(tsm.Units(RE, RE_TAU, wall=False))
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        # Two time steps, and a member whose record names none: one clock.
+        fine = _known_member(root / "fine", exponential, every_e=2)
+        coarse = _known_member(
+            root / "coarse", exponential, dt=0.02, every=10, t0=150.0
+        )
+        blank = _known_member(
+            root / "blank",
+            exponential,
+            t0=150.0,
+            every_e=10,
+            record_dt=False,
+        )
+        for pair, n_t in (
+            ((fine, coarse), 391),
+            ((coarse, fine), 391),
+            ((fine, blank), 79),
+        ):
+            series = tsm.open_series(pair, "twin_yspectra")
+            curves = tsm.growth_global(series, options)
+            assert curves.source == "twin.dat", curves.source
+            assert curves.t.size == n_t, curves.t.size
+            assert np.allclose(curves.gamma, rate, rtol=1e-6)
+            assert np.allclose(curves.r[0], exponential(curves.t))
+            assert np.allclose(curves.members[0], curves.members[1])
+
+        # The mean mode is no part of R, whatever its share does and
+        # wherever it is read from.
+        def drifting(t):
+            return 0.02 * (1.0 + 0.5 * np.sin(0.3 * np.asarray(t)))
+
+        for name, options_, source in (
+            ("mode", {}, "twin.dat"),
+            ("binned", {"bins": True}, "twin.dat"),
+            ("late", {"every_e": 200}, "twin_yspectra"),
+        ):
+            one = _known_member(
+                root / name, exponential, mean_share=drifting, **options_
+            )
+            series = tsm.open_series([one], "twin_yspectra", stride=4)
+            curves = tsm.growth_global(series, options)
+            assert curves.source.startswith(source), curves.source
+            truth = exponential(curves.t)
+            assert np.allclose(curves.r[0], truth, rtol=3e-6), name
+            assert np.allclose(curves.gamma[0, 1:-1], rate, rtol=1e-2), name
+        # Displaced grids pair up to --align-atol there as the frames do.
+        off = _known_member(
+            root / "off", exponential, t0=150.0, phase=4, every_e=10
+        )
+        ten = _known_member(root / "ten", exponential, every_e=10)
+        series = tsm.open_series([ten, off], "twin_yspectra", align_atol=0.05)
+        curves = tsm.growth_global(series, options)
+        assert curves.source == "twin.dat" and curves.t.size == 77
+        # A twin.dat coarser than the frames is not the finest clock.
+        sparse = _known_member(root / "sparse", exponential, every_e=200)
+        series = tsm.open_series([sparse], "twin_yspectra")
+        curves = tsm.growth_global(series, options)
+        assert curves.source.startswith("twin_yspectra (ValueError")
+        assert np.allclose(curves.r[0], exponential(series.t_rel))
+
+        # The other curves are the same law, and their budget closes on it
+        # where it shares the frames.
+        member = _known_member(root / "logistic", logistic, n_t=100)
+        spectra = tsm.open_series([member], "twin_yspectra")
+        budget = tsm.open_series([member], "twin_ybudget")
+        for curves, whole in (
+            (tsm.growth_bands(spectra, "x", options, budget), True),
+            (tsm.growth_bands(spectra, "z", options, budget), True),
+            (tsm.growth_rows(spectra, options, budget), False),
+            (tsm.growth_ssp(spectra, options, budget), True),
+        ):
+            truth = logistic(spectra.t_rel)
+            assert np.allclose(curves.r, truth[None, :])
+            if whole:
+                total = sum(curves.rates.values())
+                share = 1.0 - truth  # gamma / rate, on the logistic
+                # prod_mean + prod_fluct + tr_ref + tr_self + diss: 1.5 +
+                # 0.3 - 0.2 - 0.1 - 0.5 of the rate.
+                assert np.allclose(total, rate * share, rtol=1e-6)
+        labels = tsm.growth_bands(spectra, "x", outer).labels
+        assert labels[1:] == [
+            rf"$\lambda_z = {LZ / m:g}$" for m in (1, 2, 4)
+        ], labels
+
+        # A budget on another cadence leaves its panels out, saying so,
+        # and refuses the moment budget with what would serve it.
+        slow = _known_member(
+            root / "slow", logistic, n_t=40, every_b=40, n_b=20
+        )
+        out = root / "figures"
+        code, said = _main(out, [slow], "--growth")
+        assert code == 0
+        for kind in ("x", "z", "y", "ssp"):
+            assert f"growth_{kind}: no budget panels" in said, said
+            assert (out / f"growth_{kind}" / f"growth_{kind}.png").is_file()
+        assert "growth_global: no budget" not in said
+        _raises(
+            lambda: _main(out, [slow], "--series", "moments_y"),
+            "twin.it_ybudget equal to",
+        )
+        with np.load(out / "growth_global/growth_global.npz") as z:
+            assert np.allclose(z["r"][0], logistic(z["t"]))
+            summary = float(z["exponential"][0, 2])
+        # Below the logistic's own, whose rate falls as 1 - R.
+        ratio = summary / options.units.per_time(rate)
+        assert 0.9 < ratio < 1.0, ratio
+        # The line of saturation alone runs at the summary's rate on
+        # every growth figure.
+        for tag in ("global", "x", "y", "ssp"):
+            with np.load(out / f"growth_{tag}/growth_{tag}.npz") as z:
+                assert float(z["gamma_0"]) == summary, tag
+        _main(out, [slow], "--series", "growth_global", "--half", "lower")
+        with np.load(out / "growth_global/growth_global.npz") as z:
+            assert str(z["half"]) == "mean"  # twin.dat's whole channel
+
+        # One frame has no rate: the data, and a line for the figure.
+        code, said = _main(
+            out / "one",
+            [member],
+            "--last",
+            "0",
+            "--growth",
+            "--moment-budget",
+            "--front",
+            "--history",
+        )
+        assert code == 0
+        assert said.count("a growth law needs five sample times") == 5, said
+        with np.load(out / "one/growth_x/growth_x.npz") as z:
+            assert np.isnan(z["gamma"]).all() and np.isfinite(z["r"]).all()
+    print("growth of a known law: OK")
+
+
+def test_growth_windows() -> None:
+    """Which samples a curve is drawn over, and what a window says."""
+    # The rate is the total's window's, whatever one sample's is.
+    t = np.arange(0.0, 30.0, 0.1)
+    rates = np.array([0.3, 0.5, 0.6])
+    energy = 1e-9 * np.exp(rates[:, None] * t)
+    energy[:, 20] *= 1.2  # one noisy sample, gamma up to twice the rate
+    curves = tsm.GrowthCurves(
+        t=t, energy=energy, saturation=np.ones(3), labels=["a", "b", "c"]
+    )
+    total = replace(curves, energy=energy[1:2], saturation=np.ones(1))
+    gamma_0 = tsm.exponential_rate(total)
+    assert np.isclose(gamma_0, 0.5, rtol=1e-3)
+    falling = replace(total, energy=energy[1:2, ::-1])
+    assert np.isnan(tsm.exponential_rate(falling))
+    units = tsm.Units(RE, RE_TAU)
+    fig, (ax_g, ax_f) = plt.subplots(1, 2)
+    for given, drawn in ((np.nan, 0), (gamma_0, 1)):
+        ax_g.clear()
+        tsm._law_axes(ax_g, ax_f, curves, given, units, [{}, {}, {}])
+        lines = [
+            line
+            for line in ax_g.get_lines()
+            if line.get_label() == r"$\gamma_0(1 - R)$"
+        ]
+        assert len(lines) == drawn
+    at_small_r = float(lines[0].get_ydata()[0])
+    assert np.isclose(at_small_r, units.per_time(0.5), rtol=2e-3), at_small_r
+    plt.close(fig)
+    # A curve starts at its largest positive rate.
+    r = np.array([1e-4, 2e-4, 4e-4, 8e-4])
+    path = tsm._rate_path(r, np.array([5.0, -1.0, 3.0, 2.0]))
+    assert path.tolist() == [True, False, True, True]
+    path = tsm._rate_path(r, np.array([1.0, 3.0, np.nan, 2.0]))
+    assert path.tolist() == [False, True, False, True]
+    # A window is found on the logistic too, near 0.89 of its rate, and
+    # on a power law over a stretch of a fifth in time.
+    t = np.arange(0.0, 60.0, 0.01)
+    phases = tsm.growth_phases(t, 1.0 / (1.0 + np.exp(-(t - 20.0))), 1.0)
+    assert abs(phases.exponential[2] - 1.0) < 0.05
+    assert abs(phases.decorrelation[2] - 0.89) < 0.01
+    phases = tsm.growth_phases(t, 1e-6 * (t + 1.0) ** 2, 1.0)
+    start, stop, _ = phases.exponential
+    assert abs((stop + 1.0) / (start + 1.0) - 1.206) < 0.01
+    # The decorrelation window follows the exponential one: a longer
+    # stretch of constant df/dt before it, of a difference that still
+    # grows linearly, is not one.
+    early, late = 1e-6 * (1.0 + t), 1.0 - 0.7 * np.exp(-0.2 * (t - 40.0))
+    grown = early[t <= 20.0][-1]
+    rate = np.log(0.3 / grown) / 20.0
+    r = np.where(
+        t < 20.0,
+        early,
+        np.where(t < 40.0, grown * np.exp(rate * (t - 20.0)), late),
+    )
+    phases = tsm.growth_phases(t, r, 1.0)
+    assert abs(phases.exponential[2] / rate - 1.0) < 0.01
+    assert phases.decorrelation[0] > 39.0
+    assert abs(phases.decorrelation[2] - 0.2) < 0.01
+    # A single sample has no rate.
+    assert np.isnan(tsm.log_rate(np.zeros(1), np.ones((2, 1)))).all()
+    print("growth windows: OK")
+
+
+def test_what_cannot_be_drawn_is_said() -> None:
+    """A flag nothing serves, a zero difference, an input that disagrees."""
+
+    def law(t):
+        return 1.0 / (1.0 + np.exp(-0.6 * (np.asarray(t) - 1.0)))
+
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        member = _known_member(root / "m", law, n_t=6)
+        bare = _known_member(root / "bare", law, n_t=6, reference=False)
+        code, said = _main(
+            root / "a",
+            [bare],
+            "--no-budget",
+            "--growth",
+            "--front",
+            "--decorr",
+            "--decorr-k",
+            "--reference",
+            "--x0",
+            "--moment-budget",
+            "--history",
+        )
+        assert code == 0
+        for flag, why in (
+            ("growth", "no reference spectra"),
+            ("front", "no reference spectra"),
+            ("decorr", "no reference spectra"),
+            ("decorr-k", "no reference spectra"),
+            ("reference", "no reference spectra"),
+            ("x0", "no k_x = 0 plane"),
+            ("moment-budget", "--no-budget leaves"),
+        ):
+            (line,) = [
+                x for x in said.splitlines() if x.startswith(f"--{flag}:")
+            ]
+            assert why in line, line
+        assert "--history:" not in said
+        for stem in ("twin_yspectra", "twin_yspectra_ref"):
+            (bare / f"{stem}.json").unlink(missing_ok=True)
+        _raises(
+            lambda: _main(root / "a", [bare], "--no-budget"),
+            "twin_ybudget stream alone",
+        )
+        code, said = _main(root / "b", [bare], "--growth", "--moment-budget")
+        assert said.count("there is no twin_yspectra stream") == 2, said
+
+        # twin.e0 = 0: every family runs on a difference that is zero.
+        zero = _known_member(root / "zero", lambda t: 0.0 * np.asarray(t))
+        code, said = _main(
+            root / "c",
+            [zero],
+            "--growth",
+            "--front",
+            "--history",
+            "--moment-budget",
+            "--spacetime",
+            "--decorr-k",
+            "--frames",
+            "--last",
+            "5",
+        )
+        assert code == 0
+        assert "spectra_e_x_track: no figure, nothing positive" in said
+        assert "growth_global: no figure, the difference is zero" in said
+
+        # Every unit is built on --re, and one ensemble on one Re.
+        _raises(
+            lambda: _main(root / "d", [member], "--re", "9999"),
+            "ran at phys.re = 4200",
+        )
+        other = _known_member(root / "other", law, n_t=6, re=14000.0)
+        _raises(
+            lambda: tsm.open_series([member, other], "twin_yspectra"),
+            "params.phys.re",
+        )
+        old = _known_member(root / "old", law, n_t=6, re=None)
+        assert _main(root / "e", [old], "--series", "front_x")[0] == 0
+        _raises(
+            lambda: tsm.open_series([member], "twin_yspectra", stride=0),
+            "count records, from 1",
+        )
+        # A reference stream of another grid is not this difference's.
+        path = member / "twin_yspectra_ref.json"
+        meta = json.loads(path.read_text())
+        path.write_text(json.dumps(meta | {"lz": 2.0 * LZ}))
+        _raises(
+            lambda: tsm.open_series([member], "twin_yspectra"),
+            "disagrees with twin_yspectra.json on lz",
+        )
+    print("what cannot be drawn is said: OK")
+
+
+def test_two_cadences() -> None:
+    """Members meet wherever their cadences do, and nowhere else."""
+    one = np.ones_like
+
+    def pair(root: Path, a: dict, b: dict) -> list[Path]:
+        return [
+            _known_member(root / f"{i}", one, t0=100.0 + 50.0 * i, **kw)
+            for i, kw in enumerate((a, b))
+        ]
+
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        for index, (n_a, n_b, shared) in enumerate(
+            ((6, 4, 2), (7, 4, 2), (7, 5, 3), (12, 8, 4), (13, 9, 5))
+        ):
+            series = tsm.open_series(
+                pair(
+                    root / f"c{index}",
+                    {"every": 20, "n_t": n_a},
+                    {"every": 30, "n_t": n_b},
+                ),
+                "twin_yspectra",
+            )
+            assert np.allclose(series.t_rel, 0.6 * np.arange(shared))
+            report = series.grid_report()
+            assert f"{shared} of {n_a} sample times" in report, report
+        # A member that samples every step has every sample of one that
+        # samples every 130, whichever comes first.
+        rare, dense = pair(
+            root / "nested",
+            {"every": 130, "n_t": 3},
+            {"every": 1, "n_t": 300},  # its middle on no shared time
+        )
+        for members in ((rare, dense), (dense, rare)):
+            series = tsm.open_series(list(members), "twin_yspectra")
+            assert np.allclose(series.t_rel, 1.3 * np.arange(3))
+        # The moment budget of two streams on two cadences is refused
+        # before anything is drawn.
+        apart = _known_member(root / "apart", one, n_t=9, every_b=40, n_b=5)
+        _raises(
+            lambda: _main(root / "figs", [apart], "--moment-budget"),
+            "twin.it_ybudget equal to",
+        )
+        assert not (root / "figs").exists()
+        # Two members short of different samples share neither.
+        a, b = pair(root / "holes", {"n_t": 10}, {"n_t": 10})
+        for directory, gone in ((a, 3), (b, 5)):
+            for stem in ("twin_yspectra", "twin_yspectra_ref"):
+                path = directory / f"{stem}.bin"
+                meta = json.loads(path.with_suffix(".json").read_text())
+                rec = np.fromfile(path, tsm._record_dtype(meta, stem))
+                path.write_bytes(np.delete(rec, gone).tobytes())
+        assert "8 of 9 sample times" in (
+            tsm.open_series([a, b], "twin_yspectra").grid_report()
+        )
+        # A displaced member is refused with an --align-atol that the
+        # reader then takes, whatever the cadence rounds to.
+        for index, (dt, every, phase) in enumerate(
+            (
+                (1 / 30, 10, 5),
+                (1 / 150, 10, 5),
+                (0.7 / 30, 10, 5),
+                (0.01, 20, 3),
+                (0.01, 20, 10),
+            )
+        ):
+            members = pair(
+                root / f"off{index}",
+                {"dt": dt, "every": every, "n_t": 12},
+                {"dt": dt, "every": every, "n_t": 12, "phase": phase},
+            )
+            try:
+                tsm.open_series(members, "twin_yspectra")
+            except ValueError as exc:
+                advice = float(str(exc).split("--align-atol ")[1].split()[0])
+            else:
+                raise AssertionError("displaced grids were accepted")
+            series = tsm.open_series(
+                members, "twin_yspectra", align_atol=advice
+            )
+            assert series.t_rel.size >= 11, series.t_rel.size
+            # One sample to a frame, a tie between two included.
+            rows = series.rows[1][1:]
+            assert np.unique(rows).size == rows.size, rows
+            assert abs(series.alignment_spread() - dt * phase) < 1e-9
+    print("two cadences: OK")
+
+
+def test_scale_clipping() -> None:
+    """``--quantile`` and the box bound every scale, frozen or not."""
+    rng = np.random.default_rng(3)
+    noise = rng.standard_normal((40, 50))
+    noise[0, :2] = 2000.0, -3000.0  # one cell of either sign
+    for signed in (True, False):
+        values = noise if signed else np.abs(noise)
+        levels = tsm.contour_levels(
+            values, 10, non_negative=not signed, quantile=0.99
+        )
+        assert levels.size <= 2 * 10 + 1, levels
+        assert np.abs(levels).max() < 5.0, levels
+        shaded, _ = tsm.band_colors(levels, "RdBu_r", non_negative=not signed)
+        # Past the outermost bands their own colours hold, except below
+        # a one-signed map's first level.
+        assert shaded(5.0) == shaded(shaded.N - 1)
+        under = shaded.get_under()
+        assert under[3] == (1.0 if signed else 0.0)
+
+    options = tsm.MapOptions(tsm.Units(RE, RE_TAU))
+    meta = _meta("twin_yspectra")
+    rec = _records(meta, "twin_yspectra", 6, seed=4)
+    for suffix in meta["suffixes"]:  # an amplitude growing by decades
+        growth = 10.0 ** np.arange(-5.0, 1.0)
+        field = rec[f"e_{suffix}"]
+        field *= growth.reshape(-1, *([1] * (field.ndim - 1)))
+    series = _series("twin_yspectra", [_member(meta, rec)])
+    key = ("e_x", None)
+    maps = [
+        tsm.make_map(series, "e_x", frame, options=options)
+        for frame in range(6)
+    ]
+    ylim = tsm.y_limits(series, options)
+    xlim = (maps[0].lam[1] * 1.01, maps[0].lam[2] * 1.01)
+    for box, keep in ((None, slice(None)), (xlim, slice(1, 4))):
+        scales, _ = tsm.scan_panels(
+            series, [key], options, ylim=ylim, xlim=box, quantile=0.9
+        )
+        caps = [np.quantile(m.drawn(ylim)[1][:, keep], 0.9) for m in maps]
+        # Frozen on the widest of the frames' clipped ranges, whatever
+        # frame is drawn; ramped, on those so far.
+        assert np.isclose(scales[key].hi, max(caps))
+        assert np.isclose(scales[key].data_range("series", 0)[1], max(caps))
+        assert np.isclose(scales[key].data_range("ramped", 2)[1], caps[2])
+    # The levels of one frame's own scale see the box alone.
+    fig, ax = plt.subplots()
+    with mock.patch.object(
+        tsm, "contour_levels", wraps=tsm.contour_levels
+    ) as levels:
+        tsm.draw_map(ax, maps[0], units=options.units, xlim=xlim, ylim=ylim)
+    assert np.array_equal(
+        levels.call_args.args[0], maps[0].drawn(ylim)[1][:, 1:4]
+    )
+    plt.close(fig)
+    # A front's colours are the box's times too.
+    marginal = tsm.SeriesSpec("twin_yspectra", "e", "x", tsm.FRONT)
+    fake = [
+        replace(m, values=np.broadcast_to(np.arange(5.0), m.values.shape))
+        for m in tsm.front_maps(series, "x", options)
+    ]
+    with (
+        tempfile.TemporaryDirectory() as scratch,
+        mock.patch.object(tsm, "front_maps", lambda *a: fake),
+        mock.patch.object(tsm, "draw_front") as draw,
+    ):
+        style = tsm.PlotStyle(xlim=xlim, dpi=40)
+        tsm.render_front(
+            series,
+            marginal,
+            "front_x",
+            Path(scratch),
+            options=options,
+            style=style,
+            quiet=True,
+        )
+    assert draw.call_args.kwargs["data_range"] == (1.0, 3.0)
+    assert tsm.front_symbol(0.5) == "t_{1/2}"
+    assert "0.2" in tsm.front_symbol(0.2)
+    (title,) = {
+        m.title.split(" of ")[0]
+        for m in tsm.front_maps(series, "x", options, 0.2)
+    }
+    assert "0.2" in title, title
+
+    # A window wider than the axis is the mean of all of it, and one of
+    # an even width is a centred one.
+    row = np.array([[1.0, 2.0, 4.0, 9.0]])
+    assert np.allclose(tsm._running_mean(row, 99), 4.0)
+    assert np.allclose(tsm._running_mean(row, 2), [[1.5, 7.0 / 3.0, 5.0, 6.5]])
+    print("scale clipping: OK")
+
+
+def test_records_of_a_figure() -> None:
+    """The k-sum check, an inferred sign, and what the files record."""
+    options = tsm.MapOptions(tsm.Units(RE, RE_TAU))
+
+    def law(t):
+        return 1e-3 * np.exp(0.6 * np.asarray(t))
+
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        member = _known_member(root / "m", law, n_t=6)
+        budget = tsm.open_series([member], "twin_ybudget")
+        # Every stored density is checked, not the production alone.
+        tsm.check_k_sum(budget)
+        bad = np.array(budget.members[0].records)
+        bad["T_self_z"] *= 1.01
+        _raises(
+            lambda: tsm.check_k_sum(
+                _series("twin_ybudget", [_member(budget.meta, bad)])
+            ),
+            "marginals of T_self disagree",
+        )
+        # An inferred sign reaches the bands' colours, as a declared one
+        # does: the production is positive throughout.
+        spec = tsm.SeriesSpec("twin_ybudget", "", "", tsm.HISTORY)
+        for declared in (True, False):
+            with mock.patch.object(
+                tsm, "band_colors", wraps=tsm.band_colors
+            ) as colours:
+                tsm.render_history(
+                    budget,
+                    spec,
+                    "h",
+                    root / "h",
+                    options=options,
+                    style=tsm.PlotStyle(dpi=40),
+                    declared_signs=declared,
+                    quiet=True,
+                )
+            families = {c.kwargs["non_negative"] for c in colours.mock_calls}
+            assert families == {not declared}, families
+        out = root / "out"
+        _main(out, [member], "--decorr-k", "--spacetime", "--ylim", "20", "90")
+        with np.load(out / "spacetime_decorr_k/spacetime_decorr_k.npz") as z:
+            assert not z["volume_fac_applied"]
+        with np.load(out / "spacetime_e/spacetime_e.npz") as z:
+            assert z["volume_fac_applied"]
+        for what in ("track", "moments"):
+            path = out / f"spectra_e_x_track/spectra_e_x_{what}.npz"
+            with np.load(path) as z:
+                assert z["ylim"].tolist() == [20.0, 90.0]
+                assert z["volume_fac_applied"]
+        # A frame's name is the stream's, not the selection's.
+        names = set()
+        long = _known_member(root / "long", law, n_t=11)
+        for last in ("3", "10"):
+            _main(
+                out / last,
+                [long],
+                "--frames",
+                "--stride",
+                "3",
+                "--last",
+                last,
+                "--series",
+                "budget_x",
+            )
+            names |= {p.name for p in (out / last / "budget_x").iterdir()}
+        assert sorted(names) == [f"budget_x_{i:02d}.png" for i in (0, 3, 6, 9)]
+    print("records of a figure: OK")
 
 
 def _bands(ax) -> list:
