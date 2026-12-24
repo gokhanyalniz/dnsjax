@@ -1292,7 +1292,7 @@ def _banded_mode_solve(L: Array, U: Array, rhs: Array) -> Array:
     away, ~half this memory-bound solve's HBM traffic).
 
     The split and recombine stay per solve: carrying the field
-    split-real from one solve to the next measured slower (Design notes:
+    split-real from one solve to the next brings no gain (Design notes:
     "No split-real hoist").
     """
     p = L.shape[1]

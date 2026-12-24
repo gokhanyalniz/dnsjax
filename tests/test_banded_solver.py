@@ -276,7 +276,7 @@ def test_pallas_factors_prepadded_to_tiles() -> None:
     stored mode plane is rounded up to whole ``(bm0, bm1)`` Pallas
     tiles at construction (so no solve pads the factors:
     ``from_mode_inner_factors``) and the ``U`` diagonal reciprocated; a CPU
-    run stores the true plane and the plain diagonal (measured: the
+    run stores the true plane and the plain diagonal (why: the
     ``solvers`` Design notes, "Per-backend storage").  Either way
     ``.solve`` takes and returns the true (non-tiling) plane and
     matches the dense reference on its last true mode, adjacent to any
