@@ -142,7 +142,7 @@ inert default, modify after every save and at second order under
 Repository tools: the lab's `test_repo_tools.py` (`lab/scripts/docs/`,
 `refactor/`, `release/`: most refuse a planted fault and pass a sound
 input) and `test_benchmark_tools.py` (`performance/`, `diagnostics/`:
-the verdicts on synthetic records; no solver run).
+the verdicts on synthetic records, the solve profile's stages).
 
 Twin (all in `lab/tests/`): `test_twin_dense.py` (`--only`; every
 diagnostic against NumPy sums), `test_twin_unit.py`,

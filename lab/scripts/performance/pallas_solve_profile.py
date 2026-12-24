@@ -35,7 +35,8 @@ Part B  full ``predict_and_fully_correct`` step time vs the isolated
         Then a **stage-level ``_imm_iteration`` breakdown**, per
         geometry, that sizes the influence-matrix boundary correction
         against the rest of the implicit CN update (assembly GEMMs +
-        banded solves), which runs every corrector iteration too, and
+        banded solves), which runs every corrector iteration too (the
+        stages must compose to the pass they time, or the run ends), and
         the **cnab2 composition** (wall-bounded cnab2 still runs a
         ``2 + c``-apply FFT-free IMM corrector, so its ``FFT RHS`` count
         drops ``2 + c -> 1`` but its IMM count does not).
@@ -103,6 +104,7 @@ from collections import Counter
 from pathlib import Path
 
 import jax
+import numpy as np
 
 from dnsjax.bootstrap import _VALID_PLATFORMS, configure_jax_platform
 from dnsjax.flows.registry import spec_for
@@ -255,6 +257,37 @@ def _imm_apply(geom, s, r, fourier, flow):
         v = s[:3]
         return geom._imm_iteration(v, v, r, r, fourier, flow, s[3:])
     return geom._imm_iteration(s, s, r, r, fourier, flow)
+
+
+def _check_stages(geom, flow, fourier, nonlin, state, out) -> None:
+    """A stage split must compose to the pass it transcribes.
+
+    *out* is what the last stage returns on the intermediates of the
+    ones before it: the velocity's correction and, on a flow that
+    carries slots behind the velocity, their new values.  Both are held
+    against ``_imm_iteration``'s, to round-off through its solves.
+    """
+    want = jax.jit(lambda s, r: _imm_apply(geom, s, r, fourier, flow))(
+        state, nonlin
+    )
+    # A pass returns the new velocity, its correction, the driving and,
+    # on such a flow, the new slots.
+    pairs = [("correction", want[1], out)]
+    if getattr(flow, "n_carried", 0):
+        pairs = [
+            ("correction", want[1], out[0]),
+            ("carried slots", want[3], out[1]),
+        ]
+    worst = 0.0
+    for name, a, b in pairs:
+        a_, b_ = np.asarray(a), np.asarray(b)
+        off = float(np.abs(a_ - b_).max()) / float(np.abs(a_).max())
+        if not off < 1e-9:
+            raise AssertionError(
+                f"the stage split's {name} is {off:.1e} off _imm_iteration's"
+            )
+        worst = max(worst, off)
+    print(f"\n  stage split: _imm_iteration's result to {worst:.1e}")
 
 
 def _ms(sec: float) -> str:
@@ -556,7 +589,6 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
     separate, larger candidate.
     """
     import jax.numpy as jnp
-    import numpy as np
     from jax import shard_map
     from jax.sharding import PartitionSpec as P
 
@@ -828,6 +860,8 @@ def _stages_vp(
         jax.jit(helmholtz_rhs)(state, nonlin, nonlin, pP)
     )
     arb = jax.block_until_ready(hk_solve(R_stack))
+    out = jax.jit(influence_correct)(state, arb)
+    _check_stages(geom, flow, fourier, nonlin, state, out)
 
     t_prhs = bench(poisson_rhs, [(state, nonlin, nonlin)] * reps)
     t_hrhs = bench(helmholtz_rhs, [(state, nonlin, nonlin, pP)] * reps)
@@ -934,6 +968,8 @@ def _stages_vw(
     arb = jax.block_until_ready(hk_solve(R_stack))
     phi_arb, omega_new = arb[0], arb[1]
     v_arb = jax.block_until_ready(lk_solve(phi_arb))
+    out = jax.jit(influence_reconstruct)(state, phi_arb, omega_new, v_arb)
+    _check_stages(geom, flow, fourier, nonlin, state, out)
 
     t_src = bench(source_asm, [(state, nonlin, nonlin)] * reps)
     t_infl = bench(
@@ -1127,6 +1163,8 @@ def _stages_vw_ann(
             phi_arb, omega_new
         )
     )
+    out = jax.jit(influence_reconstruct)(state, phi_arb, omega_new, ur_arb)
+    _check_stages(geom, flow, fourier, nonlin, state, out)
 
     t_bas = bench(basis, [(state, state, nonlin, nonlin)] * reps)
     t_src = bench(source_asm, [b_out] * reps)
@@ -1402,6 +1440,10 @@ def _stages_vw_cyl(
             phi_arb, omega_new
         )
     )
+    out = jax.jit(influence_reconstruct)(
+        velocity, phi_arb, omega_new, ur_arb, phi_arb_pm, om_pm
+    )
+    _check_stages(geom, flow, fourier, nonlin, state, out)
 
     t_bas = bench(basis, [(velocity, nonlin, nonlin)] * reps)
     t_quad = bench(quad_asm, [(carried, state_n, nl)] * reps)

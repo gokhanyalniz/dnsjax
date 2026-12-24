@@ -1,9 +1,9 @@
 r"""The benchmark and diagnostic scripts judge what they measured.
 
-Each case hands the judging part of a script of ``lab/scripts/
-performance/`` or ``diagnostics/`` a synthetic record of a run, sound and
-with each kind of fault, and checks the verdict; no solver runs and
-nothing is timed:
+Each case but the last hands the judging part of a script of
+``lab/scripts/performance/`` or ``diagnostics/`` a synthetic record of a
+run, sound and with each kind of fault, and checks the verdict; no solver
+runs and nothing is timed:
 
 1. **``solver_benchmark``**: an energy or a statistic off, not finite or
    missing fails the single-device parity and with it the exit code.
@@ -23,7 +23,10 @@ nothing is timed:
 7. **``pallas_tiling_diagnostic``** and ``pallas_solve_profile``: a
    failure is expected only where the tile leaves a partial one, and a
    pipe pass counts both its ``Hk`` batches.  Theirs import JAX, hence
-   last.
+   after the others.
+8. **``pallas_solve_profile --cpu-smoke``** runs to its end in a process
+   per geometry and scheme it splits into stages, whose composition it
+   compares with the solver's own pass.
 
 Usage::
 
@@ -37,9 +40,12 @@ import copy
 import io
 import json
 import math
+import os
+import subprocess
 import sys
 import tarfile
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -336,6 +342,28 @@ def test_pallas_scripts() -> None:
 
     assert times(2) == (1.0, 2.0) and times(0) == (1.0, 1.0)
     print("the Pallas scripts: OK")
+
+
+def test_profile_stages() -> None:
+    script = SCRIPTS / "performance" / "pallas_solve_profile.py"
+
+    def run(flags: str) -> tuple[str, int, str]:
+        cmd = [sys.executable, str(script), "--cpu-smoke", *flags.split()]
+        env = {**os.environ, "NPROC": "2"}
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        return flags, r.returncode, r.stdout + r.stderr
+
+    rows = [
+        "--system plane-couette",
+        "--system plane-couette --legacy-imm",
+        "--system pipe",
+        "--system taylor-couette",
+    ]
+    with ThreadPoolExecutor(2) as pool:
+        for flags, code, said in pool.map(run, rows):
+            assert code == 0, f"{flags}: {said[-600:]}"
+            assert "stage split: _imm_iteration's result to" in said, flags
+    print("the solve profile's stages: OK")
 
 
 if __name__ == "__main__":
