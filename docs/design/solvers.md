@@ -1,56 +1,78 @@
 # Banded and dense solves
 
-## Why a Pallas kernel
+## Why a custom kernel
 
 The implicit step is one independent banded system per Fourier mode (size
-$N_y$, half-bandwidth $p$), so the parallelism is across modes: each Pallas
-program walks the sequential sweep along $N_y$ for a tile of modes. JAX cannot
-express a per-lane sequential loop (`vmap(scan)` collapses to a single
-$N_y$-deep batched scan), so the sweep is a Pallas (Triton) kernel. Its two
-`fori_loop` passes read the band one entry at a time by index (`l_ref[i, d]`,
-one value per mode of the tile) and carry the sliding window in registers, so
-no whole-band block is loaded: Triton supports neither a block load of another
-size than a power of two nor value slicing, reversal or a scan over `xs`. The
+$N_y$, half-bandwidth $p$), so the parallelism is across modes: each program
+walks the sequential sweep along $N_y$ for a tile of modes. JAX cannot express
+a per-lane sequential loop (`vmap(scan)` collapses to a single $N_y$-deep
+batched scan), so on a GPU the sweep is a kernel of its own
+(`dnsjax.banded_triton`). Its two loops read the band one entry at a time (one
+value per mode of the tile) and carry the sliding window in registers, so that
+a program holds $p$ rows of the solution at a time and never a whole band. The
 same arithmetic runs in pure JAX as the CPU path, on the stored layout
 (`_banded_solve_mode_inner`), and as the mode-outer reference
 (`_banded_solve_batched`).
 
-## The Pallas mode tile
+## The kernel's compiler
 
-Each program covers `(bm0, bm1)` Fourier modes along `(k_z, k_x)`
-(`solver.pallas_block_m0` / `pallas_block_m1`, powers of two for Triton's block
-loads), filling `bm0 * bm1 * k` SIMD lanes. The default `(2, 32)` is the H100
-tuning. `bm1 = 32` is one warp along the contiguous innermost mode axis
-($k_x$), so a warp's band load coalesces (256 B); a smaller one splits the warp
-across the strided $k_z$ axis. `bm0 = 2` gives four warps per program (`k = 2`)
-to hide the latency of the dependent sweep.
+The kernel is written in Triton and called through `jax-triton`, which compiles
+for NVIDIA and AMD GPUs. Pallas, the kernel language that JAX ships, compiles
+for NVIDIA GPUs alone since JAX 0.12.2 removed its Triton backend. Both build
+on interfaces that may change with any JAX release, hence the cap on JAX's
+version in `pyproject.toml`. Triton has no macOS build, so the tests run the
+kernel's source on NumPy (`tests/_triton_on_numpy.py`) and mark the call in a
+lowered program; on Linux they compile it too, which needs no GPU.
+
+## The kernel's mode tile
+
+Each program covers a tile of $m_z \times m_x$ Fourier modes along
+$(k_z, k_x)$ (`solver.pallas_block_m0`, `solver.pallas_block_m1`, powers of
+two), for the real and the imaginary column at once. The default `(2, 32)` is
+the H100 tuning. $m_x = 32$ is one warp along the contiguous innermost mode
+axis, so a warp's band load coalesces (256 B); a smaller one splits the warp
+across the strided $k_z$ axis. $m_z = 2$ gives four warps per program, a lane
+for each mode and column, to hide the latency of the dependent sweep.
 
 No tile is best for every case: a typical DNS (~1e3-1e4 modes) does not fill an
-H100 whatever the tile. The tuning rule: keep `bm1 >= 32` and the program count
-`cdiv(Nkz, bm0) * cdiv(Nkx, bm1)` at least a few times the number of SMs; a
-smaller tile for few modes, a larger one for a large DNS, each change profiled.
+H100 whatever the tile. The tuning rule: keep $m_x \ge 32$ and the number of
+programs, the tiles of the mode plane, at least a few times the number of the
+GPU's streaming multiprocessors; a smaller tile for few modes, a larger one for
+a large DNS, each change measured
+(`lab/scripts/performance/kernel_ab.py`).
 
 ## The partial-tile miscompile
 
 Where the tile does not divide the mode plane, the common case since
-`Nkz = nz - 1` is odd, the boundary tile is partial and Triton masks its loads.
-On a real GPU that masked path miscompiles: results are corrupted across the
-grid, full-tile programs included, and differently from run to run, for every
-kernel but trivial copies, while interpret mode and the CUDA lowering both
-accept it. Full tiles are always correct at `(2, 32)`, hence the whole-tile
-padding (`_pallas_banded_solve`). The same diagnostic, which bisected kernels
-over tile shapes, found the forward sweep's `y` read back coherently through
-the output ref without the `debug_barrier`, which stays as a cheap guard.
+`Nkz = nz - 1` is odd, the boundary tile is partial and a kernel has to mask
+its loads. With Triton as Pallas called it (up to JAX 0.12.1) that masked path
+was observed to miscompile on an H100: results were corrupted across the grid,
+full-tile programs included, and differently from run to run, for every kernel
+but trivial copies, while the same source was right in Pallas' interpret mode
+and compiled without a complaint. Full tiles were always correct, hence the
+whole-tile padding (`_tiled_solve`), which leaves the kernels no mask to hold.
+The read-back of the first pass through the output array was coherent without
+the `debug_barrier` between the passes, which stays as a cheap guard.
 
 ## No input-output aliasing in the kernel
 
-`input_output_aliases={2: 0}` (aliasing `b` to the output) would be correct,
-since the forward pass writes `y[i]` only after reading `b[i]` and re-reads no
-`b[j]`, and it lowers. It is left out: it saves one allocation and no time (the
-kernel is bound by memory bandwidth), it would add a donation constraint across
-the vmapped `.solve` paths and the multi-device sharding, and XLA probably
-reuses the dead `b` already. Worth trying if a GPU profile shows a gain in peak
-memory.
+Writing the solution over the right-hand side would be correct, since the first
+pass writes a row only after reading it and reads no other. It is left out: it
+saves one allocation and no time (the kernel is bound by memory bandwidth), it
+would add a donation constraint across the `.solve` paths and the multi-device
+sharding, and XLA probably reuses the dead right-hand side already. Worth
+trying if a GPU profile shows a gain in peak memory.
+
+## Differentiating the kernel
+
+JAX sees the kernel as opaque. `lax.custom_linear_solve` is told the operator
+as a product with the stored factors, $A x = L(Ux)$, the solve and the solve
+with $A^T$; forward mode, reverse mode, their compositions and the derivatives
+with respect to the factors all follow from differentiating the product. The
+reverse rule alone, written out as a `jax.custom_vjp` (rejected), would refuse
+forward mode and second derivatives, and would need the chain rule of the
+stored reciprocal by hand. A solve that is not differentiated runs one kernel
+call either way.
 
 ## Element growth of the no-pivot factors
 
@@ -131,11 +153,11 @@ With the in-place sweep below, the trimmed factors take the estimate of
 Poiseuille flow at `1280 x 385 x 384`, and from 68.3 to 51.2 GiB for the pipe
 at 1280 axial, 192 radial and 384 azimuthal points.
 
-The kernel path stores the factors whole: its loop has not been measured on a
-trimmed band. `lab/scripts/performance/trimmed_kernel_ab.py` holds a kernel
-that reads one, and measures it. Compiled for an NVIDIA H100, that kernel takes
-30 to 37 % off the step's arguments and leaves its temporaries as they are,
-which says nothing about its speed.
+The kernel path stores the factors whole. The kernel reads trimmed ones too
+(`solvers._TRIM_KERNEL_FACTORS`), at the price of four loops for two, and
+`lab/scripts/performance/kernel_ab.py` measures both. Compiled for an NVIDIA
+H100, trimmed factors take 30 to 37 % off the step's arguments and leave its
+temporaries as they are, which says nothing about its speed.
 
 ## The CPU sweep works in place
 
@@ -175,7 +197,7 @@ full, 17 fields more of temporaries on Taylor-Couette and the pipe at
 
 Around each solve of the kernel the split into real and imaginary parts and the
 recombination are needed: JAX has no zero-copy complex-to-real bitcast, and the
-f64 Triton kernel takes no `c128`. Some look redundant *between* two solves
+kernel takes no `c128`. Some look redundant *between* two solves
 (`Hk_op.solve` recombines, the caller combines linearly, `Lk_op.solve` splits
 again), and XLA does not remove them. Carrying the field split-real across that
 chain (rejected) saves two passes over one field and brings no gain in the CPU
@@ -200,13 +222,12 @@ The CPU branch stores neither and does not need the barrier, also in the jitted
 `set_dt` rebuild, the one place where the factorization and the storage compile
 together.
 
-## The one remaining IMM transpose
+## The families in the kernel's grid
 
-For the stacked `Hk` solve (`L.ndim == 5`, `component_axis=1`), `out_axes=1`
-makes XLA emit one transpose $(C, N, \ldots) \to (N, C, \ldots)$ of the
-recombined result (seen in the optimized H100 program). It is the only one that
-the y-leading layout leaves: it replaces the three larger transposes of the
-`D1`/`D2` products (a corrector step's optimized program holds 177 transposes
-instead of 252), and `component_axis=0` would bring those back. Removing it
-means folding the three components into the kernel's $(k_z, k_x)$ batch:
-deferred.
+The components of a stacked solve are the first axis of the kernel's grid, a
+program each, and the kernel strides over them wherever the component axis
+sits. Mapping a one-component kernel over them with `jax.vmap` (rejected) needs
+the result in the caller's layout, and for the y-leading one
+(`component_axis=1`) XLA then transposes it after every solve: 31 transposes in
+the pipe's optimized H100 step at `128 x 64 x 128` instead of 15, moving 940
+MiB instead of 686.

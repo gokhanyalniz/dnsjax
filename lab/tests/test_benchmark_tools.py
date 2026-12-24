@@ -17,12 +17,12 @@ runs and nothing is timed:
 4. **``memory_watch``**: a node never seen idle has no base to measure a
    run against.
 5. **``grad_probe``**: only a dynamic corrector may refuse reverse mode,
-   and a gradient must match its central difference.
+   and a derivative must match its central difference.
 6. **``snapshot_holes``**: an archive whose JSON members lie in a hole is
    still scanned, and says which.
-7. **``pallas_tiling_diagnostic``** and ``pallas_solve_profile``: a
-   failure is expected only where the tile leaves a partial one, and a
-   pipe pass counts both its ``Hk`` batches.  Theirs import JAX, hence
+7. **``kernel_ab``**: what an arm's name sets, and the fastest arm of a
+   table, among those timed on every solve.  **``pallas_solve_profile``**:
+   a pipe pass counts both its ``Hk`` batches; it imports JAX, hence
    after the others.
 8. **``pallas_solve_profile --cpu-smoke``** runs to its end in a process
    per geometry and scheme it splits into stages, whose composition it
@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import csv
 import io
 import json
 import math
@@ -241,22 +242,35 @@ def test_grad_probe() -> None:
     walled = ("plane-couette", "iterative-cn", 0, "pallas", None)
     fixed = ("plane-couette", "iterative-cn", 3, "pallas", None)
     free = ("kolmogorov", "cnab2", 0, None, None)
-    good = {"jvp": "ok", "grad": "ok", "fd": 1.0, "ad": 1.0, "rel": 1e-9}
-    refused = {"jvp": "ok", "grad": "ValueError: ... lax.while_loop ..."}
+    good = dict.fromkeys(grad_probe.MODES, "ok")
+    good |= {f"{mode}_rel": 1e-9 for mode in grad_probe.MODES}
+    loop = "ValueError: ... lax.while_loop ..."
+    refused = good | {"grad": loop, "second": loop}
     for row in (walled, fixed, free):
         assert grad_probe.fault(row, good) is None
     assert grad_probe.fault(walled, refused) is None
-    assert "reverse" in grad_probe.fault(fixed, refused)
-    assert "reverse" in grad_probe.fault(free, refused)
-    assert "reverse" in grad_probe.fault(walled, good | {"grad": "crash"})
-    assert "forward" in grad_probe.fault(walled, refused | {"jvp": "crash"})
-    for rel in (1e-3, NAN):
-        assert "difference" in grad_probe.fault(fixed, good | {"rel": rel})
+    for row in (fixed, free):
+        assert "reverse" in grad_probe.fault(row, refused)
+    for mode, name in grad_probe.MODES.items():
+        assert name in grad_probe.fault(walled, refused | {mode: "crash"})
+        assert name in grad_probe.fault(fixed, good | {mode: loop})
+        for rel in (1e-3, NAN):
+            said = grad_probe.fault(fixed, good | {f"{mode}_rel": rel})
+            assert name in said and "difference" in said
     row = "plane-couette / iterative-cn"
-    for rec, code in ((good, 0), (good | {"rel": 0.5}, 1)):
+    for rec, code in ((good, 0), (good | {"batch_rel": 0.5}, 1)):
         with mock.patch.object(grad_probe, "spawn", lambda *a, r=rec: r):
             got, said = _main(grad_probe)
         assert got == code and row in said, said
+    cost = {
+        f"{k}{u}": 2.0 for k in ("value", "jvp", "grad") for u in ("", "_mib")
+    }
+    crash = dict.fromkeys(grad_probe.MODES, "crash: x")
+    for rec, code in ((cost, 0), (crash, 1)):
+        with mock.patch.object(grad_probe, "spawn", lambda *a, r=rec: r):
+            got, said = _main(grad_probe, "--cost", "8", "9", "8")
+        assert got == code and row in said, said
+        assert "dynamic" not in said, said
     print("grad_probe: OK")
 
 
@@ -312,28 +326,38 @@ def test_snapshot_holes() -> None:
     print("snapshot_holes: OK")
 
 
-def test_pallas_scripts() -> None:
+def test_kernel_scripts() -> None:
+    import kernel_ab
     import pallas_solve_profile as profile
-    import pallas_tiling_diagnostic as tiling
 
-    for tile, plane, partial in (
-        ((1, 1), (5, 40), False),
-        ((1, 32), (5, 40), True),
-        ((2, 32), (4, 64), False),
-        ((2, 2), (5, 40), True),
-    ):
-        for probe in ("bcast_none", "full"):
-            expected = tiling._expected_fail(probe, plane, tile)
-            assert expected == (partial and probe != "full"), (probe, tile)
-    none = dict.fromkeys(tiling.PROBES, 0)
-    one = none | {"bcast_none": 1}
-    for xfails, regs, code, text in (
-        (one, none, 0, "XFAIL: the partial-tile"),
-        (none, none, 0, "No probe reproduced"),
-        (none, one, 1, "REGRESSION (1)"),
-    ):
-        got, said = _said(tiling._summary, xfails, regs, none, "x", False)
-        assert got == code and text in said, said
+    arm = kernel_ab.parse_arm("triton:4x64:w8:trimmed")
+    assert (arm.tile, arm.warps, arm.trimmed) == ((4, 64), 8, True)
+    assert arm.per_lane == 2 and kernel_ab.parse_arm("triton").per_lane == 1
+    for name in ("cuda", "triton:4", "triton:fast", "pallas:w2"):
+        try:
+            kernel_ab.parse_arm(name)
+        except SystemExit:
+            continue
+        raise AssertionError(f"{name} was taken")
+    # Quickest on one solve but wrong on the other, against one that is
+    # quicker over both, a slower one, and a step row to ignore.
+    rows = (
+        ("Lk_op", "half", "ok", 0.1), ("Hk_op", "half", "wrong", ""),
+        ("Lk_op", "best", "ok", 0.8), ("Hk_op", "best", "ok", 1.1),
+        ("Lk_op", "slow", "ok", 1.0), ("Hk_op", "slow", "ok", 1.0),
+        ("step", "slow", "ok", 0.1),
+    )  # fmt: skip
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / "sweep.csv"
+        with path.open("w", newline="") as f:
+            writer = csv.DictWriter(f, kernel_ab.FIELDS, restval="same")
+            writer.writeheader()
+            for quantity, name, status, ratio in rows:
+                writer.writerow(
+                    {"quantity": quantity, "arm": name, "status": status}
+                    | {"ratio": ratio}
+                )
+        assert kernel_ab.pick(path) == "best"
 
     def times(n_carried: int) -> tuple[float, float]:
         flow = SimpleNamespace(n_carried=n_carried, Lk_op=1, Hk_op=1)
@@ -341,7 +365,7 @@ def test_pallas_scripts() -> None:
             return profile._solve_times(flow, [0], [0])
 
     assert times(2) == (1.0, 2.0) and times(0) == (1.0, 1.0)
-    print("the Pallas scripts: OK")
+    print("the kernel scripts: OK")
 
 
 def test_profile_stages() -> None:

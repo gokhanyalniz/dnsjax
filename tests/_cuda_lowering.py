@@ -3,29 +3,26 @@ r"""The as-run time step lowers for ``cuda``, without a GPU.
 The runner both suites' ``test_cuda_lowering.py`` share; each script
 lists its own cases and calls :func:`cli`.
 
-A CPU run never traces what a GPU run steps through: the Pallas banded
-kernel (``solvers._kernel_path``), its whole-tile factor storage and the
+A CPU run never traces what a GPU run steps through: the banded solve's
+kernel (``solvers._kernel``), its whole-tile factor storage and the
 dense wall-normal matvec that ``solver.wall_normal_matvec = "auto"``
 picks there.  This lowers the step program a run calls, with the
 ``fourier`` and ``flow`` singletons as arguments, to StableHLO for
-``cuda`` with every one of those chosen, the Triton kernels compiled to
-their GPU form on the way.  Per case, scheme and mesh, the plain and the
-measured step must both lower and hold the case's number of Triton
-kernels.  An
-operation that JAX cannot lower for the platform, a kernel the Triton
-lowering refuses and a sharding that does not type-check on the Explicit
-mesh each fail here.  Nothing is compiled past StableHLO or executed, so
-XLA's own GPU passes, the kernels' numerics (``test_banded_solver.py``)
-and speed stay outside its reach.
+``cuda`` with every one of those chosen, the kernels compiled to
+their GPU form on the way where Triton is installed (Linux).  Per case,
+scheme and mesh, the plain and the measured step must both lower and hold
+the case's number of kernel calls.  An operation that JAX cannot lower for
+the platform, a kernel that its compiler refuses and a sharding that does
+not type-check on the Explicit mesh each fail here.  Nothing is compiled
+past StableHLO or executed, so XLA's own GPU passes, the kernels' numerics
+(``test_banded_kernels.py``) and speed stay outside its reach.
 
 How a machine without a GPU lowers for one: the devices are forced host
-devices, on which the setup runs, its solves through the kernel in
-interpret mode (``solvers._force_interpret``); the lowering then takes
-abstract arguments on an abstract H100 mesh of the same shape, as the
-kernel's own lowering checks do (``test_banded_solver.py``, "cuda
-lowering without a GPU").  ``jax.debug.print`` is replaced by a no-op
-for the lowering: its host callback needs a live client of the target
-platform.
+devices, on which the setup runs, its solves through the kernel's source
+on the CPU; the lowering then takes abstract arguments on an abstract H100
+mesh of the same shape (both: ``_gpu_kernels.py``).  ``jax.debug.print``
+is replaced by a no-op for the lowering: its host callback needs a live
+client of the target platform.
 
 Each combination needs its own process: the parameter singletons, the
 mesh and the stored factors are fixed at import.  A case is the system
@@ -43,12 +40,13 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
+import _gpu_kernels
 from _live import report
 
 SCHEMES = ("iterative-cn", "cnab2")
 MESHES = ((1, 1), (2, 2))
-#: The custom-call target of a Triton kernel in the lowered text.
-KERNEL = "@__gpu$xla.gpu.triton"
+#: The kernel a run takes by default.
+KERNEL = "triton"
 
 
 def _worker(case: dict, system: str, scheme: str, mesh: tuple) -> None:
@@ -83,27 +81,20 @@ def _worker(case: dict, system: str, scheme: str, mesh: tuple) -> None:
     import jax.numpy as jnp
     from jax.sharding import NamedSharding, PartitionSpec
 
-    import dnsjax.solvers as solvers_mod
     from dnsjax.flows.registry import spec_for
     from dnsjax.sharding import sharding
 
     jax.debug.print = lambda *args, **kwargs: None
     # Before the flow is built: the kernel path fixes how the factors are
     # stored.
-    solvers_mod._force_kernel_path = True
-    solvers_mod._force_interpret = True
     spec = spec_for(system)
-    mod = importlib.import_module(spec.flow_module)
-    state = getattr(mod, "to_solver_basis", lambda s: s)(mod.init_state())
-    solvers_mod._force_interpret = False
+    with _gpu_kernels.executing(KERNEL):
+        mod = importlib.import_module(spec.flow_module)
+        state = getattr(mod, "to_solver_basis", lambda s: s)(mod.init_state())
+        jax.block_until_ready(state)
 
-    gpu_mesh = jax.sharding.AbstractMesh(
-        (np0, np1),
-        sharding.mesh.axis_names,
-        axis_types=(jax.sharding.AxisType.Explicit,) * 2,
-        abstract_device=jax.sharding.AbstractDevice(
-            device_kind="NVIDIA H100", num_cores=None, platform="cuda"
-        ),
+    gpu_mesh = _gpu_kernels.abstract_gpu_mesh(
+        (np0, np1), sharding.mesh.axis_names
     )
 
     def abstract(leaf):
@@ -141,7 +132,10 @@ def _worker(case: dict, system: str, scheme: str, mesh: tuple) -> None:
         )
         sharding.mesh = gpu_mesh
         try:
-            with jax.sharding.use_abstract_mesh(gpu_mesh):
+            with (
+                _gpu_kernels.lowering(KERNEL),
+                jax.sharding.use_abstract_mesh(gpu_mesh),
+            ):
                 text = (
                     cells[f"_{name}{suffix}_jit"]
                     .trace(*args)
@@ -150,12 +144,12 @@ def _worker(case: dict, system: str, scheme: str, mesh: tuple) -> None:
                 )
         finally:
             sharding.mesh = host_mesh
-        kernels = text.count(KERNEL)
+        kernels = text.count(f"@{_gpu_kernels.KERNELS[KERNEL]}")
         # Each corrector pass, the predictor's own included, solves every
         # system by the kernel: one that fell back would leave fewer.
         want = case["kernels"] * (2 if scheme == "cnab2" else 1)
         assert kernels == want, (
-            f"{name}{suffix}: {kernels} Triton kernels, not {want}"
+            f"{name}{suffix}: {kernels} kernel calls, not {want}"
         )
         ffts = len(re.findall(r"= \"?stablehlo\.fft\b", text))
         print(f"RESULT {name}{suffix}: {kernels} kernels, {ffts} FFTs")

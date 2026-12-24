@@ -19,15 +19,18 @@ automatic differentiation, and the gradient is right.
   step taken with ``corrector_iterations`` well above what the dynamic
   corrector used reproduces the dynamic stepper's state to a tight
   ``corrector_tolerance`` (``1e-12``).
-- **``solver.pallas_kernel`` selects the sweep.**
-  :func:`dnsjax.solvers._kernel_path` must honour all three states, and
-  the trace-only ``_force_kernel_path`` override must still win.
+- **A step solved by the GPU kernel has the same derivatives.**  Forward
+  mode, reverse mode, a second derivative and a batch of directions of
+  two whole steps, for plane Couette flow and the pipe, against the
+  portable sweep's.  On a CPU the kernel's own source runs
+  (``_gpu_kernels.py``).
+- **``solver.gpu_kernel`` selects the sweep.**
+  :func:`dnsjax.solvers._kernel` must honour every state of it, and the
+  trace-only ``_force_kernel`` override must still win.
 
-The banded solve's own adjoint -- the transposed Pallas sweep, the
-kernel's ``custom_vjp`` against the portable sweep's autodiff, and the
-finite differences on the operator cotangents including the
-reciprocated diagonal slot -- is a property of the solver and is pinned
-in ``tests/test_banded_solver.py`` instead.
+The derivatives of one solve, for the operator's factors as well as the
+right-hand side, are a property of the solver:
+``tests/test_banded_solver.py`` and ``tests/test_banded_kernels.py``.
 
 Each row runs in its own subprocess: the parameter singletons and the
 jitted steppers capture their configuration at import and trace time::
@@ -41,6 +44,7 @@ from __future__ import annotations
 import argparse
 import sys
 
+import _gpu_kernels
 from _live import report, run_live
 from _one_device import configure
 
@@ -83,10 +87,16 @@ GRAD_ROWS = (
     ("grad-plane-couette-cnab2", "plane-couette", "cnab2"),
     ("grad-pipe-icn", "pipe", "iterative-cn"),
 )
+#: ``(name, system, kernel)`` of the rows through a GPU kernel.
+KERNEL_ROWS = tuple(
+    (f"{kernel}-{system}", system, kernel)
+    for kernel in _gpu_kernels.KERNELS
+    for system in ("plane-couette", "pipe")
+)
 OTHER_ROWS = (
     "dynamic-corrector-refused",
     "fixed-matches-dynamic",
-    "kernel-path-selection",
+    "kernel-selection",
 )
 
 
@@ -170,16 +180,13 @@ def _check_grad(system: str, scheme: str) -> None:
     energy = _energy_after_steps(mod, scheme)
     s0 = _initial_state()
     g = jax.grad(energy)(s0)
-    direction = jax.random.normal(
-        jax.random.key(0), s0.shape, dtype=jnp.float64
-    ).astype(s0.dtype)
+    direction = jax.random.normal(jax.random.key(0), s0.shape, s0.dtype)
     eps = 1e-6
     fd = float(energy(s0 + eps * direction) - energy(s0 - eps * direction))
     fd /= 2 * eps
-    # jax.grad of a real-valued function of a complex input returns the
-    # conjugate cotangent, so the directional derivative is
-    # Re<conj(g), d>.
-    ad = float(jnp.real(jnp.sum(jnp.conj(g) * direction)))
+    # For a real-valued function of a complex input jax.grad returns
+    # df/dx - i df/dy, so the derivative along d is Re(sum(g d)).
+    ad = float(jnp.real(jnp.sum(g * direction)))
     _, tangent = jax.jvp(energy, (s0,), (direction,))
     forward = float(tangent)
     rel = abs(fd - ad) / max(abs(fd), 1e-300)
@@ -286,42 +293,101 @@ def _check_fixed_matches_dynamic() -> None:
     )
 
 
-def _check_kernel_path() -> None:
-    """``solver.pallas_kernel`` decides the sweep; the test override wins."""
-    _configure("plane-couette", "iterative-cn", 0)
+def _check_kernel_steps(system: str, kernel: str) -> None:
+    """Every derivative of two steps through *kernel*: the portable one."""
+    import contextlib
+    import importlib
+
+    _configure(system, "iterative-cn", N_FIXED)
 
     import jax
+    import jax.numpy as jnp
 
     import dnsjax.solvers as solvers_mod
     from dnsjax.parameters import params
 
-    assert jax.default_backend() != "gpu", "this row assumes a CPU backend"
+    s0 = _initial_state()
+    several = jax.random.normal(jax.random.key(0), (3, *s0.shape), s0.dtype)
+    results = []
+    for path in (contextlib.nullcontext(), _gpu_kernels.executing(kernel)):
+        # The operators are stored for the sweep that reads them, so each
+        # path builds the flow, and traces its steps, anew.
+        with path:
+            name = FLOW_MODULES[system]
+            sys.modules.pop(name, None)
+            mod = importlib.import_module(name)
+            energy = _energy_after_steps(mod, "iterative-cn")
+
+            def along(d, f=energy):
+                return jax.jvp(f, (s0,), (d,))[1]
+
+            def twice(d, f=energy):
+                return jax.jvp(jax.grad(f), (s0,), (d,))[1]
+
+            results.append(
+                {
+                    "value": energy(s0),
+                    "reverse": jax.grad(energy)(s0),
+                    "forward": along(several[0]),
+                    "second": twice(several[0]),
+                    "batch": jax.vmap(along)(several),
+                }
+            )
+            # The kernel's storage is padded to whole tiles.
+            tile = params.solver.pallas_block_m1
+            padded = mod.flow.Lk_op.L.shape[-1] % tile == 0
+            assert padded == bool(solvers_mod._kernel())
+    portable, ours = results
+    assert ours["batch"].shape == (3,)
+    for what, want in portable.items():
+        assert ours[what].dtype == want.dtype, (what, ours[what].dtype)
+        off = float(jnp.max(jnp.abs(ours[what] - want)))
+        rel = off / float(jnp.max(jnp.abs(want)))
+        assert rel < MODES_RTOL, f"{system}/{kernel}, {what}: off by {rel:.1e}"
+        print(f"{system}/{kernel}: {what} right to {rel:.1e}")
+
+
+def _check_kernel_choice() -> None:
+    """``solver.gpu_kernel`` decides the sweep; the test override wins."""
+    _configure("plane-couette", "iterative-cn", 0)
+
+    import dnsjax.solvers as solvers_mod
+    from dnsjax.parameters import params
+
     try:
-        assert not solvers_mod._kernel_path(), "unset should follow the CPU"
-        params.solver.pallas_kernel = True
-        assert solvers_mod._kernel_path(), "true should force the kernel"
-        params.solver.pallas_kernel = False
-        assert not solvers_mod._kernel_path(), "false should forbid it"
-        solvers_mod._force_kernel_path = True
-        assert solvers_mod._kernel_path(), (
+        for platform, kernel, runs in (
+            ("cpu", None, None),
+            ("tpu", None, None),
+            ("cuda", None, "triton"),
+            ("rocm", None, "triton"),
+            ("rocm", "triton", "triton"),
+            ("cuda", "none", None),
+        ):
+            params.dist.platform = platform
+            params.solver.gpu_kernel = kernel
+            assert solvers_mod._kernel() == runs, (platform, kernel)
+        solvers_mod._force_kernel = "triton"
+        assert solvers_mod._kernel() == "triton", (
             "the trace-only override must still win over the parameter, "
             "or the CUDA-lowering guards cannot reach the kernel"
         )
     finally:
-        solvers_mod._force_kernel_path = False
-        params.solver.pallas_kernel = None
-    print("_kernel_path: unset/true/false and the override all honoured")
+        solvers_mod._force_kernel = None
+        params.solver.gpu_kernel = None
+        params.dist.platform = "cpu"
+    print("_kernel: every platform, choice and the override honoured")
 
 
 WORKERS = {
     "dynamic-corrector-refused": _check_dynamic_refused,
     "fixed-matches-dynamic": _check_fixed_matches_dynamic,
-    "kernel-path-selection": _check_kernel_path,
+    "kernel-selection": _check_kernel_choice,
 }
 
 
 def main() -> None:
-    names = [name for name, _, _ in GRAD_ROWS] + list(OTHER_ROWS)
+    names = [name for name, _, _ in GRAD_ROWS + KERNEL_ROWS]
+    names += OTHER_ROWS
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", choices=names, default=None)
     parser.add_argument(
@@ -334,13 +400,17 @@ def main() -> None:
             if name == args.worker:
                 _check_grad(system, scheme)
                 return
+        for name, system, kernel in KERNEL_ROWS:
+            if name == args.worker:
+                _check_kernel_steps(system, kernel)
+                return
         WORKERS[args.worker]()
         return
 
     print(
         "Autodiff guards: offline, 1 forced CPU device per row "
-        "(the banded solve's own adjoint lives in "
-        "tests/test_banded_solver.py).",
+        "(one solve's derivatives: tests/test_banded_solver.py, "
+        "tests/test_banded_kernels.py).",
         flush=True,
     )
     selected = [n for n in names if not args.only or args.only in n]

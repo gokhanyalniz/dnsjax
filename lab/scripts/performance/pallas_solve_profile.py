@@ -335,7 +335,7 @@ def _hk_batches(flow) -> int:
 def _part_a_cpu(op, sharding, reps: int) -> None:
     r"""CPU arm of Part A: one ``Lk`` solve and its bandwidth.
 
-    A CPU run never reaches ``pallas_call``: its sweep
+    A CPU run never reaches the GPU kernel: its sweep
     (:func:`~dnsjax.solvers._banded_solve_mode_inner`) reads the trimmed
     factors and works on the complex field in place, so the solve has no
     pieces to time apart.
@@ -374,7 +374,7 @@ def _part_a(flow, sharding, reps: int, hbm: tuple[float | None, str]) -> None:
 
     from dnsjax.solvers import (
         PerModeBandedPallasOperator,
-        _pallas_banded_solve,
+        _tiled_solve,
     )
 
     op = flow.Lk_op
@@ -416,7 +416,7 @@ def _part_a(flow, sharding, reps: int, hbm: tuple[float | None, str]) -> None:
         return type(op)(L=L_, U=U_).solve(z)
 
     def _kern(L_, U_, b):
-        return _pallas_banded_solve(L_, U_, b, p)
+        return _tiled_solve((L_[None], U_[None]), b[None], 0)[0]
 
     t_full = bench(_full, [(L, U, z) for z in zs])
     t_kern = bench(_kern, [(L, U, b) for b in bs])
@@ -442,7 +442,7 @@ def _part_a(flow, sharding, reps: int, hbm: tuple[float | None, str]) -> None:
         f"{_bw(full_bytes, t_full)}"
     )
     print(
-        f"  kernel _pallas_banded_solve   {_ms(t_kern)}   "
+        f"  kernel _tiled_solve           {_ms(t_kern)}   "
         f"{_bw(kern_bytes, t_kern)}   {_pct(t_kern)}"
     )
     print(
@@ -575,7 +575,7 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
     ``flow`` as one; closing over them folds stages away -- see
     :func:`_part_a_cpu`), and are timed as one jit region each.  The
     hoisted arm is one ``shard_map`` region built from the solver's own
-    :func:`_pallas_banded_solve`, so it
+    :func:`~dnsjax.solvers._tiled_solve`, so it
     cannot drift from the shipped body, and its output must match the
     shipped arm's to ``rtol = 1e-12`` (not bit for bit: the fidelity
     gate below) -- a representation change that moves a value beyond
@@ -594,9 +594,8 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
 
     from dnsjax.solvers import (
         PerModeBandedPallasOperator,
-        _family_axis,
-        _kernel_path,
-        _pallas_banded_solve,
+        _kernel,
+        _tiled_solve,
     )
 
     print("\n" + "-" * 72)
@@ -607,7 +606,7 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
     if not isinstance(hk, PerModeBandedPallasOperator):
         print(f"  needs the pallas backend; got {type(hk).__name__}.")
         return
-    if not _kernel_path():
+    if not _kernel():
         print("  the kernel's only: the CPU sweep takes the complex field.")
         return
 
@@ -619,8 +618,6 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
     nc = _hk_components(hk)
     N = lk.L.shape[0]
     Nkz, Nkx = sharding.nz_spec, sharding.nx_spec
-    p_h = hk.L.shape[-3]
-    p_l = lk.L.shape[-3]
     shape = (nc, N, Nkz, Nkx) if ca == 0 else (N, nc, Nkz, Nkx)
     print(
         f"  chain: Hk.solve({shape}, component_axis={ca}) -> "
@@ -651,29 +648,24 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
         src = _mid(phi, om, w_)
         return PerModeBandedPallasOperator(L=lL_, U=lU_).solve(src), om
 
-    # The kernel's own layout: mode-inner, re/im on axis 1.
+    # The kernel's own layout: re/im right before the mode plane.
     def to_split(z):
-        return jnp.stack([z.real, z.imag], axis=1)
+        return jnp.stack([z.real, z.imag], axis=-3)
 
     def from_split(x):
-        return jax.lax.complex(x[:, 0], x[:, 1])
+        return jax.lax.complex(x[..., 0, :, :], x[..., 1, :, :])
 
     def _hoisted(hL_, hU_, lL_, lU_, R_, w_):
         def _local(hL_l, hU_l, lL_l, lU_l, R_l, w_l):
-            # Component-leading for the vmap, then split once.
-            R_c = R_l if ca == 0 else jnp.moveaxis(R_l, 1, 0)
-            bs = jax.vmap(to_split)(R_c)
-            stacked = hL_l.ndim == 5
-            fa = _family_axis()
-            in_ax = (fa, fa, 0, None) if stacked else (None, None, 0, None)
-            xs = jax.vmap(_pallas_banded_solve, in_axes=in_ax)(
-                hL_l, hU_l, bs, p_h
-            )
+            if hL_l.ndim == 4:
+                hL_l, hU_l = hL_l[None], hU_l[None]
+            xs = _tiled_solve((hL_l, hU_l), to_split(R_l), ca)
+            phi, om = (xs[0], xs[1]) if ca == 0 else (xs[:, 0], xs[:, 1])
             # ... the map runs *in* the split representation ...
-            src_s = _mid(xs[0], xs[1], w_l[:, None])
-            y = _pallas_banded_solve(lL_l, lU_l, src_s, p_l)
+            src_s = _mid(phi, om, w_l[:, None])
+            y = _tiled_solve((lL_l[None], lU_l[None]), src_s[None], 0)[0]
             # ... and only the two outputs recombine.
-            return from_split(y), from_split(xs[1])
+            return from_split(y), from_split(om)
 
         fspec_h = P(*(None,) * (hL_.ndim - 2), sharding.a0, sharding.a1)
         fspec_l = P(*(None,) * (lL_.ndim - 2), sharding.a0, sharding.a1)
@@ -2245,7 +2237,7 @@ def main() -> None:
     if not gpu:
         print(
             "CPU backend: profiling the CPU solve path (the pure-JAX "
-            "sweep;\n``pallas_call`` is never reached here).  These "
+            "sweep;\nthe GPU kernel is never reached here).  These "
             "timings do not stand in\nfor GPU ones -- launch on the "
             "cluster for those.\n"
         )

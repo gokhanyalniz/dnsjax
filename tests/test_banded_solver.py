@@ -1,22 +1,24 @@
-"""Unit tests for the geometry-independent linear solvers.
+"""Unit tests for the geometry-independent banded solver.
 
-Pallas banded backend (``PerModeBandedPallasOperator``):
+What the CPU runs, and what every backend sets up.  The GPU kernels, the
+solve and its derivatives through them included, are
+``test_banded_kernels.py``'s.
 
-1. Pure-JAX banded-sweep path vs dense over an ``fd_order`` sweep,
-   real + complex RHS, single + stacked operators (built via
-   ``from_banded_factors`` into the mode-inner layout); Pallas
-   interpret-mode parity vs the pure-JAX sweep ``_banded_solve_batched``
-   (factors from ``_mode_inner_factors``), and vs dense for stacked
-   operators (item 6).
-2. The interpret-parity test sweeps two mode-plane sizes so the
-   ``(bm0, bm1)`` tile does *not* divide the plane, exercising the
-   kernel's pad-to-whole-tiles path (pad/crop checked against the
-   mode-outer pure-JAX sweep ``_banded_solve_batched``).
-3. ``test_pallas_cuda_lowering``: compile-only guard (no GPU needed)
-   -- lowers the mode-tiled kernel for ``cuda`` and asserts a Triton
-   custom call, catching the f64-TMA / non-power-of-two /
-   value-slice lowering regressions and the padded-plane lowering at
-   IR generation.
+1. The banded operator against ``np.linalg.solve`` over a sweep of
+   half-bandwidths, real and complex right-hand sides, single and stacked
+   (``test_banded_matches_dense``, ``test_stacked_operators``).
+2. The two portable sweeps, mode-inner (what the CPU runs) and
+   mode-outer, against each other, and their gradients, which JAX takes
+   through each one's own loop
+   (``test_portable_sweeps_differentiate_alike``).
+3. The stored factors: whole tiles and a reciprocated diagonal on the
+   kernel path, the true plane and a plain diagonal on a CPU
+   (``test_factors_prepadded_to_tiles``); a CPU drops the factors'
+   structural zeros and nothing else, for finite-difference and full
+   bands, and the unchecked rebuild repeats it (``test_trimmed_factors``);
+   a stacked CPU solve makes no factor-shaped copy
+   (``test_stacked_cpu_solve_copies_no_factor``, the guard on the CPU
+   family axis).
 4. ``_build_pallas_operator``: a healthy operator builds and solves;
    a no-pivot breakdown or genuine element growth hard-errors; an
    above-tolerance residual with benign growth prints the
@@ -26,36 +28,7 @@ Pallas banded backend (``PerModeBandedPallasOperator``):
    NumPy's (the residual on perturbed factors, where it is far above
    round-off).  Where growth can occur at all: a scan of the operators'
    one shift, over the CGL and tanh grids.
-5. The reverse-mode rule: the transposed sweep solves `$A^T x = b$`
-   (``test_pallas_transpose_identity``); the ``custom_vjp`` matches
-   the portable sweep's own autodiff in all three cotangents, with
-   finite differences on an in-band slot of each factor and on the
-   reciprocated diagonal (``test_pallas_adjoint_matches_portable_sweep``
-   -- the portable :func:`_banded_solve_batched` is the independent
-   reference, so it must never be routed through the rule); and the
-   adjoint composes inside ``.solve``'s ``shard_map``
-   (``test_pallas_adjoint_composes_in_solve``).
-6. Stacked operators solve on both paths, whose stored family axes
-   differ (``test_pallas_stacked_operators``), and a stacked CPU solve
-   makes no factor-shaped copy (``test_stacked_cpu_solve_copies_no_factor``,
-   the guard on the CPU family axis).
-7. The CPU storage drops the factors' structural zeros and nothing
-   else, for finite-difference and full bands, and the unchecked
-   rebuild repeats it (``test_trimmed_factors``).
 
-The interpret/lowering tests call ``_pallas_banded_solve`` directly
-with local, uncommitted factors (``_mode_inner_factors``; in
-production the kernel runs only inside the ``.solve`` shard_map
-region, where arrays are local by construction) and clear the
-Explicit mesh (``jax.set_mesh(None)``): in interpret mode only, the
-kernel's indexed ref stores discharge to a sharding-checked
-``dynamic_update_slice``, which rejects the ``{Explicit}`` vs ``{}``
-sharding pair under that mesh.  The real Triton path lowers the store
-natively (no discharge), and the mesh here is a trivial 1-device one,
-so clearing it leaves the numerics unchanged.  Real-GPU execution and
-perf (tile tuning) are outside this suite: they are what the lab's
-``lab/scripts/performance/solver_benchmark.py`` and
-``pallas_solve_profile.py`` measure on a GPU node.
 Multi-device solve coverage (per-shard factor padding on a
 (2, 2) mesh) lives in ``test_banded_solver_sharded.py``.
 
@@ -73,7 +46,6 @@ import sys
 # float64 *before* any dnsjax module captures the platform
 # (``sharding.Sharding``, at class definition) or any JAX array exists:
 # a silent float32 downcast would fail the comparisons below.
-# ``--dist.platform cuda`` then executes the real Pallas kernels on a GPU.
 from dnsjax.bootstrap import configure_jax_platform, platform_from_argv
 from dnsjax.parameters import (
     params,
@@ -101,22 +73,18 @@ import jax.numpy as jnp  # noqa: E402
 import numpy as np  # noqa: E402
 from numpy.testing import assert_allclose  # noqa: E402
 
-from dnsjax.sharding import sharding  # noqa: E402
 from dnsjax.solvers import (  # noqa: E402
     PerModeBandedPallasOperator,
     _banded_factor,
     _banded_factor_mode_inner,
     _banded_from_dense,
-    _banded_kernel_call_t,
     _banded_solve_batched,
     _banded_solve_mode_inner,
     _build_pallas_operator,
     _factor_checked,
     _factor_pallas_operator,
-    _pallas_banded_solve,
     _probe_residual,
     _stack_pallas_operators,
-    _tile_pad_planes,
 )
 
 # ── helpers ──────────────────────────────────────────────────────────
@@ -134,7 +102,7 @@ def _make_random_banded(Ny: int, p: int, seed: int) -> np.ndarray:
     return A
 
 
-# ── Pallas banded backend tests (CPU: pure-JAX path + interpret) ──────
+# ── banded backend ───────────────────────────────────────────────────
 
 
 def _tile_modes(arr: np.ndarray, Nkz: int, Nkx: int) -> jnp.ndarray:
@@ -151,58 +119,8 @@ def _pallas_op_from_dense(
     return PerModeBandedPallasOperator.from_banded_factors(L, U)
 
 
-def _mode_inner_factors(Lo: jnp.ndarray, Uo: jnp.ndarray):
-    """Kernel-layout factors from the ``_banded_factor`` output, locally.
-
-    Mode-inner, reciprocated-diagonal factors from the mode-outer
-    output, as plain local arrays: bypasses ``from_banded_factors``,
-    whose shard_map commits the result to the Explicit mesh, so the
-    direct ``_pallas_banded_solve`` calls below unit-test the *local*
-    kernel function (module docstring).  Leaving the factors unpadded
-    also exercises the kernel's internal pad-to-whole-tiles fallback.
-    """
-    Li = jnp.moveaxis(Lo, (-2, -1), (0, 1))
-    Ui = jnp.moveaxis(Uo, (-2, -1), (0, 1))
-    return Li, Ui.at[:, 0].set(1.0 / Ui[:, 0])
-
-
-def _transposed_solve(L, U, xbar, p: int, interpret: bool) -> jnp.ndarray:
-    r"""`$A^{-T}\bar x$` through the transposed kernel, padded for it."""
-    L, U, xbar, Nkz, Nkx = _tile_pad_planes(L, U, xbar)
-    bbar, _z = _banded_kernel_call_t(L, U, xbar, p, interpret)
-    return bbar[:, :, :Nkz, :Nkx]
-
-
-# ── cuda lowering without a GPU ────────────────────────────────────────
-# ``pl.pallas_call``'s Triton lowering resolves the target GPU's compute
-# capability from the mesh context's abstract device
-# (:class:`jax.sharding.AbstractDevice`); with no physical GPU *and* no
-# abstract device in context it raises "No supported GPU devices found".
-# The two compile-only guards below therefore lower under an abstract
-# H100 mesh (the cluster target, ``sm_90``) via
-# ``jax.sharding.use_abstract_mesh`` -- the recipe from that API's own
-# docstring.  ``num_cores`` is unused by the lowering (the compute
-# capability comes from ``device_kind``); the Explicit axis types are
-# what let the context take effect at trace time.
-_ABSTRACT_H100 = jax.sharding.AbstractDevice(
-    device_kind="NVIDIA H100", num_cores=None, platform="cuda"
-)
-
-
-def _abstract_gpu_mesh(
-    axis_sizes: tuple[int, ...], axis_names: tuple[str, ...]
-) -> jax.sharding.AbstractMesh:
-    """Abstract GPU mesh carrying the H100 device for cuda lowering."""
-    return jax.sharding.AbstractMesh(
-        axis_sizes,
-        axis_names,
-        axis_types=(jax.sharding.AxisType.Explicit,) * len(axis_names),
-        abstract_device=_ABSTRACT_H100,
-    )
-
-
-def test_pallas_banded_matches_dense() -> None:
-    """The Pallas banded operator (CPU path) matches ``np.linalg.solve``.
+def test_banded_matches_dense() -> None:
+    """The banded operator matches ``np.linalg.solve``.
 
     Across a sweep of half-bandwidth ``p``, real and complex RHS.
     """
@@ -269,11 +187,11 @@ def test_mode_inner_sweep_matches_mode_outer() -> None:
                 )
 
 
-def test_pallas_factors_prepadded_to_tiles() -> None:
+def test_factors_prepadded_to_tiles() -> None:
     """Per-backend factor storage, under one ``.solve`` contract.
 
     The ``PerModeBandedPallasOperator`` table: on the kernel path the
-    stored mode plane is rounded up to whole ``(bm0, bm1)`` Pallas
+    stored mode plane is rounded up to whole ``(bm0, bm1)``
     tiles at construction (so no solve pads the factors:
     ``from_mode_inner_factors``) and the ``U`` diagonal reciprocated; a CPU
     run stores the true plane and the plain diagonal (why: the
@@ -293,11 +211,11 @@ def test_pallas_factors_prepadded_to_tiles() -> None:
     A = _make_random_banded(Ny, p, seed=11)
 
     # Kernel-path storage: padded to whole tiles, diagonal reciprocated.
-    solvers_mod._force_kernel_path = True
+    solvers_mod._force_kernel = "triton"
     try:
         op_gpu = _pallas_op_from_dense(A, p, Nkz, Nkx)
     finally:
-        solvers_mod._force_kernel_path = False
+        solvers_mod._force_kernel = None
     assert op_gpu.L.shape[2] % bm0 == 0 and op_gpu.L.shape[3] % bm1 == 0
     assert op_gpu.U.shape[2] % bm0 == 0 and op_gpu.U.shape[3] % bm1 == 0
     assert op_gpu.L.shape[2] >= Nkz and op_gpu.L.shape[3] >= Nkx
@@ -318,422 +236,93 @@ def test_pallas_factors_prepadded_to_tiles() -> None:
     assert_allclose(x[:, -1, -1], np.linalg.solve(A, b), atol=1e-9, rtol=1e-9)
 
 
-def test_pallas_interpret_matches_cpu_path() -> None:
-    """The Pallas kernel (interpret mode) matches the pure-JAX CPU sweep.
+def test_portable_sweeps_differentiate_alike() -> None:
+    r"""The two portable sweeps' own gradients agree, in every argument.
 
-    Over four half-bandwidths ``p``, two wall-normal sizes and two
-    mode-plane sizes, for real (``k=1``) and complex-as-real (``k=2``)
-    RHS -- exercising the mode-tiled forward/back ``fori_loop`` sweep
-    (band offsets, the reciprocated-diagonal vs super-band
-    split-by-index, the y stash) and the **pad-to-full-tiles** path: the
-    ``(bm0, bm1) = (2, 32)`` tile (the default, set explicitly here)
-    divides neither ``(3, 2)`` nor ``(5, 40)``, so the kernel zero-pads
-    the mode plane up to whole tiles, solves, and crops -- the pad/crop
-    result is checked against the mode-outer pure-JAX sweep
-    (``_banded_solve_batched``).  Factors are converted to the
-    kernel's mode-inner layout (``_mode_inner_factors``); RHS/solution are
-    moved between mode-outer and mode-inner around the kernel.  Run with
-    the global Explicit mesh cleared (module docstring)."""
-    rng = np.random.default_rng(3)
-    orig_mesh = sharding.mesh
-    orig_bm = (params.solver.pallas_block_m0, params.solver.pallas_block_m1)
-    params.solver.pallas_block_m0 = 2
-    params.solver.pallas_block_m1 = 32
-    jax.set_mesh(None)
-    try:
-        small = (params.res.nz - 1, params.res.nx // 2)
-        cases = [(small, 2, 20), (small, 6, 16), ((5, 40), 3, 16)]
-        cases.append(((5, 40), 4, 20))
-        for (Nkz, Nkx), p, Ny in cases:
-            A = _make_random_banded(Ny, p, seed=7 + p)
-            Lo, Uo = _banded_factor(
-                _banded_from_dense(_tile_modes(A, Nkz, Nkx), p)
-            )
-            Li, Ui = _mode_inner_factors(Lo, Uo)
-            for k in (1, 2):
-                b = jnp.asarray(rng.standard_normal((Nkz, Nkx, Ny, k)))
-                x_cpu = _banded_solve_batched(Lo, Uo, b, p)
-                bi = jnp.moveaxis(b, (0, 1), (-2, -1))
-                x_pl = _pallas_banded_solve(Li, Ui, bi, p, interpret=True)
-                x_pl = jnp.moveaxis(x_pl, (0, 1), (-2, -1))
-                assert_allclose(
-                    np.asarray(x_pl),
-                    np.asarray(x_cpu),
-                    atol=1e-12,
-                    rtol=0,
-                )
-    finally:
-        jax.set_mesh(orig_mesh)
-        params.solver.pallas_block_m0 = orig_bm[0]
-        params.solver.pallas_block_m1 = orig_bm[1]
-
-
-def _kernel_layout_case(Ny: int, p: int, Nkz: int, Nkx: int, seed: int):
-    """One dense operator plus its kernel-layout factors."""
-    A = _make_random_banded(Ny, p, seed=seed)
-    Li, Ui = _mode_inner_factors(
-        *_banded_factor(_banded_from_dense(_tile_modes(A, Nkz, Nkx), p))
-    )
-    return A, Li, Ui
-
-
-def test_pallas_transpose_identity() -> None:
-    r"""The transposed sweep solves `$A^T \bar b = \bar x$`.
-
-    Two independent statements, both in interpret mode.  The dot-product
-    identity `$\langle A^{-1}b, c\rangle = \langle b, A^{-T}c\rangle$`
-    is what the adjoint rule rests on and holds at machine precision;
-    and the transposed solution itself is compared against
-    ``np.linalg.solve(A.T, c)``, which pins the *direction* of the
-    transpose -- the identity alone is symmetric in a way that a
-    consistently mirrored sign error could survive.
-
-    Swept over ``p`` including ``p = 1``, where the window recurrence
-    degenerates to a single slot and the ``range(p - 1)`` carry-over is
-    empty.
+    Neither carries a derivative rule, so JAX differentiates two
+    different loops, over two layouts.  Finite differences check one
+    in-band slot of each factor and the diagonal: ``L[i, d]`` addresses
+    column ``i - p + d``, so a slot ``d < p - i`` is structurally zero and
+    would "pass" while testing nothing, while ``d = p - 1``, the first
+    sub-diagonal, is in band for every row but the first.
     """
     Nkz, Nkx, k = params.res.nz - 1, params.res.nx // 2, 2
-    orig_mesh = sharding.mesh
-    jax.set_mesh(None)  # interpret-mode ref-store discharge; see above
-    try:
-        for p in (1, 3, 5):
-            Ny = 5 * p + 2
-            A, Li, Ui = _kernel_layout_case(Ny, p, Nkz, Nkx, seed=p)
-            rng = np.random.default_rng(1000 + p)
-            b = jnp.asarray(rng.standard_normal((Ny, k, Nkz, Nkx)))
-            c = jnp.asarray(rng.standard_normal((Ny, k, Nkz, Nkx)))
+    for p in (1, 3, 5):
+        Ny = 5 * p + 2
+        A = _make_random_banded(Ny, p, seed=20 + p)
+        band = _banded_from_dense(_tile_modes(A, Nkz, Nkx), p)
+        L, U = (
+            jnp.moveaxis(f, (-2, -1), (0, 1)) for f in _banded_factor(band)
+        )
+        rng = np.random.default_rng(2000 + p)
+        b = jnp.asarray(rng.standard_normal((Ny, k, Nkz, Nkx)))
 
-            x = _pallas_banded_solve(Li, Ui, b, p, interpret=True)
-            bt = _transposed_solve(Li, Ui, c, p, interpret=True)
+        def mode_outer(L_, U_, b_, p=p):
+            Lo, Uo = (jnp.moveaxis(f, (0, 1), (-2, -1)) for f in (L_, U_))
+            bo = jnp.moveaxis(jnp.moveaxis(b_, 0, -1), 0, -1)
+            return jnp.sum(_banded_solve_batched(Lo, Uo, bo, p) ** 2)
+
+        # The mode-inner sweep's cotangents of the slots outside the
+        # matrix, constant zeros of a factorization, mean nothing: masked.
+        rows, slots = np.arange(Ny)[:, None], np.arange(p + 1)
+        in_l = (rows - p + slots[:-1] >= 0)[..., None, None]
+        in_u = (rows + slots < Ny)[..., None, None]
+
+        def mode_inner(L_, U_, b_, in_l=in_l, in_u=in_u):
+            x = _banded_solve_mode_inner(L_ * in_l, U_ * in_u, b_)
+            return jnp.sum(x**2)
+
+        args = (L, U, b)
+        grads = jax.grad(mode_inner, argnums=(0, 1, 2))(*args)
+        others = jax.grad(mode_outer, argnums=(0, 1, 2))(*args)
+        for name, a, r in zip(("L", "U", "b"), grads, others, strict=True):
             assert_allclose(
-                float(jnp.sum(x * c)), float(jnp.sum(b * bt)), rtol=1e-12
-            )
-            assert_allclose(
-                np.asarray(bt)[:, 0, 0, 0],
-                np.linalg.solve(A.T, np.asarray(c)[:, 0, 0, 0]),
-                atol=1e-9,
+                np.asarray(a),
+                np.asarray(r),
+                atol=1e-11,
                 rtol=1e-9,
+                err_msg=f"d/d{name} at p={p}",
             )
-    finally:
-        jax.set_mesh(orig_mesh)
 
-
-def test_pallas_adjoint_matches_portable_sweep() -> None:
-    r"""The kernel's ``custom_vjp`` matches the portable sweep's autodiff.
-
-    In all three cotangents; an in-band slot of each factor, and the
-    reciprocated diagonal, also survive a finite difference.
-
-    The pure-JAX :func:`_banded_solve_batched` differentiates through
-    its ``lax.scan`` with no custom rule, so it is an **independent**
-    reference -- the one place a sign or a chain-rule slip in the
-    hand-derived rule would show.  It is fed the same stored factors
-    with the diagonal slot un-reciprocated inside the differentiated
-    function, so its ``dU`` comes back in the stored (reciprocated)
-    coordinates the kernel's rule reports.
-
-    The finite differences are the second, weaker check, and pick their
-    slots deliberately: ``L[i, d]`` addresses column ``i - p + d``, so
-    any ``d < p - i`` is structurally zero and would "pass" while
-    testing nothing; ``d = p - 1`` (the first sub-diagonal) is in band
-    for every row.  The diagonal slot is checked separately because it
-    stores `$1/U_{ii}$`, so its cotangent carries a reciprocal chain
-    rule that no other slot exercises.
-    """
-    Nkz, Nkx, k = params.res.nz - 1, params.res.nx // 2, 2
-    orig_mesh = sharding.mesh
-    jax.set_mesh(None)
-    try:
-        for p in (1, 3, 5):
-            Ny = 5 * p + 2
-            _A, Li, Ui = _kernel_layout_case(Ny, p, Nkz, Nkx, seed=20 + p)
-            rng = np.random.default_rng(2000 + p)
-            b = jnp.asarray(rng.standard_normal((Ny, k, Nkz, Nkx)))
-
-            def f_kernel(L_, U_, b_, p=p):
-                x = _pallas_banded_solve(L_, U_, b_, p, interpret=True)
-                return jnp.sum(x**2)
-
-            def f_portable(L_, U_, b_, p=p):
-                Lo = jnp.moveaxis(L_, (0, 1), (-2, -1))
-                Uo = jnp.moveaxis(U_, (0, 1), (-2, -1))
-                Uo = Uo.at[..., 0].set(1.0 / Uo[..., 0])
-                bo = jnp.moveaxis(jnp.moveaxis(b_, 0, -1), 0, -1)
-                return jnp.sum(_banded_solve_batched(Lo, Uo, bo, p) ** 2)
-
-            # The sweep ``.solve`` runs off the kernel path (and on a
-            # GPU under ``solver.pallas_kernel = False``): a second
-            # reference with no custom rule, on the stored layout.
-            # Its cotangents of the slots outside the matrix, constant
-            # zeros of a factorization, mean nothing: masked.
-            rows, slots = np.arange(Ny)[:, None], np.arange(p + 1)
-            in_l = (rows - p + slots[:-1] >= 0)[..., None, None]
-            in_u = (rows + slots < Ny)[..., None, None]
-
-            def f_mode_inner(L_, U_, b_, in_l=in_l, in_u=in_u):
-                L_, U_ = L_ * in_l, U_ * in_u
-                Uu = U_.at[:, 0].set(1.0 / U_[:, 0])
-                return jnp.sum(_banded_solve_mode_inner(L_, Uu, b_) ** 2)
-
-            gk = jax.grad(f_kernel, argnums=(0, 1, 2))(Li, Ui, b)
-            for ref in (f_portable, f_mode_inner):
-                gr = jax.grad(ref, argnums=(0, 1, 2))(Li, Ui, b)
-                for name, a, r in zip(("L", "U", "b"), gk, gr, strict=True):
-                    assert_allclose(
-                        np.asarray(a),
-                        np.asarray(r),
-                        atol=1e-11,
-                        rtol=1e-9,
-                        err_msg=f"d/d{name} at p={p} ({ref.__name__})",
-                    )
-
-            # Finite differences, one in-band slot per stored array.
-            eps = 1e-6
-            for arr_i, arr, i, d in (
-                (0, Li, 2, p - 1),  # L: first sub-diagonal, always in band
-                (1, Ui, 2, 1),  # U: first super-diagonal
-                (1, Ui, 2, 0),  # U: the reciprocated diagonal slot
-            ):
-
-                def shift(
-                    v, arr=arr, arr_i=arr_i, i=i, d=d, Li=Li, Ui=Ui, b=b
-                ):
-                    args = [Li, Ui, b]
-                    args[arr_i] = arr.at[i, d, 0, 0].add(v)
-                    return float(f_kernel(*args))
-
-                fd = (shift(eps) - shift(-eps)) / (2 * eps)
-                ad = float(gk[arr_i][i, d, 0, 0])
-                assert abs(fd) > 1e-8, (
-                    f"slot ({i}, {d}) of {'LU'[arr_i]} is structurally "
-                    f"zero at p={p}: the check would pass vacuously"
-                )
-                label = f"d/d{'LU'[arr_i]}[{i},{d}] at p={p}"
-                assert_allclose(fd, ad, rtol=1e-5, err_msg=label)
-    finally:
-        jax.set_mesh(orig_mesh)
-
-
-def test_pallas_cuda_lowering() -> None:
-    """The Triton kernel lowers for the GPU target (compile-only).
-
-    Lowers ``_pallas_banded_solve(interpret=False)`` for ``cuda`` and
-    asserts a Triton custom call is produced.  This compile stage
-    rejects f64 TMA, non-power-of-two block loads, value slices,
-    reversal and scan ``xs``, none of which the mode-tiled
-    ``fori_loop`` kernel uses.  Triton IR generation needs no GPU, so
-    this runs on any CPU-only machine and guards a class of errors
-    otherwise seen only on a GPU.  ``Ny`` and ``p`` are
-    deliberately non-powers-of-two (the band axes), and the
-    ``(bm0, bm1) = (2, 32)`` tile (the default, set explicitly here)
-    does not divide ``(Nkz, Nkx)``, so the kernel zero-pads the plane up to
-    whole tiles; this guards the padded-plane lowering.  The factors are in
-    the kernel's mode-inner layout; the Explicit mesh is cleared (module
-    docstring) and the lowering runs under an abstract H100 mesh
-    (:func:`_abstract_gpu_mesh`) so Triton can resolve the target GPU.
-
-    Both sweeps are lowered: the forward one and the transposed one
-    that backs the ``custom_vjp``, a distinct lowering (two output refs
-    and its own window recurrence), not a variant of the first.
-
-    ``p`` is a **static loop bound** in the kernel, so every band width
-    a caller can produce needs its own lowering: ``p = 3`` for a typical
-    geometry band and ``p = 11`` for a wide one.  No solver
-    configuration needs 11 (every geometry is at ``fd_order`` under both
-    ``res.consistent_imm`` settings); it stays as backend capability
-    coverage."""
-    Nkz, Nkx = params.res.nz - 1, params.res.nx // 2
-    Ny, k = 17, 2  # non-power-of-two
-    orig_mesh = sharding.mesh
-    orig_bm = (params.solver.pallas_block_m0, params.solver.pallas_block_m1)
-    params.solver.pallas_block_m0 = 2
-    params.solver.pallas_block_m1 = 32
-    jax.set_mesh(None)
-    try:
-        for p in (3, 11):  # typical band, wide band
-            A = _make_random_banded(Ny, p, seed=1)
-            Li, Ui = _mode_inner_factors(
-                *_banded_factor(
-                    _banded_from_dense(_tile_modes(A, Nkz, Nkx), p)
-                )
-            )
-            b = jnp.zeros((Ny, k, Nkz, Nkx))  # mode-inner RHS
-
-            def solve(L: jnp.ndarray, U: jnp.ndarray, b: jnp.ndarray, p=p):
-                return _pallas_banded_solve(L, U, b, p, interpret=False)
-
-            def solve_t(L: jnp.ndarray, U: jnp.ndarray, c: jnp.ndarray, p=p):
-                return _transposed_solve(L, U, c, p, interpret=False)
-
-            for name, fn in (("fwd", solve), ("transposed", solve_t)):
-                with jax.sharding.use_abstract_mesh(
-                    _abstract_gpu_mesh((1,), ("x",))
-                ):
-                    lowered = (
-                        jax.jit(fn)
-                        .trace(Li, Ui, b)
-                        .lower(lowering_platforms=("cuda",))
-                    )
-                assert "triton" in lowered.as_text().lower(), f"{name} p={p}"
-    finally:
-        jax.set_mesh(orig_mesh)
-        params.solver.pallas_block_m0 = orig_bm[0]
-        params.solver.pallas_block_m1 = orig_bm[1]
-
-
-def test_pallas_cuda_lowering_sharded_solve() -> None:
-    """The full ``.solve`` shard_map region lowers for cuda (no GPU).
-
-    Forces the Pallas-kernel branch (``solvers._force_kernel_path``) so
-    tracing on CPU reaches ``pallas_call`` *inside* the ``.solve``
-    ``shard_map`` -- the composition ``test_pallas_cuda_lowering`` above
-    cannot cover (it calls the kernel standalone), and where trace-time
-    rules differ on the kernel path only, which no CPU run of the
-    solver reaches: under shard_map's default ``check_vma=True`` the
-    kernel's ``ShapeDtypeStruct`` out-shape must carry a
-    ``manual_axis_type`` or tracing raises, so ``.solve`` opts out
-    (its ``check_vma=False`` comment says why).  This guards the
-    composition end to end -- stored pre-padded factors, complex re/im
-    split, Explicit-mesh shard_map wiring.
-
-    Because ``.solve``'s ``shard_map`` binds ``mesh=sharding.mesh``,
-    the abstract H100 device that lets Triton lower without a GPU
-    (see :func:`_abstract_gpu_mesh`) must live *inside* that mesh:
-    ``sharding.mesh`` is swapped to the matching abstract GPU mesh for
-    the lowering (shard_map also requires the context mesh to match its
-    own), and restored afterwards.  The operator is built on the real
-    Explicit mesh first, so its stored factors keep their concrete
-    sharding.
-    """
-    import dnsjax.solvers as solvers_mod
-
-    Nkz, Nkx = params.res.nz - 1, params.res.nx // 2
-    p, Ny = 4, 16
-    A = _make_random_banded(Ny, p, seed=21)
-    rng = np.random.default_rng(22)
-    bc = rng.standard_normal(Ny) + 1j * rng.standard_normal(Ny)
-    rhs = jnp.tile(jnp.asarray(bc)[:, None, None], (1, Nkz, Nkx))
-
-    orig_mesh = sharding.mesh
-    gpu_mesh = _abstract_gpu_mesh(
-        orig_mesh.devices.shape, orig_mesh.axis_names
-    )
-    # The override must be set *before* the operator is built: the
-    # stored factors are kernel-shaped only on the kernel path
-    # (reciprocated diagonal, whole-tile plane -- ``_kernel_path``),
-    # so building first would lower the kernel against CPU storage.
-    solvers_mod._force_kernel_path = True
-    try:
-        op = _pallas_op_from_dense(A, p, Nkz, Nkx)
-        sharding.mesh = gpu_mesh
-        with jax.sharding.use_abstract_mesh(gpu_mesh):
-            lowered = (
-                jax.jit(lambda r: op.solve(r))
-                .trace(rhs)
-                .lower(lowering_platforms=("cuda",))
-            )
-        assert "triton" in lowered.as_text().lower()
-    finally:
-        sharding.mesh = orig_mesh
-        solvers_mod._force_kernel_path = False
-
-
-def test_pallas_adjoint_composes_in_solve() -> None:
-    """The adjoint works *through* ``.solve``, not only standalone.
-
-    ``test_pallas_adjoint_matches_portable_sweep`` checks the rule's
-    numbers, but it calls the kernel directly -- and on CPU every
-    end-to-end gradient takes the portable sweep, so nothing else
-    exercises the ``custom_vjp`` in the shape production uses it:
-    inside ``.solve``'s ``shard_map``, with the backward pass adding a
-    *second* ``pallas_call`` to that region.  This forces the kernel
-    branch and runs both sweeps in interpret mode
-    (``solvers._force_interpret``), so the whole composition
-    executes on CPU, and finite-differences the result.
-
-    It is an execution check rather than a lowering one on purpose:
-    ``shard_map``'s transpose compares cotangent *shardings*, and
-    against the abstract GPU mesh the other cuda guards use they do not
-    compare equal -- so the differentiated region cannot be lowered
-    here at all.  The forward region's cuda lowering
-    (``test_pallas_cuda_lowering_sharded_solve``) and the transposed
-    kernel's (``test_pallas_cuda_lowering``) are checked separately;
-    what stays unverified until a GPU runs
-    ``lab/scripts/diagnostics/grad_probe.py --dist.platform cuda`` is
-    Triton's real lowering of the two together.
-    """
-    import dnsjax.solvers as solvers_mod
-
-    Nkz, Nkx = params.res.nz - 1, params.res.nx // 2
-    p, Ny = 4, 16
-    A = _make_random_banded(Ny, p, seed=31)
-    rng = np.random.default_rng(32)
-    rhs = jnp.asarray(rng.standard_normal((Ny, Nkz, Nkx)))
-
-    solvers_mod._force_kernel_path = True
-    solvers_mod._force_interpret = True
-    try:
-        op = _pallas_op_from_dense(A, p, Nkz, Nkx)
-
-        def energy(r):
-            return jnp.sum(op.solve(r) ** 2)
-
-        grad = jax.grad(energy)(rhs)
         eps = 1e-6
-        for idx in ((3, 1, 0), (11, 0, 1)):
-            direction = jnp.zeros_like(rhs).at[idx].set(1.0)
-            fd = float(
-                energy(rhs + eps * direction) - energy(rhs - eps * direction)
-            ) / (2 * eps)
-            ad = float(grad[idx])
-            assert abs(fd) > 1e-8, f"entry {idx} has no sensitivity"
-            assert_allclose(fd, ad, rtol=1e-6, err_msg=f"d/db{idx}")
-    finally:
-        solvers_mod._force_kernel_path = False
-        solvers_mod._force_interpret = False
+        for which, i, d in ((0, 2, p - 1), (1, 2, 1), (1, 2, 0)):
+
+            def shift(v, which=which, i=i, d=d, args=args, f=mode_inner):
+                moved = list(args)
+                moved[which] = moved[which].at[i, d, 0, 0].add(v)
+                return float(f(*moved))
+
+            fd = (shift(eps) - shift(-eps)) / (2 * eps)
+            label = f"d/d{'LU'[which]}[{i},{d}] at p={p}"
+            assert abs(fd) > 1e-8, f"{label} is structurally zero"
+            ad = float(grads[which][i, d, 0, 0])
+            assert_allclose(fd, ad, rtol=1e-5, err_msg=label)
 
 
-def test_pallas_stacked_operators() -> None:
-    """A stacked Pallas operator solves each component with its factors.
+def test_stacked_operators() -> None:
+    """A stacked operator solves each component with its own factors.
 
-    On both paths, whose stored family axes differ
-    (:func:`~dnsjax.solvers._family_axis`): the CPU sweep, and the
-    kernel in interpret mode (``solvers._force_kernel_path`` and
-    ``_force_interpret``, set before the operator is built), each for
-    both ``component_axis`` layouts.
+    For both ``component_axis`` layouts.
     """
-    import dnsjax.solvers as solvers_mod
-
     Nkz, Nkx = params.res.nz - 1, params.res.nx // 2
     p, Ny = 4, 16
     As = [_make_random_banded(Ny, p, seed=s) for s in (1, 2, 3)]
     rng = np.random.default_rng(11)
     bs = [rng.standard_normal(Ny) for _ in range(3)]
     cols = [jnp.tile(jnp.asarray(b)[:, None, None], (1, Nkz, Nkx)) for b in bs]
-    refs = [np.linalg.solve(A, b) for A, b in zip(As, bs, strict=True)]
-    for kernel in (False, True):
-        solvers_mod._force_kernel_path = kernel
-        solvers_mod._force_interpret = kernel
-        try:
-            stk = _stack_pallas_operators(
-                *[_pallas_op_from_dense(A, p, Nkz, Nkx) for A in As]
+    stk = _stack_pallas_operators(
+        *[_pallas_op_from_dense(A, p, Nkz, Nkx) for A in As]
+    )
+    for ca in (0, 1):
+        X = np.asarray(stk.solve(jnp.stack(cols, axis=ca), component_axis=ca))
+        for c in range(3):
+            assert_allclose(
+                (X[c] if ca == 0 else X[:, c])[:, 0, 0],
+                np.linalg.solve(As[c], bs[c]),
+                atol=1e-9,
+                rtol=1e-9,
+                err_msg=f"component_axis={ca} c={c}",
             )
-            for ca in (0, 1):
-                X = np.asarray(
-                    stk.solve(jnp.stack(cols, axis=ca), component_axis=ca)
-                )
-                for c in range(3):
-                    x = X[c] if ca == 0 else X[:, c]
-                    assert_allclose(
-                        x[:, 0, 0],
-                        refs[c],
-                        atol=1e-9,
-                        rtol=1e-9,
-                        err_msg=f"kernel={kernel} component_axis={ca} c={c}",
-                    )
-        finally:
-            solvers_mod._force_kernel_path = False
-            solvers_mod._force_interpret = False
 
 
 def test_stacked_cpu_solve_copies_no_factor() -> None:

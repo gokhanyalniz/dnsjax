@@ -56,8 +56,7 @@ plane by itself.</a>
   many, double or single precision, all from the same code path: a run
   moves to a GPU with one install extra and one flag,
   `--dist.platform cuda` ([On a GPU](#on-a-gpu)). Wall-normal solves go
-  through a custom Pallas/Triton banded-LU kernel on NVIDIA and AMD
-  GPUs.
+  through a custom Triton banded-LU kernel on NVIDIA and AMD GPUs.
 - **Measured from 1 to 64 CPU nodes** — on ARCHER2 (two 64-core AMD
   EPYC 7742 and 256 GB of DDR4-3200 per node), a turbulent channel at
   $1280 \times 383 \times 384$ runs 60 times faster on 64 nodes (8192
@@ -156,6 +155,11 @@ pair uses the CUDA already installed), `rocm7-local`, `oneapi`, `tpu` and
 `rocm` for an AMD GPU, `oneapi` for an Intel GPU and `tpu` for a Google Cloud
 TPU, with `cpu` the default.
 
+On an NVIDIA GPU take `cuda13`. The kernel of the wall-bounded solves
+needs CUDA 13.4 or newer on an H100 or H200, which that extra brings and
+`cuda13-local` leaves to the machine; and JAX's changelog announces that
+its CUDA 12 build will support only cards older than the A100.
+
 ## Flows and geometries
 
 | Flow | Geometry | Laminar base / driving | Defining controls |
@@ -213,7 +217,7 @@ by the same `uv sync` and run the same way ([The lab](#the-lab)).
 - **JAX rather than CUDA or Fortran kernels.** One source targets CPU, GPU
   and Google Cloud TPU, and shards across devices without a second
   implementation. Where standard JAX is not enough, as for the banded
-  sweep on GPUs, a Pallas kernel is used under the same API.
+  sweep on GPUs, a Triton kernel is called under the same API.
 - **Tests as standalone scripts.** Configuration lives in module-level
   singletons captured at import, and JAX's platform and precision are
   process-wide, so each test owns its process and `pytest` collects them
@@ -336,18 +340,17 @@ way: [`docs/extending.md`](docs/extending.md).
   backend-agnostic and the solver accepts `cuda`, `rocm`, `oneapi` and
   `tpu` alike, but only CPU and CUDA are exercised regularly; AMD (ROCm)
   has had minimal testing, and Intel GPUs (oneAPI) and Google Cloud
-  TPUs none at all. The banded kernel's adjoint has its numerics
-  checked in interpret mode and is lowered for CUDA, but **reverse
-  mode through it has not yet been run on a GPU**.
-- **No banded-LU kernel on Intel GPUs or Google Cloud TPUs.** The
-  kernel is written for Pallas's Triton backend, which JAX (0.12.1)
-  lowers for CUDA and ROCm only; a TPU lowers Pallas through Mosaic
-  instead. A wall-bounded run on `oneapi` or `tpu` therefore takes the
-  portable pure-JAX sweep, and `solver.pallas_kernel = true` is refused
-  there.
-- **JAX 0.12.1 only.** Earlier releases can mix up messages between
-  processes on CPUs, and JAX 0.12.2 removes the Triton backend the banded
-  kernel is written for.
+  TPUs none at all. The banded kernel's own source is executed on the
+  CPU, derivatives included, and compiled for the A100, the H100 and
+  AMD's MI200 and MI300 series, but **it has not yet been run on a
+  GPU**.
+- **No banded-LU kernel on Intel GPUs or Google Cloud TPUs.** Triton
+  compiles for NVIDIA and AMD cards only. A wall-bounded run on
+  `oneapi` or `tpu` therefore takes the portable pure-JAX sweep, which
+  `solver.gpu_kernel = "none"` selects anywhere.
+- **JAX 0.12 only, from 0.12.2 on.** `jax-triton`, which compiles the
+  kernel, builds on private parts of JAX, so that a new minor release of
+  JAX may need a new one of it.
 - **One wall-bounded direction.** The discretization admits at most one
   non-periodic direction.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Check that every extra of ``dnsjax`` is an extra the installed JAX has.
+r"""Check that every extra of ``dnsjax`` installs the backend it names.
 
 Usage::
 
@@ -15,9 +15,15 @@ package does not provide warns and installs the package without it
 would silently turn ``dnsjax[rocm7-local]`` into the CPU build.  This
 reads the extras from ``pyproject.toml`` and the ``Provides-Extra``
 entries of the ``jax`` the environment holds (the locked one after
-``uv sync``), and exits 1 naming each extra of ``dnsjax`` whose
-requirement is not ``jax[<the same name>]`` or whose name JAX does not
-provide.  CI's lint job runs it.
+``uv sync``), and exits 1 naming each extra of ``dnsjax``
+
+- whose first requirement is not ``jax[<the same name>]``, or whose name
+  JAX does not provide;
+- that is a CUDA or ROCm one and does not add ``jax-triton``, which the
+  solver compiles its GPU kernel with, or is another and does;
+- whose ``jax-triton`` requirement differs from the others'.
+
+CI's lint job runs it.
 """
 
 from __future__ import annotations
@@ -34,6 +40,8 @@ REPO = HERE.parents[2]
 
 #: A requirement forwarding to extras of ``jax``: the extras it names.
 _JAX_EXTRAS = re.compile(r"jax\[([^\]]+)\]\s*(?:[<>=!~].*)?")
+#: The extras whose backend runs the GPU kernel.
+_KERNEL = re.compile(r"(cuda|rocm)\d+(-local)?")
 
 
 def main() -> int:
@@ -43,18 +51,26 @@ def main() -> int:
     provided = set(jax.get_all("Provides-Extra") or [])
     version = jax["Version"]
     problems = []
-    for name, requirements in extras.items():
-        for requirement in requirements:
-            m = _JAX_EXTRAS.fullmatch(requirement)
-            names = [e.strip() for e in m.group(1).split(",")] if m else []
-            if names != [name]:
-                problems.append(
-                    f"{name}: {requirement!r} is not jax[{name}], the "
-                    "extra of the same name"
-                )
-            for extra in names:
-                if extra not in provided:
-                    problems.append(f"{name}: jax {version} has no {extra!r}")
+    triton = set()
+    for name, (first, *rest) in extras.items():
+        m = _JAX_EXTRAS.fullmatch(first)
+        names = [e.strip() for e in m.group(1).split(",")] if m else []
+        if names != [name]:
+            problems.append(
+                f"{name}: {first!r} is not jax[{name}], the extra of the "
+                "same name"
+            )
+        for extra in names:
+            if extra not in provided:
+                problems.append(f"{name}: jax {version} has no {extra!r}")
+        others = [r for r in rest if not r.startswith("jax-triton")]
+        triton.update(set(rest) - set(others))
+        if others:
+            problems.append(f"{name}: unexpected {others}")
+        if bool(_KERNEL.fullmatch(name)) != (len(rest) == 1):
+            problems.append(f"{name}: {len(rest)} jax-triton requirements")
+    if len(triton) > 1:
+        problems.append(f"jax-triton is required as {sorted(triton)}")
     if problems:
         print("\n".join(problems))
         return 1

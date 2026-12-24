@@ -126,6 +126,23 @@ jobs:
             exit 1
           fi
 
+  # The banded solve's GPU kernel, compiled by the installed Triton for
+  # the cards it targets: what a new JAX, jax-triton or Triton release
+  # would break.  Its results on a card are beyond this job.
+  gpu-kernel:
+    name: GPU kernel compiles (no GPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.0.1
+        with:
+          enable-cache: true
+      - run: uv sync --group gpu-kernel
+      - run: uv run --group gpu-kernel python tests/test_banded_kernels.py
+      - run: uv run --group gpu-kernel python tests/test_cuda_lowering.py
+      - run: uv run --group gpu-kernel python lab/scripts/diagnostics/triton_targets.py
+
   # What a release ships: the root package alone, built from the
   # pyproject.toml a release commit has (the lab stripped out),
   # installed into an environment that has never seen the lab, and a

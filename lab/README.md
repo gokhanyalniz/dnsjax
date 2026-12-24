@@ -50,7 +50,7 @@ of them changes how a simulation runs:
 | `solver_benchmark.py` | the Pallas banded backend against the dense reference solver on the flows its `SIZES` and `EXTRA_ENTRIES` tables list: validation and timing |
 | `node_benchmark.py` | a layout and strong-scaling sweep of one production problem — CPU ranks under `mpirun` or `srun`, or one process over a node's GPUs — each row's `stats.dat`, when recorded, checked against a reference; JAX-free driver |
 | `pallas_solve_profile.py` | GPU profile of the banded solve and its share of a step |
-| `trimmed_kernel_ab.py` | the Pallas kernel on whole against trimmed banded factors, on one GPU: solutions, solve and step time, memory; `--interpret` compares the solutions on a CPU |
+| `kernel_ab.py` | the GPU kernels of the banded solve, and variants of one (tile, warps, trimmed factors), against each other on one GPU: solutions, solve and step time, memory; picks the fastest of a sweep; `--on-cpu` checks the solutions on a CPU |
 | `memory_budget.py` | per-rank memory of the step as run, or of its measured variant, on any layout, from XLA's buffer assignment, offline; `--gpu` compiles it for an NVIDIA GPU, without one, and reads the device memory; keeps the XLA dump on request |
 | `memory_peak.py` | what a compiled program holds at its memory peak, from an XLA dump: the buffers live there, the live memory at each transform batch, and the difference of two dumps, JAX-free |
 | `memory_watch.py` | per-node memory sampler for multi-process runs, with a summary of each node's peak and typical use, JAX-free |
@@ -61,8 +61,8 @@ Functionality checks, in [`scripts/diagnostics/`](scripts/diagnostics/):
 
 | Script | What it does |
 |---|---|
-| `grad_probe.py` | which stepping configurations differentiate in forward and reverse mode, each gradient checked against a finite difference ([`docs/differentiability.md`](../docs/differentiability.md)) |
-| `pallas_tiling_diagnostic.py` | GPU harness that bisects the observed miscompile of the Pallas banded kernel's masked partial-tile path, which the kernel's whole-tile padding avoids, and checks that the padded solve passes |
+| `grad_probe.py` | which stepping configurations differentiate, in forward and reverse mode, in a batch and twice, each derivative checked against a finite difference; `--cost` measures their time and memory ([`docs/differentiability.md`](../docs/differentiability.md)) |
+| `triton_targets.py` | compiles the Triton banded kernel for NVIDIA and AMD cards that are not at hand, on Linux: what each loads, stores and spills |
 | `gds_probe.py` | cluster diagnostic for the snapshot's GPUDirect Storage path: whether it engages, and what limits its transfer rate |
 | `base_coupling_spectrum.py` | how far a streamwise-independent mode's spectrum moves with the base profile under the solver's convective base-flow coupling and under the rotational and exact-gradient forms built beside it; on Taylor–Couette the eigenvalues whole, for comparison with an independent solve |
 | `base_coupling_energy.py` | the energy bookkeeping and the operator norms of the convective and rotational base-flow coupling forms on the solver's wall-normal grid, JAX-free |

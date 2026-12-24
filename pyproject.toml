@@ -20,7 +20,7 @@ keywords = [
     "navier-stokes",
     "pseudo-spectral",
     "gpu",
-    "pallas",
+    "triton",
     "hpc",
 ]
 classifiers = [
@@ -35,14 +35,10 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Physics",
     "Topic :: Scientific/Engineering :: Mathematics",
 ]
-# One JAX release fits.  Before 0.12.1, a collective on the CPU could
-# start while those of a loop before it still ran, and swap messages
-# with them.  0.12.2 removes jax.experimental.pallas.triton, the backend
-# the GPU's banded solve is written for (src/dnsjax/solvers.py): there a
-# run on CUDA or ROCm would stop at its first wall-normal solve, on an
-# ImportError.
+# The cap: jax-triton, which compiles the GPU's banded solve, builds on
+# private parts of JAX, so a new minor release may need a new one of it.
 dependencies = [
-    "jax>=0.12.1,<0.12.2",
+    "jax>=0.12.2,<0.13",
     "numpy>=2.5.1",
     "pydantic>=2.13.4",
     "pydantic-settings>=2.13.0",
@@ -53,15 +49,32 @@ dependencies = [
 # environment: `pip install "dnsjax[cuda13]"`, `uv add "dnsjax[cuda13]"`
 # or, in a clone, `uv sync --extra cuda13` installs the solver with its
 # backend (the README's Quick start).  `cpu` names the default install.
-# lab/scripts/release/check_extras.py checks each against JAX's.
+# The CUDA and ROCm ones add jax-triton, and with it Triton, for the
+# banded solve (src/dnsjax/banded_triton.py); neither has a macOS build.
+# lab/scripts/release/check_extras.py checks each extra.
 [project.optional-dependencies]
 cpu = ["jax[cpu]"]
-cuda12 = ["jax[cuda12]"]
-cuda13 = ["jax[cuda13]"]
-cuda12-local = ["jax[cuda12-local]"]
-cuda13-local = ["jax[cuda13-local]"]
+cuda12 = [
+    "jax[cuda12]",
+    "jax-triton>=0.5.0,<0.6; sys_platform == 'linux'",
+]
+cuda13 = [
+    "jax[cuda13]",
+    "jax-triton>=0.5.0,<0.6; sys_platform == 'linux'",
+]
+cuda12-local = [
+    "jax[cuda12-local]",
+    "jax-triton>=0.5.0,<0.6; sys_platform == 'linux'",
+]
+cuda13-local = [
+    "jax[cuda13-local]",
+    "jax-triton>=0.5.0,<0.6; sys_platform == 'linux'",
+]
 tpu = ["jax[tpu]"]
-rocm7-local = ["jax[rocm7-local]"]
+rocm7-local = [
+    "jax[rocm7-local]",
+    "jax-triton>=0.5.0,<0.6; sys_platform == 'linux'",
+]
 oneapi = ["jax[oneapi]"]
 
 [project.scripts]
@@ -80,6 +93,12 @@ dev = [
 ]
 plots = [
     "matplotlib>=3.10",
+]
+# What compiling the GPU kernel takes on a machine without a GPU: CI's
+# gpu-kernel job.  No macOS build.
+gpu-kernel = [
+    "jax-cuda13-plugin; sys_platform == 'linux'",
+    "jax-triton>=0.5.0,<0.6; sys_platform == 'linux'",
 ]
 # The unpublished workspace member (lab/), installed by default so one
 # `uv sync` gives the whole codebase; `--no-group lab` leaves it out.

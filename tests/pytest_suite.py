@@ -35,6 +35,7 @@ _SCRIPTS: list[Row] = [
     # few differentiated steps; no mpirun.
     ("test_autodiff.py", (), (), 1800),
     ("test_banded_solver.py", (), (), 1800),
+    ("test_banded_kernels.py", (), (), 1800),
     ("test_banded_solver_sharded.py", (), (), 1800),
     ("test_bootstrap.py", (), (), 1800),
     ("test_cartesian.py", (), (), 1800),

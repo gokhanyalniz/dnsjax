@@ -2,13 +2,14 @@
 r"""Probe which dnsjax stepping configurations differentiate.
 
 Per configuration: does a time step admit forward mode
-(:func:`jax.jvp`) and reverse mode (:func:`jax.grad`)?  The quantity
-differentiated is the perturbation kinetic energy after a few steps,
-with respect to the initial spectral state -- the shape every
+(:func:`jax.jvp`), a batch of it (:func:`jax.vmap`), reverse mode
+(:func:`jax.grad`) and a second derivative, forward over reverse?  The
+quantity differentiated is the perturbation kinetic energy after a few
+steps, with respect to the initial spectral state -- the shape every
 adjoint-based use starts from (optimal perturbations, sensitivity,
-control).  Each reverse-mode result is cross-checked against a central
-difference along a random direction, because ``jax.grad`` can return
-an array that is not the derivative.
+control).  Each result is compared with a central difference along one
+random direction, because a derivative can return a number that is not
+the derivative.
 
 **Reading the table.**  ``jax.grad`` fails on any configuration whose
 corrector iterates to a tolerance: a dynamic trip count
@@ -18,7 +19,7 @@ opt-in the rest of the table is about.  The exception is
 triply-periodic ``cnab2``, whose explicit-AB2 step runs no corrector at
 all and so differentiates unconditionally.  See
 ``docs/differentiability.md``.  The exit status is 1 when a row does
-anything else, or when a gradient misses its central difference by more
+anything else, or when a derivative misses its central difference by more
 than :data:`REL_MAX`.
 
 **One subprocess per configuration.**  A sweep cannot run in one
@@ -35,11 +36,13 @@ Usage::
         --dist.platform cuda
 
 The default is CPU in double precision.  ``--dist.platform cuda`` needs
-a GPU: it exercises the real Triton lowering of the transposed banded
-sweep that backs the kernel's ``custom_vjp``
-(``solvers._banded_kernel_call_t``), which interpret mode and a CUDA
-lowering check between them do not cover -- the same footing the
-forward kernel shipped on.
+a GPU: there the banded solve and its transpose are compiled for the
+card, which no check on another machine runs.
+
+``--cost NX NY NZ`` adds what a derivative costs on that grid, for every
+configuration with a fixed corrector count: the time of the energy alone
+and, as multiples of it, of one forward and of one reverse derivative
+(the fastest of five calls), and the temporaries of each compiled program.
 """
 
 from __future__ import annotations
@@ -48,7 +51,13 @@ import argparse
 import json
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import jax
 
 REPO = Path(__file__).resolve().parents[3]
 PY = REPO / ".venv" / "bin" / "python3"
@@ -59,12 +68,20 @@ RESULT_TAG = "@@RESULT "
 #: difference, whose own error is some 1e-9 at the step used.
 REL_MAX = 1e-6
 
-#: ``(system, scheme, corrector_iterations, backend, pallas_kernel)``.
-#: A ``None`` field is left unset (``pallas_kernel``: the automatic
-#: choice); ``backend`` and ``pallas_kernel`` are both ``None`` on the
+#: The ways of differentiating, and their names in the table.
+MODES = {
+    "jvp": "forward mode",
+    "batch": "a batch of it",
+    "grad": "reverse mode",
+    "second": "second derivative",
+}
+
+#: ``(system, scheme, corrector_iterations, backend, gpu_kernel)``.
+#: A ``None`` field is left unset (``gpu_kernel``: the platform's
+#: default); ``backend`` and ``gpu_kernel`` are both ``None`` on the
 #: triply-periodic rows, whose surface carries neither (the implicit
 #: step is diagonal in spectral space).
-_Row = tuple[str, str, int, str | None, bool | None]
+_Row = tuple[str, str, int, str | None, str | None]
 
 #: The curated default: every axis covered at least once, 12 rows.
 ROWS: tuple[_Row, ...] = (
@@ -77,7 +94,7 @@ ROWS: tuple[_Row, ...] = (
     ("plane-couette", "cnab2", 0, "pallas", None),
     ("plane-couette", "cnab2", 3, "pallas", None),
     ("plane-couette", "iterative-cn", 3, "dense", None),
-    ("plane-couette", "iterative-cn", 3, "pallas", False),
+    ("plane-couette", "iterative-cn", 3, "pallas", "none"),
     ("pipe", "iterative-cn", 3, "pallas", None),
     ("pipe", "cnab2", 3, "pallas", None),
 )
@@ -102,11 +119,10 @@ SEED = 1
 
 def full_rows(platform: str) -> tuple[_Row, ...]:
     """The cross product behind ``--full``."""
-    from dnsjax.parameters import TRITON_PLATFORMS
+    from dnsjax.parameters import GPU_KERNELS
 
-    kernels: tuple[bool | None, ...] = (None, False)
-    if platform in TRITON_PLATFORMS:
-        kernels += (True,)
+    kernels: tuple[str | None, ...] = (None, "none")
+    kernels += tuple(k for k, on in GPU_KERNELS.items() if platform in on)
     rows: list[_Row] = []
     for system in SYSTEMS:
         for scheme in ("iterative-cn", "cnab2"):
@@ -127,7 +143,7 @@ def label(row: _Row) -> str:
     if backend is not None:
         bits.append(backend)
     if kern is not None:
-        bits.append(f"pallas_kernel={str(kern).lower()}")
+        bits.append(f"gpu_kernel={kern}")
     return " / ".join(bits)
 
 
@@ -151,21 +167,22 @@ def run_child(a: argparse.Namespace) -> None:
     )
 
     periodic = a.system == "kolmogorov"
+    nx, ny, nz = a.cost or (NX, NY_PERIODIC if periodic else NY, NZ)
     solver: dict = {}
     if a.backend:
         solver["backend"] = a.backend
-    if a.pallas_kernel != "unset":
-        solver["pallas_kernel"] = a.pallas_kernel == "true"
+    if a.gpu_kernel:
+        solver["gpu_kernel"] = a.gpu_kernel
     update_parameters(
         Parameters(
             dist={"np0": 1, "np1": 1},
             phys={"system": a.system, "re": 100.0},
             geo={"lx": 5.0} if a.system == "pipe" else {"lx": 5.0, "lz": 5.0},
             res={
-                "nx": NX,
-                "ny": NY_PERIODIC if periodic else NY,
-                "nz": NZ,
-                "fd_order": 4,
+                "nx": nx,
+                "ny": ny,
+                "nz": nz,
+                "fd_order": 4 if a.cost is None else 8,
                 "double_precision": True,
             },
             step={
@@ -208,33 +225,72 @@ def run_child(a: argparse.Namespace) -> None:
                 s, *_ = mod.predict_and_fully_correct(s)
         return mod.get_perturbation_energy(from_solver(s))
 
-    rec: dict = {"jvp": None, "grad": None, "fd": None, "ad": None}
-    try:
-        _, tangent = jax.jvp(energy, (s0,), (jnp.ones_like(s0) * 1e-3,))
-        rec["jvp"] = "ok"
-        rec["jvp_value"] = float(tangent)
-    except Exception as exc:  # noqa: BLE001 - reported, not handled
-        rec["jvp"] = f"{type(exc).__name__}: {_first_line(exc)}"
+    if a.cost is not None:
+        print(RESULT_TAG + json.dumps(_cost(energy, s0)))
+        return
 
-    try:
-        g = jax.grad(energy)(s0)
-        direction = jax.random.normal(
-            jax.random.key(0), s0.shape, dtype=jnp.float64
-        ).astype(s0.dtype)
-        eps = 1e-6
-        fd = float(
-            energy(s0 + eps * direction) - energy(s0 - eps * direction)
-        ) / (2 * eps)
-        # The directional derivative Re<conj(g), d> (why the conjugate:
-        # ``tests/test_autodiff.py``, ``_check_grad``).
-        ad = float(jnp.real(jnp.sum(jnp.conj(g) * direction)))
-        rec["grad"] = "ok"
-        rec["fd"], rec["ad"] = fd, ad
-        rec["rel"] = abs(fd - ad) / max(abs(fd), 1e-300)
-    except Exception as exc:  # noqa: BLE001 - reported, not handled
-        rec["grad"] = f"{type(exc).__name__}: {_first_line(exc)}"
+    rec: dict = {}
 
+    def attempt(what: str, derivative: Callable, difference: Callable) -> None:
+        """Record *derivative* and how far *difference* is from it."""
+        try:
+            ad, fd = float(derivative()), float(difference())
+            rec[what], rec[f"{what}_ad"], rec[f"{what}_fd"] = "ok", ad, fd
+            rec[f"{what}_rel"] = abs(fd - ad) / max(abs(fd), 1e-300)
+        except Exception as exc:  # noqa: BLE001 - reported, not handled
+            rec[what] = f"{type(exc).__name__}: {_first_line(exc)}"
+
+    # Complex, so that the imaginary half of a derivative counts too.
+    d = jax.random.normal(jax.random.key(0), s0.shape, s0.dtype)
+    eps = 1e-6
+
+    def central(f: Callable) -> Callable:
+        return lambda: (f(s0 + eps * d) - f(s0 - eps * d)) / (2 * eps)
+
+    def pair(g: jax.Array) -> jax.Array:
+        # For a real-valued function of a complex input jax.grad returns
+        # df/dx - i df/dy, so the derivative along d is Re(sum(g d)).
+        return jnp.real(jnp.sum(g * d))
+
+    def forward(d: jax.Array) -> jax.Array:
+        return jax.jvp(energy, (s0,), (d,))[1]
+
+    slope = jax.grad(energy)
+    attempt("jvp", lambda: forward(d), central(energy))
+    attempt(
+        "batch",
+        lambda: jax.vmap(forward)(jnp.stack([0 * d, d]))[1],
+        central(energy),
+    )
+    attempt("grad", lambda: pair(slope(s0)), central(energy))
+    attempt(
+        "second",
+        lambda: pair(jax.jvp(slope, (s0,), (d,))[1]),
+        central(lambda s: pair(slope(s))),
+    )
     print(RESULT_TAG + json.dumps(rec))
+
+
+def _cost(energy: Callable, s0: jax.Array) -> dict:
+    """Seconds and temporaries of the energy and its two derivatives."""
+    import jax
+
+    out = {}
+    for what, f in (
+        ("value", energy),
+        ("jvp", lambda s: jax.jvp(energy, (s,), (s,))),
+        ("grad", jax.value_and_grad(energy)),
+    ):
+        program = jax.jit(f).lower(s0).compile()
+        memory = program.memory_analysis()
+        times = []
+        for _ in range(6):
+            start = time.perf_counter()
+            jax.block_until_ready(program(s0))
+            times.append(time.perf_counter() - start)
+        out[what] = min(times[1:])
+        out[f"{what}_mib"] = memory.temp_size_in_bytes / 2**20
+    return out
 
 
 def _first_line(exc: BaseException) -> str:
@@ -258,7 +314,9 @@ def _reason(message: str) -> str:
 # ── the parent: spawn, collect, tabulate ─────────────────────────
 
 
-def spawn(row: _Row, platform: str, timeout: int) -> dict:
+def spawn(
+    row: _Row, platform: str, timeout: int, cost: list[int] | None = None
+) -> dict:
     """Run one configuration in its own process; parse its result."""
     system, scheme, n, backend, kern = row
     cmd = [
@@ -267,68 +325,80 @@ def spawn(row: _Row, platform: str, timeout: int) -> dict:
         "--scheme", scheme,
         "--corrector-iterations", str(n),
         "--dist.platform", platform,
-        "--pallas-kernel",
-        "unset" if kern is None else str(kern).lower(),
     ]  # fmt: skip
+    if kern:
+        cmd += ["--gpu-kernel", kern]
     if backend:
         cmd += ["--backend", backend]
+    if cost:
+        cmd += ["--cost", *map(str, cost)]
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout, cwd=REPO
         )
     except subprocess.TimeoutExpired:
-        return {"jvp": "timeout", "grad": "timeout"}
+        return dict.fromkeys(MODES, "timeout")
     for line in proc.stdout.splitlines():
         if line.startswith(RESULT_TAG):
             return json.loads(line[len(RESULT_TAG) :])
     tail = (proc.stderr or proc.stdout).strip().splitlines()
-    return {
-        "jvp": "crash",
-        "grad": "crash",
-        "note": tail[-1][:90] if tail else f"exit {proc.returncode}",
-    }
+    note = tail[-1][:90] if tail else f"exit {proc.returncode}"
+    return dict.fromkeys(MODES, f"crash: {note}")
 
 
 def render(rows: tuple[_Row, ...], results: list[dict]) -> str:
-    """The Markdown table."""
-    head = "| configuration | `jax.jvp` | `jax.grad` | vs central difference |"
-    out = [head, "|---|---|---|---|"]
+    """The Markdown table: each mode's distance from its difference."""
+    out = [
+        "| configuration | " + " | ".join(MODES.values()) + " |",
+        "|---" * (1 + len(MODES)) + "|",
+    ]
     for row, rec in zip(rows, results, strict=True):
-        jvp = (
-            "ok"
-            if rec.get("jvp") == "ok"
-            else f"**{_reason(str(rec.get('jvp')))}**"
+        cells = [
+            f"right to {rec[f'{mode}_rel']:.1e}"
+            if rec.get(mode) == "ok"
+            else f"**{_reason(str(rec.get(mode)))}**"
+            for mode in MODES
+        ]
+        out.append(f"| {label(row)} | " + " | ".join(cells) + " |")
+    return "\n".join(out)
+
+
+def render_cost(rows: tuple[_Row, ...], results: list[dict]) -> str:
+    """The Markdown table of ``--cost``."""
+    out = [
+        "| configuration | energy, ms | forward | reverse "
+        "| temporaries, MiB: energy | forward | reverse |",
+        "|---" * 7 + "|",
+    ]
+    for row, rec in zip(rows, results, strict=True):
+        if "value" not in rec:
+            out.append(f"| {label(row)} | **{rec['jvp']}** |" + " |" * 5)
+            continue
+        out.append(
+            f"| {label(row)} | {1e3 * rec['value']:.2f} "
+            f"| x{rec['jvp'] / rec['value']:.2f} "
+            f"| x{rec['grad'] / rec['value']:.2f} "
+            f"| {rec['value_mib']:.0f} | {rec['jvp_mib']:.0f} "
+            f"| {rec['grad_mib']:.0f} |"
         )
-        grad = (
-            "ok"
-            if rec.get("grad") == "ok"
-            else f"**{_reason(str(rec.get('grad')))}**"
-        )
-        if rec.get("grad") == "ok":
-            check = (
-                f"fd={rec['fd']:+.6e} ad={rec['ad']:+.6e} "
-                f"(rel {rec['rel']:.1e})"
-            )
-        else:
-            check = "—"
-        out.append(f"| {label(row)} | {jvp} | {grad} | {check} |")
     return "\n".join(out)
 
 
 def fault(row: _Row, rec: dict) -> str | None:
     """What contradicts the module docstring in a row's result, if any."""
     system, scheme, iterations, *_ = row
-    if rec.get("jvp") != "ok":
-        return f"forward mode: {rec.get('jvp')}"
-    if rec.get("grad") != "ok":
-        dynamic = iterations == 0 and not (
-            system == "kolmogorov" and scheme == "cnab2"
-        )
-        if dynamic and "while_loop" in str(rec.get("grad")):
-            return None
-        return f"reverse mode: {rec.get('grad')}"
-    if not rec["rel"] <= REL_MAX:
-        return f"gradient off its central difference by {rec['rel']:.1e}"
+    dynamic = iterations == 0 and not (
+        system == "kolmogorov" and scheme == "cnab2"
+    )
+    for mode, name in MODES.items():
+        said = str(rec.get(mode))
+        if said != "ok":
+            reverse = mode in ("grad", "second")
+            if not (dynamic and reverse and "while_loop" in said):
+                return f"{name}: {said}"
+        elif not rec[f"{mode}_rel"] <= REL_MAX:
+            off = rec[f"{mode}_rel"]
+            return f"{name} off its central difference by {off:.1e}"
     return None
 
 
@@ -346,7 +416,14 @@ def main() -> None:
         "--corrector-iterations", type=int, default=0, help=argparse.SUPPRESS
     )
     ap.add_argument("--backend", default=None, help=argparse.SUPPRESS)
-    ap.add_argument("--pallas-kernel", default="unset", help=argparse.SUPPRESS)
+    ap.add_argument("--gpu-kernel", default=None, help=argparse.SUPPRESS)
+    ap.add_argument(
+        "--cost",
+        type=int,
+        nargs=3,
+        metavar=("NX", "NY", "NZ"),
+        help="Time the derivatives on this grid instead of checking them.",
+    )
     ap.add_argument(
         "--dist.platform",
         dest="platform",
@@ -371,12 +448,17 @@ def main() -> None:
         return
 
     rows = full_rows(a.platform) if a.full else ROWS
+    if a.cost:
+        rows = tuple(row for row in rows if row[2] > 0)
     print(f"grad_probe: {len(rows)} configurations on {a.platform}\n")
     results = []
     for i, row in enumerate(rows, 1):
         print(f"  [{i}/{len(rows)}] {label(row)}", flush=True)
-        results.append(spawn(row, a.platform, a.timeout))
+        results.append(spawn(row, a.platform, a.timeout, a.cost))
 
+    if a.cost:
+        print("\n" + render_cost(rows, results) + "\n")
+        sys.exit(0 if all("value" in rec for rec in results) else 1)
     print("\n" + render(rows, results) + "\n")
     faults = [
         f"{label(row)}: {said}"

@@ -59,10 +59,13 @@ Core and lab: `test_layering.py`: the core never names the lab
 what a plugin's entry points add (simulated), each loader's refusals and
 the flow-module hook lookup.
 
-Banded solve and Pallas kernel:
-- `test_banded_solver.py` (parity, whole tiles, cuda lowering, the
-  adjoint), `test_banded_solver_sharded.py` (a `(2, 2)` mesh, also for
+Banded solve and GPU kernel:
+- `test_banded_solver.py` (the portable sweeps, their adjoint, the
+  storage), `test_banded_solver_sharded.py` (a `(2, 2)` mesh, also for
   the wall-normal stencil).
+- `test_banded_kernels.py` (`--only`; the kernel's source executed on
+  the CPU through `_gpu_kernels.py`: solves, every derivative, batches,
+  cuda lowering, on one device and on `(2, 2)`).
 - `test_cuda_lowering.py` (both suites, `--only`): the whole step,
   plain and measured, lowers for cuda per geometry, scheme and mesh.
 

@@ -11,9 +11,10 @@ uv run python tests/test_laminar_smoke.py --np 2
 ```
 
 The whole suite runs on **CPU**. Nothing here needs a GPU: the
-Pallas/Triton kernel is validated in interpret mode and separately
-*lowered* for CUDA inside an abstract GPU mesh, so a compilation
-regression is caught on a machine with no GPU in it.
+Triton kernel's own source runs there on NumPy, and the solver is
+separately *lowered* for CUDA inside an abstract GPU mesh. On Linux with
+`jax-triton` installed that lowering compiles the kernel too, so a
+compilation regression is caught on a machine with no GPU in it.
 
 ## Why scripts and not plain pytest cases
 
@@ -85,7 +86,7 @@ variants; the claims the scripts back are mapped in
 
 | Area | Scripts (`test_` prefix dropped) |
 |---|---|
-| Banded solve, Pallas kernel and GPU lowering | `banded_solver`, `banded_solver_sharded`, `cuda_lowering` |
+| Banded solve, GPU kernel and its lowering | `banded_solver`, `banded_kernels`, `banded_solver_sharded`, `cuda_lowering` |
 | Geometry operators and grids | `cartesian`, `cylindrical`, `annular`, `wedge`, `integration`, `mean_mask`, `padding` |
 | Stepping | `laminar_smoke`, `random_smoke`, `cnab2`, `temporal_order`, `dense_step`, `adaptive`, `imm_continuity`, `energy_budget`, `autodiff`, `wall_normal_matvec` |
 | Parameters, bootstrap, device mesh, seeds | `param_surface`, `bootstrap`, `seeding`, `device_grid`, `host_placement`, `mpi_communicators` |

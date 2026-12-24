@@ -17,7 +17,10 @@ commit hooks ([Lint and format](#lint-and-format),
 [Commits](#commits)). Figure scripts also need the `plots` group:
 `uv run --group plots python scripts/snapshot_figure.py`. An
 accelerator is an extra of JAX's name, `uv sync --extra cuda13` (the
-README's Quick start lists them).
+README's Quick start lists them). The GPU kernel compiles without a GPU,
+on Linux with the `gpu-kernel` group:
+`uv run --group gpu-kernel python tests/test_banded_kernels.py`, which
+CI runs before a new JAX release is allowed in `pyproject.toml`.
 
 The repository is a
 [uv workspace](https://docs.astral.sh/uv/concepts/projects/workspaces/)

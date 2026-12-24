@@ -32,7 +32,7 @@ On CPU the solve takes the pure-JAX local sweep (the reference path);
 kernel numerics are pinned single-device by the interpret tests.  The
 ``mpirun``-based guards for the same class are the ``*-mpi-pad``
 entries of ``test_random_smoke.py`` and ``test_laminar_smoke.py``
-``--np`` variants.  The body's dispatch (``solvers._kernel_path``)
+``--np`` variants.  The body's dispatch (``solvers._kernel``)
 follows ``dist.platform`` unless overridden, so here it traces the CPU
 sweep.  ``test_cuda_lowering.py`` lowers the sharded kernel path;
 running it on several GPUs is not covered offline.
@@ -141,7 +141,7 @@ def test_per_shard_padded_factor_plane() -> None:
 
     The roundup is per *shard*, not global -- each device's kernel grid
     covers its own local block.  Both storages of the module
-    docstring's item 1 (``_kernel_path`` picks one) are asserted here,
+    docstring's item 1 (``_kernel`` picks one) are asserted here,
     since only the sharded mesh can tell a sum-of-local roundup from a
     global one.
     """
@@ -152,11 +152,11 @@ def test_per_shard_padded_factor_plane() -> None:
     nkz_loc, nkx_loc = NKZ // 2, NKX // 2
     assert nkz_loc % bm0 != 0 or nkx_loc % bm1 != 0  # locals must not tile
 
-    solvers_mod._force_kernel_path = True
+    solvers_mod._force_kernel = "triton"
     try:
         op_gpu = _sharded_pallas_op(_make_random_banded(NY, FD_P, seed=0))
     finally:
-        solvers_mod._force_kernel_path = False
+        solvers_mod._force_kernel = None
 
     def _roundup(n: int, b: int) -> int:
         return -(-n // b) * b

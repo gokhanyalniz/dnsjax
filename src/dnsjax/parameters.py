@@ -20,6 +20,7 @@ Design notes
 Measurements and rejected alternatives: ``docs/design/parameters.md``.
 """
 
+import importlib.util
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -1562,12 +1563,11 @@ class Termination(BaseModel):
     )
 
 
-#: The ``dist.platform`` values the Triton banded kernel runs on: those
-#: JAX's ``pallas_call`` lowers through its Triton backend.  JAX 0.12.1
-#: has no ``pallas_call`` rule for ``oneapi``, and a TPU lowers Pallas
-#: through Mosaic, which refuses the kernel's ``pltriton.CompilerParams``;
-#: both take the portable sweep (``solvers._kernel_path``).
-TRITON_PLATFORMS: tuple[str, ...] = ("cuda", "rocm")
+#: The GPU kernels of the banded solve (:mod:`dnsjax.solvers`), each with
+#: the ``dist.platform`` values it compiles for.  Everywhere else, on
+#: ``oneapi`` and TPUs included, the solve runs the portable pure-JAX
+#: sweep.
+GPU_KERNELS: dict[str, tuple[str, ...]] = {"triton": ("cuda", "rocm")}
 
 
 class Solver(BaseModel):
@@ -1577,25 +1577,25 @@ class Solver(BaseModel):
     transform batching.  These knobs select *how* the numerics are
     executed (speed / memory trade-offs), never the results.
 
-    ``backend`` picks the operator **storage**; ``pallas_kernel`` is a
-    separate axis picking which **sweep** reads banded storage (the
-    Triton kernel or the portable pure-JAX one), and so changes no
-    memory figure.  ``wall_normal_matvec`` is a third, independent
+    ``backend`` picks the operator **storage**; ``gpu_kernel`` is a
+    separate axis picking which **sweep** reads banded storage (a GPU
+    kernel or the portable pure-JAX one), and so changes no memory
+    figure.  ``wall_normal_matvec`` is a third, independent
     axis: how the wall-normal finite-difference *derivatives* (not the
     solves) are applied, a dense GEMM or a stencil, whose results agree
     to machine precision rather than bit for bit.
     """
 
     # ``"pallas"`` (the default for all wall-bounded systems): the
-    # production banded backend -- the Pallas/Triton kernel on CUDA and
-    # ROCm GPUs (validated on one GPU and on several), the same banded
-    # math as a pure-JAX sweep on CPU -- with the smallest operator
-    # storage (``O(N_y p)`` no-pivot banded factors per mode vs the
-    # dense ``O(N_y^2)``).  ``"dense"``: full ``Ny x Ny`` pivoted LU
-    # factors per Fourier mode, the *reference* backend the Pallas path
-    # is tested against, not a production one (a wall-bounded run
-    # selecting it prints a warning).  Both, the assembly and the
-    # setup-time stability check: :mod:`dnsjax.solvers`.
+    # production banded backend -- a custom kernel on CUDA and ROCm GPUs,
+    # the same banded math as a pure-JAX sweep elsewhere -- with the
+    # smallest operator storage (``O(N_y p)`` no-pivot banded factors
+    # per mode vs the dense ``O(N_y^2)``).  ``"dense"``: full
+    # ``Ny x Ny`` pivoted LU factors per Fourier mode, the *reference*
+    # backend the banded path is tested against, not a production one (a
+    # wall-bounded run selecting it prints a warning).  Both, the
+    # assembly and the setup-time stability check:
+    # :mod:`dnsjax.solvers`.
     # Triply-periodic systems have no wall-normal matrix solves (the
     # implicit step is diagonal in spectral space), so the field is
     # absent from the periodic parameter surfaces and the periodic
@@ -1608,19 +1608,17 @@ class Solver(BaseModel):
             "backend kept for readability and regression checks."
         ),
     )
-    # A *modifier* on the pallas backend, not a third backend (the class
-    # docstring): it pins the sweep the platform would otherwise choose
-    # (``solvers._kernel_path``, which says what each pin buys).
-    # ``False`` on a GPU costs the kernel's speed; ``True`` off
-    # ``TRITON_PLATFORMS`` cannot execute a Triton kernel and is
-    # refused.
-    pallas_kernel: bool | None = Field(
+    # A *modifier* on the banded backend, not a third backend (the class
+    # docstring): it pins the sweep that the platform would otherwise
+    # choose (:func:`gpu_kernel`).  ``"none"`` on a GPU costs the kernel's
+    # speed; a kernel that does not compile for the platform is refused.
+    gpu_kernel: Literal["triton", "none"] | None = Field(
         default=None,
         description=(
-            "Pallas backend only: force (true) or forbid (false) the "
-            "Triton banded kernel, overriding the automatic choice "
-            "(kernel on CUDA and ROCm GPUs, portable pure-JAX sweep "
-            "elsewhere)."
+            "Banded backend only: the kernel that solves on a GPU. "
+            "'triton' runs on CUDA and ROCm GPUs, where it is the "
+            "default; 'none' takes the portable pure-JAX sweep that every "
+            "other platform runs."
         ),
     )
     # How the wall-normal FD matrices (``D1``, ``D2``, the curvilinear
@@ -1644,11 +1642,11 @@ class Solver(BaseModel):
             "machine precision."
         ),
     )
-    # ``"pallas"`` backend only: one Pallas program sweeps a
+    # ``"pallas"`` backend only: one GPU program sweeps a
     # ``bm0 x bm1`` tile of Fourier modes (default 2: the H100 tuning;
-    # the ``solvers`` Design notes, "The Pallas mode tile").  The mode
+    # the ``solvers`` Design notes, "The kernel's mode tile").  The mode
     # plane is padded up to whole tiles (why: the
-    # ``solvers._pallas_banded_solve`` docstring, "Why the plane is
+    # ``solvers._tiled_solve`` docstring, "Why the plane is
     # padded"); the padded modes cost memory and solve work
     # proportional to the roundup fraction -- negligible at DNS mode
     # counts, but worth shrinking the tile for when the plane is small
@@ -2588,7 +2586,7 @@ def validate_parameters() -> None:
                 "not be applied."
             )
 
-    # The Pallas kernel tiles the mode plane in ``bm0 x bm1`` blocks;
+    # The GPU kernel tiles the mode plane in ``bm0 x bm1`` blocks, and
     # Triton block loads require power-of-two tile dims.
     for name in ("pallas_block_m0", "pallas_block_m1"):
         v = getattr(params.solver, name)
@@ -2598,16 +2596,28 @@ def validate_parameters() -> None:
                 "(Triton block-load constraint)."
             )
 
-    # Pinning the Triton kernel needs a platform it lowers for.
+    # A pinned kernel needs a platform it compiles for, and a kernel that
+    # will run needs its package.
+    pinned = params.solver.gpu_kernel
+    platforms = GPU_KERNELS.get(pinned or "none", ())
+    if platforms and params.dist.platform not in platforms:
+        raise ValueError(
+            f"solver.gpu_kernel = {pinned!r} compiles for dist.platform "
+            f"{' or '.join(map(repr, platforms))}, not "
+            f"{params.dist.platform!r}.  Leave it unset for the automatic "
+            "choice."
+        )
     if (
-        params.solver.pallas_kernel
-        and params.dist.platform not in TRITON_PLATFORMS
+        params.solver.backend != "dense"
+        and params.phys.system in walled_systems
+        and gpu_kernel() == "triton"
+        and importlib.util.find_spec("jax_triton") is None
     ):
         raise ValueError(
-            "solver.pallas_kernel=true needs a dist.platform the Triton "
-            f"banded kernel lowers for ({', '.join(TRITON_PLATFORMS)}; "
-            f"it is {params.dist.platform!r}).  Leave it unset for the "
-            "automatic choice."
+            "the banded solve's GPU kernel needs jax-triton, which is not "
+            "installed: install dnsjax with the extra of its backend, e.g. "
+            "dnsjax[cuda13] or dnsjax[rocm7-local], or take the slower "
+            'portable sweep with solver.gpu_kernel = "none".'
         )
 
     # The dense backend is a readability/regression reference, not a
@@ -2633,6 +2643,20 @@ def validate_parameters() -> None:
         raise FileNotFoundError(
             f"Wall grid file not found: {params.geo.wall_grid}"
         )
+
+
+def gpu_kernel() -> str | None:
+    """The kernel of the banded solve in this run; ``None``: no kernel.
+
+    ``solver.gpu_kernel``, or where that is unset what ``dist.platform``
+    runs by default.  ``None`` stands for the portable pure-JAX sweep.
+    """
+    chosen = params.solver.gpu_kernel
+    if chosen is None:
+        chosen = "triton"
+        if params.dist.platform not in GPU_KERNELS[chosen]:
+            return None
+    return None if chosen == "none" else chosen
 
 
 def round_up_padded(n_padded: int, divisor: int) -> int:

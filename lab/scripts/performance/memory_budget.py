@@ -69,8 +69,8 @@ in question, or scale it by that law.
 **The step on an NVIDIA GPU, without one.**  ``--gpu SPEC`` compiles
 the same program for the GPU that *SPEC* describes and reads its
 device-memory assignment: XLA's CUDA compiler runs in full (fusion,
-layout, schedule, the Triton kernels, buffer assignment) on compile-only
-devices.  It needs JAX's CUDA plugin, so Linux with
+layout, schedule, the banded solve's kernels, buffer assignment) on
+compile-only devices.  It needs JAX's CUDA plugin and Triton, so Linux with
 ``dnsjax[cuda13]``, and neither a GPU nor a driver; on a Mac, a
 container in a virtual machine does.  *SPEC* is a target
 description in protobuf text, such as ``h100_sxm.txtpb`` in XLA's
@@ -310,6 +310,7 @@ def _child(args: argparse.Namespace) -> int:
 
     import importlib
 
+    import jax
     import jax.numpy as jnp
 
     import dnsjax.solvers as solvers
@@ -318,9 +319,12 @@ def _child(args: argparse.Namespace) -> int:
 
     if args.gpu:
         # What a GPU run chooses, before the flow stores its factors.
-        # The setup runs on the host, its solves in interpret mode.
-        kernel = params.solver.pallas_kernel is not False
-        solvers._force_kernel_path = solvers._force_interpret = kernel
+        # The setup runs on the host, where the kernel does not: its solves
+        # return their right-hand sides, of which only the shapes count.
+        solvers._force_kernel = (
+            None if params.solver.gpu_kernel == "none" else "triton"
+        )
+        sweep, solvers._sweep = solvers._sweep, lambda f, b, *_: b
         if params.solver.wall_normal_matvec == "auto":
             params.solver.wall_normal_matvec = "dense"
     spec = spec_for(params.phys.system)
@@ -329,7 +333,9 @@ def _child(args: argparse.Namespace) -> int:
     to_solver = getattr(mod, "to_solver_basis", None)
     if to_solver is not None:
         state = to_solver(state)
-    solvers._force_interpret = False
+    jax.block_until_ready(state)
+    if args.gpu:
+        solvers._sweep = sweep
 
     def cells(fn):
         """What the bound step closes over: the jitted step, its flow
@@ -357,6 +363,11 @@ def _child(args: argparse.Namespace) -> int:
         mesh = _gpu_mesh(
             args.gpu, (args.np0, args.np1), sharding.mesh.axis_names
         )
+        if solvers._force_kernel:
+            from dnsjax import banded_triton
+
+            major, minor = mesh.devices.flat[0].compute_capability.split(".")
+            banded_triton.COMPUTE_CAPABILITY = 10 * int(major) + int(minor)
         lowered = _lower_on(mesh, step, step_args)
     else:
         lowered = step.lower(*step_args)
@@ -526,7 +537,7 @@ def main() -> int:
     reduce_ny = wall and prod.solver.backend != "dense"
     ny, nz = prod.res.ny, prod.res.nz
     budget = int(args.child_field_mib * 2**20)
-    kernel = args.gpu and wall and prod.solver.pallas_kernel is not False
+    kernel = args.gpu and wall and prod.solver.gpu_kernel != "none"
     tile = prod.solver.pallas_block_m1 if kernel else 1
     print(
         f"{prod.phys.system}, {prod.res.nx} x {ny} x {nz}, fd_order "

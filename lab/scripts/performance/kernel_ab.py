@@ -1,0 +1,509 @@
+#!/usr/bin/env python3
+r"""Compare the banded solve's GPU kernels, and tune them.
+
+One process, on one GPU, on the flow and grid that the solver's own flags
+describe.  ``--arms`` names the variants; the first is the reference that
+the others are timed against::
+
+    # is the kernel as fast as the reference one?  (JAX 0.12.1 only)
+    .venv/bin/python lab/scripts/performance/kernel_ab.py \
+        --arms pallas triton triton:4x32 triton:trimmed \
+        --dist.platform cuda --phys.system plane-couette \
+        --res.nx 256 --res.ny 129 --res.nz 256
+    # which tile and warp count?  the solves alone
+    .venv/bin/python lab/scripts/performance/kernel_ab.py --solve-only \
+        --arms triton triton:{1,2,4,8}x{16,32,64,128}:w{1,2,4,8} \
+        --csv sweep.csv --dist.platform cuda ...
+    # the fastest of such a table
+    .venv/bin/python lab/scripts/performance/kernel_ab.py --pick sweep.csv
+
+An arm is a kernel (``triton``, or ``pallas``, the reference in
+``_pallas_reference.py``, which needs JAX 0.12.1) and, colon-separated, what
+differs from its defaults: ``KZxKX``, the tile; ``wN``, Triton's warps per
+program; ``trimmed``, factors without the structural zeros
+(``dnsjax.solvers._TRIM_KERNEL_FACTORS``).  A warp has 32 lanes, so a
+program's lanes carry `$2 m_z m_x / 32 w$` numbers each; arms outside 1 to
+4 are left out with a note, since at 8 the window of solved rows alone
+fills half of a thread's registers.
+
+Per arm, for ``Lk_op`` and ``Hk_op``:
+
+- the largest difference from the portable sweep's solution, relative to
+  the solution, on a random right-hand side.  An arm above ``--tol`` is
+  wrong: it is reported, not timed, and the exit status is 1;
+- the time of one solve, and the size of the factors;
+
+and, without ``--solve-only``, for the whole step from a random
+perturbation: the time per step, the compiled program's memory, and the
+difference between the final states.
+
+**Timing.**  Each arm is timed against the reference in ``--pairs``
+alternating pairs whose order flips from one to the next, each sample at
+least ``--sample-ms`` long.  The ratio arm / reference is the median over
+the pairs, with its range.  Only the reference and one arm are on the card
+at a time.
+
+``--csv FILE`` appends a row per arm and quantity.  ``--on-cpu`` executes the
+kernels' own source on the CPU instead (``tests/_gpu_kernels.py``): it checks
+this script and the arithmetic, and its times mean nothing.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import copy
+import csv
+import functools
+import importlib
+import math
+import statistics
+import sys
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[2]
+
+FIELDS = [
+    "device",
+    "jax",
+    "system",
+    "scheme",
+    "nx",
+    "ny",
+    "nz",
+    "fd_order",
+    "double",
+    "corrector_iterations",
+    "quantity",
+    "arm",
+    "reference",
+    "status",
+    "error",
+    "ms",
+    "reference_ms",
+    "ratio",
+    "ratio_min",
+    "ratio_max",
+    "factor_mib",
+    "argument_mib",
+    "temp_mib",
+]
+
+
+@dataclass(frozen=True)
+class Arm:
+    """One variant of the kernel."""
+
+    name: str
+    kernel: str
+    tile: tuple[int, int]
+    warps: int = 4
+    trimmed: bool = False
+
+    @property
+    def per_lane(self) -> float:
+        """Numbers a lane carries: two columns of a tile's modes."""
+        return 2 * math.prod(self.tile) / (32 * self.warps)
+
+
+#: Each kernel's own tile.
+TILES = {"triton": (2, 32), "pallas": (2, 32)}
+
+
+def parse_arm(name: str) -> Arm:
+    """The arm that *name* describes (module docstring)."""
+    kernel, *rest = name.split(":")
+    if kernel not in TILES:
+        raise SystemExit(f"{name}: no kernel {kernel!r}, only {list(TILES)}")
+    chosen: dict = {"tile": TILES[kernel]}
+    for part in rest:
+        if part == "trimmed" and kernel == "triton":
+            chosen["trimmed"] = True
+        elif part[0] == "w" and part[1:].isdigit() and kernel == "triton":
+            chosen["warps"] = int(part[1:])
+        elif len(sizes := part.split("x")) == 2 and all(
+            s.isdigit() for s in sizes
+        ):
+            chosen["tile"] = (int(sizes[0]), int(sizes[1]))
+        else:
+            raise SystemExit(f"{name}: {kernel} has no variant {part!r}")
+    return Arm(name=name, kernel=kernel, **chosen)
+
+
+@contextlib.contextmanager
+def chosen(arm: Arm, on_cpu: bool) -> Iterator[None]:
+    """Trace the solver with *arm* as its kernel.
+
+    What *arm* sets is read while a program is traced, or an operator
+    stored, so both happen inside; the compiled program runs anywhere.
+    """
+    import dnsjax.solvers as solvers
+    from dnsjax.parameters import params
+
+    with contextlib.ExitStack() as stack:
+
+        def put(owner: object, name: str, value: object) -> None:
+            stack.callback(setattr, owner, name, getattr(owner, name))
+            setattr(owner, name, value)
+
+        put(solvers, "_force_kernel", "triton")
+        put(solvers, "_TRIM_KERNEL_FACTORS", arm.trimmed)
+        put(params.solver, "pallas_block_m0", arm.tile[0])
+        put(params.solver, "pallas_block_m1", arm.tile[1])
+        if arm.kernel == "pallas":
+            import _pallas_reference as module
+
+            module.INTERPRET = on_cpu
+            # ``pallas_call`` leaves out the mesh axes a result varies over.
+            unchecked = functools.partial(solvers.shard_map, check_vma=False)
+            put(solvers, "shard_map", unchecked)
+        else:
+            if on_cpu:
+                import _gpu_kernels
+
+                stack.enter_context(_gpu_kernels.executing(arm.kernel))
+            module = solvers._kernel_module()
+            put(module, "NUM_WARPS", arm.warps)
+        put(solvers, "_kernel_module", lambda: module)
+        yield
+
+
+def plain_factors(op: object, plane: tuple[int, int]) -> list[tuple]:
+    """Each family's whole factors, unpadded, the diagonal plain."""
+    nkz, nkx = plane
+    L, U = op.L, op.U
+    families = range(L.shape[0]) if L.ndim == 5 else [...]
+    pairs = []
+    for f in families:
+        Lf, Uf = L[f][..., :nkz, :nkx], U[f][..., :nkz, :nkx]
+        pairs.append((Lf, Uf.at[:, 0].set(1.0 / Uf[:, 0])))
+    return pairs
+
+
+def operator(pairs: list[tuple], arm: Arm) -> object:
+    """The operator *arm* stores; call it inside :func:`chosen`."""
+    import numpy as np
+
+    from dnsjax import solvers
+
+    trim = None
+    if arm.trimmed:
+        reach = np.max([solvers._row_reach(*pair) for pair in pairs], axis=0)
+        trim = solvers._least_trim(*reach, pairs[0][0].shape[1])
+    return solvers._pack_banded_factors(pairs, trim)
+
+
+def paired(
+    reference: Callable[[], None],
+    arm: Callable[[], None],
+    pairs: int,
+    sample_ms: float,
+) -> tuple[float, float, list[float]]:
+    """Median seconds of the arm and the reference, and the pairs' ratios."""
+    arms = (reference, arm)
+    for fn in arms * 2:
+        fn()
+    start = time.perf_counter()
+    reference()
+    once = time.perf_counter() - start
+    inner = max(1, math.ceil(1e-3 * sample_ms / once))
+    times: tuple[list[float], list[float]] = ([], [])
+    for pair in range(pairs):
+        for which in (0, 1) if pair % 2 else (1, 0):
+            start = time.perf_counter()
+            for _ in range(inner):
+                arms[which]()
+            times[which].append((time.perf_counter() - start) / inner)
+    ratios = [a / r for r, a in zip(*times, strict=True)]
+    return statistics.median(times[1]), statistics.median(times[0]), ratios
+
+
+def pick(table: Path) -> str:
+    """The Triton or other arm with the smallest geometric-mean ratio.
+
+    Over the solves of *table* that were timed for it, among the arms that
+    have a row for every one of them.
+    """
+    with table.open() as f:
+        rows = [r for r in csv.DictReader(f) if r["quantity"] != "step"]
+    cases = {tuple(r[k] for k in FIELDS[:11]) for r in rows}
+    logs: dict[str, dict] = {}
+    for r in rows:
+        case = tuple(r[k] for k in FIELDS[:11])
+        if r["status"] == "ok" and r["ratio"]:
+            logs.setdefault(r["arm"], {})[case] = math.log(float(r["ratio"]))
+    mean = {
+        arm: statistics.fmean(of.values())
+        for arm, of in logs.items()
+        if len(of) == len(cases)
+    }
+    if not mean:
+        raise SystemExit(f"{table}: no arm was timed on every solve")
+    return min(mean, key=mean.get)
+
+
+def jitted_step(mod: object, scheme: str) -> tuple[Callable, object, object]:
+    """The step's function, ``fourier`` and ``flow`` behind the bound step."""
+    name = "step_cnab2" if scheme == "cnab2" else "predict_and_fully_correct"
+    fn = getattr(mod, name)
+    cells = (c.cell_contents for c in fn.__closure__)
+    bound = dict(zip(fn.__code__.co_freevars, cells, strict=True))
+    step = bound[f"_{name}_jit"].__wrapped__
+    return step, bound["fourier"], bound["flow"]
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description="Compare and tune the banded solve's GPU kernels."
+    )
+    ap.add_argument("--arms", nargs="+", default=["triton"])
+    ap.add_argument("--solve-only", action="store_true")
+    ap.add_argument("--pairs", type=int, default=10)
+    ap.add_argument("--sample-ms", type=float, default=50.0)
+    ap.add_argument("--steps", type=int, default=5, help="steps per call")
+    ap.add_argument("--tol", type=float, default=None)
+    ap.add_argument("--csv", type=Path)
+    ap.add_argument("--on-cpu", action="store_true")
+    ap.add_argument("--pick", type=Path, metavar="CSV")
+    args, solver_args = ap.parse_known_args()
+    if args.pick:
+        print(pick(args.pick))
+        return 0
+
+    arms = [parse_arm(name) for name in dict.fromkeys(args.arms)]
+    reference, *others = arms
+    for arm in [a for a in others if not 1 <= a.per_lane <= 4]:
+        print(f"left out: {arm.name}, {arm.per_lane:g} numbers per lane")
+        others.remove(arm)
+    sys.path[:0] = [str(HERE), str(REPO / "tests")]
+
+    from dnsjax.bootstrap import (
+        configure_jax_platform,
+        platform_from_argv,
+        resolve_parameters,
+    )
+    from dnsjax.parameters import padded_res, params, validate_parameters
+
+    resolve_parameters(solver_args, toml_path=False)
+    validate_parameters()
+    padded_res.set_padded_resolution(params)
+    configure_jax_platform(
+        platform_from_argv(), double_precision=params.res.double_precision
+    )
+
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    from dnsjax import solvers
+    from dnsjax.flows.registry import spec_for
+    from dnsjax.sharding import sharding
+
+    if sharding.np0 * sharding.np1 != 1:
+        raise SystemExit("one device only")
+    if not args.on_cpu and jax.default_backend() != "gpu":
+        raise SystemExit("needs a GPU, or --on-cpu")
+    spec = spec_for(params.phys.system)
+    if spec.geometry == "triply-periodic" or params.solver.backend != "pallas":
+        raise SystemExit("needs a wall-bounded flow and the banded backend")
+    tol = args.tol or (1e-11 if params.res.double_precision else 1e-3)
+
+    with chosen(reference, args.on_cpu):
+        mod = importlib.import_module(spec.flow_module)
+        step, fourier, flow = jitted_step(mod, params.step.scheme)
+        jax.block_until_ready(flow)
+    plane = (sharding.nz_spec, sharding.nx_spec)
+    factors = {
+        name: plain_factors(getattr(flow, name), plane)
+        for name in ("Lk_op", "Hk_op")
+    }
+    common = {
+        "device": jax.devices()[0].device_kind,
+        "jax": jax.__version__,
+        "system": params.phys.system,
+        "scheme": params.step.scheme,
+        "nx": params.res.nx,
+        "ny": params.res.ny,
+        "nz": params.res.nz,
+        "fd_order": params.res.fd_order,
+        "double": params.res.double_precision,
+        "corrector_iterations": params.step.corrector_iterations,
+        "reference": reference.name,
+    }
+    print(", ".join(f"{k} {v}" for k, v in common.items()), flush=True)
+    records: list[dict] = []
+
+    def record(**row: object) -> None:
+        records.append(common | row)
+        if args.csv:
+            new = not args.csv.exists()
+            with args.csv.open("a", newline="") as f:
+                writer = csv.DictWriter(f, FIELDS)
+                if new:
+                    writer.writeheader()
+                writer.writerow(records[-1])
+
+    def right_hand_side(name: str) -> tuple:
+        """Random, and the portable sweep's solution of it."""
+        pairs = factors[name]
+        shape = (params.res.ny, len(pairs), *plane)
+        rng = np.random.default_rng(1)
+        parts = rng.standard_normal((2, *shape))
+        b = jnp.asarray(parts[0] + 1j * parts[1], sharding.complex_type)
+        solve = jax.jit(solvers._banded_solve_mode_inner)
+        want = [solve(*pair, b[:, c]) for c, pair in enumerate(pairs)]
+        return b, jnp.stack(want, axis=1)
+
+    def solver(arm: Arm, name: str, b: object) -> tuple[Callable, float]:
+        """*arm*'s compiled solve, and its factors' MiB."""
+        with chosen(arm, args.on_cpu):
+            op = operator(factors[name], arm)
+            solve = (
+                jax.jit(lambda op, b: op.solve(b, component_axis=1))
+                .lower(op, b)
+                .compile()
+            )
+        size = sum(a.nbytes for a in jax.tree.leaves(op)) / 2**20
+        return lambda: jax.block_until_ready(solve(op, b)), size
+
+    def difference(a: object, b: object) -> float:
+        worst = float(jnp.max(jnp.abs(a - b)) / jnp.max(jnp.abs(b)))
+        return worst if math.isfinite(worst) else math.inf
+
+    wrong: set[Arm] = set()
+    for name in ("Lk_op", "Hk_op"):
+        b, want = right_hand_side(name)
+        run = {}
+        for arm in (reference, *others):
+            row = {"quantity": name, "arm": arm.name}
+            try:
+                fn, size = solver(arm, name, b)
+                row["error"] = difference(fn(), want)
+            except Exception as err:  # noqa: BLE001 - reported, and counted
+                said = f"{type(err).__name__}: {err}".splitlines()[0][:200]
+                record(**row, status=said)
+                print(f"{name} {arm.name}: FAILED, {said}", flush=True)
+                wrong.add(arm)
+                continue
+            row |= {"factor_mib": size, "status": "ok"}
+            if row["error"] > tol:
+                row["status"] = "wrong"
+                wrong.add(arm)
+                print(f"{name} {arm.name}: WRONG by {row['error']:.1e}")
+            elif arm is reference:
+                run[arm] = fn
+                print(f"{name} {arm.name}: right to {row['error']:.1e}")
+                continue
+            elif reference in run:
+                ms, ref, ratios = paired(
+                    run[reference], fn, args.pairs, args.sample_ms
+                )
+                row |= {
+                    "ms": 1e3 * ms,
+                    "reference_ms": 1e3 * ref,
+                    "ratio": statistics.median(ratios),
+                    "ratio_min": min(ratios),
+                    "ratio_max": max(ratios),
+                }
+                print(
+                    f"{name} {arm.name}: {1e3 * ms:.3f} ms against "
+                    f"{1e3 * ref:.3f}, ratio {row['ratio']:.3f} "
+                    f"({min(ratios):.3f} to {max(ratios):.3f}), right to "
+                    f"{row['error']:.1e}, factors {size:.1f} MiB",
+                    flush=True,
+                )
+            record(**row)
+        del run, b, want
+    if args.solve_only or reference in wrong:
+        return int(bool(wrong))
+
+    from dnsjax.ic.random_field import generate_random_state
+
+    init = params.init
+    start = generate_random_state(
+        0.1,
+        init.random_smoothness,
+        init.random_wall_smoothness,
+        init.random_wall_confinement,
+        1,
+    )
+    start = getattr(mod, "to_solver_basis", lambda s: s)(start)
+    carry = params.step.scheme == "cnab2"
+    donated = (0, 1) if carry else (0,)
+
+    def stepper(arm: Arm) -> tuple[Callable, Callable, object]:
+        """Advance *arm*'s own copy of the state; read it; its memory."""
+        with chosen(arm, args.on_cpu):
+            own = copy.copy(flow)
+            for name in ("Lk_op", "Hk_op"):
+                setattr(own, name, operator(factors[name], arm))
+            live = [start + 0]
+            if carry:
+                live.append(jnp.zeros_like(start[: spec.n_components]))
+            program = (
+                jax.jit(lambda *a: step(*a), donate_argnums=donated)
+                .lower(*live, fourier, own)
+                .compile()
+            )
+
+        def advance() -> None:
+            for _ in range(args.steps):
+                live[:] = program(*live, fourier, own)[: len(live)]
+            jax.block_until_ready(live)
+
+        return advance, lambda: live[0], program.memory_analysis()
+
+    advance_ref, state_ref, _ = stepper(reference)
+    calls_ref = [0]
+
+    def run_ref() -> None:
+        advance_ref()
+        calls_ref[0] += 1
+
+    for arm in [a for a in others if a not in wrong]:
+        advance, state, memory = stepper(arm)
+        # Both arms from one state, so that the final ones compare.
+        behind, calls = calls_ref[0], [0]
+
+        def run_arm(advance: Callable = advance, calls: list = calls) -> None:
+            advance()
+            calls[0] += 1
+
+        for _ in range(behind):
+            run_arm()
+        ms, ref, ratios = paired(run_ref, run_arm, args.pairs, args.sample_ms)
+        while calls[0] < calls_ref[0]:
+            run_arm()
+        error = difference(state(), state_ref())
+        row = {
+            "quantity": "step",
+            "arm": arm.name,
+            "status": "ok",
+            "error": error,
+            "ms": 1e3 * ms / args.steps,
+            "reference_ms": 1e3 * ref / args.steps,
+            "ratio": statistics.median(ratios),
+            "ratio_min": min(ratios),
+            "ratio_max": max(ratios),
+            "argument_mib": memory.argument_size_in_bytes / 2**20,
+            "temp_mib": memory.temp_size_in_bytes / 2**20,
+        }
+        record(**row)
+        print(
+            f"step {arm.name}: {row['ms']:.3f} ms against "
+            f"{row['reference_ms']:.3f}, ratio {row['ratio']:.3f} "
+            f"({min(ratios):.3f} to {max(ratios):.3f}); arguments "
+            f"{row['argument_mib']:.1f} MiB, temporaries "
+            f"{row['temp_mib']:.1f} MiB; states {error:.1e} apart after "
+            f"{args.steps * calls[0]} steps",
+            flush=True,
+        )
+    return int(bool(wrong))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

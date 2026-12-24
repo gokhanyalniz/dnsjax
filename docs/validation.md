@@ -101,11 +101,12 @@ map to them as follows.
 | Taylor–Couette's wall-torque columns satisfy the steady angular-momentum balance between the two cylinders, in Taylor vortices | `tests/test_torque_balance.py` |
 | Laminar states step at machine precision, every wall-bounded flow | `tests/test_laminar_smoke.py` |
 | Random initial conditions integrate through the full nonlinear path, every distinct stepping machinery | `tests/test_random_smoke.py` |
-| The Pallas banded kernel agrees, in interpret mode, with the pure-JAX banded sweep, and for stacked operators with the dense reference solver | `tests/test_banded_solver.py` |
+| The GPU's banded kernel, its own source executed on the CPU, agrees with dense solves, per mode and stacked over components, on one device and on a `(2, 2)` mesh | `tests/test_banded_kernels.py` |
 | The pure-JAX banded sweep agrees with the dense reference solver, on one device and sharded across a `(2, 2)` mesh | `tests/test_banded_solver.py`, `tests/test_banded_solver_sharded.py` |
 | Reverse-mode gradients of a step match a central difference, and the default corrector still refuses | `tests/test_autodiff.py` |
-| The banded kernel's adjoint matches the portable sweep's own autodiff, and composes through the solve's `shard_map` on one device | `tests/test_banded_solver.py` |
-| Triton lowering does not regress on GPU-less machines | `tests/test_banded_solver.py` (CUDA-lowering rows) |
+| The banded kernel's forward, reverse and second derivatives match dense ones, for the right-hand side and the factors, and a batch matches its members | `tests/test_banded_kernels.py` |
+| Every derivative of whole steps solved by the kernel matches the portable sweep's | `tests/test_autodiff.py` |
+| The kernel compiles for the A100, the H100 and AMD's MI200 and MI300 series on a machine without a GPU, spilling nothing | `tests/test_banded_kernels.py` (lowering rows), `lab/scripts/diagnostics/triton_targets.py` |
 | The whole time step lowers for CUDA with its Triton kernels, every core wall-bounded geometry and both schemes, on one device and on a `(2, 2)` mesh | `tests/test_cuda_lowering.py` |
 | Banded storage, stencils and parity-reduced matrices match their dense or full-grid forms, per geometry | `tests/test_cartesian.py`, `tests/test_cylindrical.py`, `tests/test_annular.py` |
 | Snapshots round-trip, resume across any device count, and carry lineage; a resume continues the uninterrupted run to round-off, under `cnab2` and on the pipe too, where the snapshot holds what the solver carries beside the velocity | `tests/test_snapshot.py`, `tests/test_resume.py` |

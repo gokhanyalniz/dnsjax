@@ -1,33 +1,38 @@
 ---
 paths:
   - "src/dnsjax/solvers.py"
-  - "tests/test_banded_solver*.py"
+  - "src/dnsjax/banded_*.py"
+  - "tests/test_banded_*.py"
+  - "tests/{_gpu_kernels,_triton_on_numpy}.py"
   - "lab/scripts/performance/{pallas_solve_profile,solver_benchmark}.py"
-  - "lab/scripts/performance/trimmed_kernel_ab.py"
-  - "lab/scripts/diagnostics/{pallas_tiling_diagnostic,grad_probe}.py"
+  - "lab/scripts/performance/{kernel_ab,_pallas_reference}.py"
+  - "lab/scripts/diagnostics/{triton_targets,grad_probe}.py"
 ---
 
-# The banded solve and its Pallas/Triton kernel
+# The banded solve and its GPU kernel
 
 - The banded path exists to keep each per-mode wall-normal solve at
   O(Ny·p) memory. Never propose an `(Nkz, Nkx, Ny, Ny)` array, dense or
   triangular, as a fix; `solver.backend = "dense"` is the reference,
   not an option.
-- Interpret mode (CPU) checks a kernel's numerics, not Triton's
-  lowering. After a kernel edit run the cuda-lowering guards
-  `test_pallas_cuda_lowering{,_sharded_solve}` in
-  `tests/test_banded_solver.py`, which lower inside an abstract GPU
-  mesh (`_abstract_gpu_mesh`) on a machine with no GPU.
-- Pad tiled arrays to whole tiles: Triton miscompiles the masked
-  partial-tile path on a real GPU, invisibly to interpret mode and to
-  lowering (the `_pallas_banded_solve` docstring).
-- A `pallas_call` inside a `shard_map` needs `check_vma=False`
-  (`PerModeBandedPallasOperator.solve`).
-- `solvers._kernel_path()` picks both the solve body and the factor
-  storage: from `_force_kernel_path`, then `solver.pallas_kernel`,
-  then the live backend. A test that flips `_force_kernel_path` does
-  so before building the operator.
-- The kernel's `custom_vjp` is checked against the two portable
-  sweeps, `_banded_solve_batched` (mode-outer) and
-  `_banded_solve_mode_inner` (the CPU solve), which differentiate
-  through their own loops. Never route either through the rule.
+- After a kernel edit run `tests/test_banded_kernels.py`: on the CPU it
+  executes the kernel's source and lowers it; on Linux with
+  `--group gpu-kernel` it also compiles it, and
+  `lab/scripts/diagnostics/triton_targets.py` does so per card. No
+  check without a GPU sees a miscompile.
+- Pad tiled arrays to whole tiles: Triton has been observed to miscompile
+  the masked partial-tile path on a real GPU, invisibly to every check on
+  a CPU (the `_tiled_solve` docstring).
+- A kernel's offsets are 64-bit (`banded_triton`'s docstring); a new
+  index expression starts from the cast `plane`.
+- `solvers._kernel()` picks the kernel, the solve body and the factor
+  storage: `_force_kernel`, then `parameters.gpu_kernel()`. A test sets
+  `_force_kernel` (through `_gpu_kernels.py`) before building the
+  operator.
+- `_kernel_solve` is the kernel's one differentiation rule. The two
+  portable sweeps, `_banded_solve_batched` (mode-outer) and
+  `_banded_solve_mode_inner` (the CPU solve), differentiate through
+  their own loops: never route either through it.
+- What a kernel is compiled with is read at trace time, so a variant
+  needs a fresh `jax.jit` traced inside its context
+  (`kernel_ab.chosen`).
