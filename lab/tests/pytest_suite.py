@@ -82,9 +82,6 @@ _SCRIPTS: list[Row] = [
     # Five cases, three processes at once, on forced CPU devices.
     ("test_twin_dense.py", (), (), 1800),
     ("test_twin_postprocess.py", ("--unit-only",), NO_MPI_ONLY, 1800),
-    # Offline and matplotlib-only; skips itself with a message where
-    # the ``plots`` dependency group is not installed.
-    ("test_twin_spectral_maps.py", (), (), 1800),
     ("test_twin_unit.py", (), (), 1800),
     ("test_viscoelastic.py", (), (), 1800),
     # Three in-process (forced CPU device) workers, one per case, each

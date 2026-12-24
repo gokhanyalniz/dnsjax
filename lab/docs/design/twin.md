@@ -1,7 +1,7 @@
 # The twin runs
 
 The figures are from CPU runs of plane Couette and plane Poiseuille flow in
-double precision, on one device.
+double precision, on one device unless an entry says otherwise.
 
 ## `dnsjax_lab.twin.driver`
 
@@ -238,3 +238,32 @@ At `fd_order = 8` (its size for a decaying wall-normal spectrum and for content
 at half the grid scale: `_base.get_pert_enstrophy`) the operator-form defect of
 a difference field stays flat at about 3 % from $N_y = 17$ to $257$, against
 $6\times10^{-3}$ falling to $5\times10^{-10}$ for a fixed smooth field.
+
+## `dnsjax_lab.analysis.twin.ensemble`
+
+### Copies of one reference instant
+
+`distinct_instants` takes a reference instant that several members hold from
+the member whose parent is the latest. Two members' copies of one absolute
+instant were compared across ten plane-Poiseuille members at $Re = 4200$
+(`192x215x160`, `dt = 0.01`, 32 CPU devices) whose parents lay 50 time units
+($h/U_\mathrm{cl}$) apart along one run. Their spectra differed, relative and
+in the 2-norm, by $2\times10^{-12}$ 50 time units after the older copy's
+parent, $10^{-8}$ after 100, $3\times10^{-5}$ after 150 and a few per cent from
+200 on: growth at 0.16 per unit time (3.8 per $h/u_\tau$ at $Re_\tau = 178.6$),
+the ensemble's leading Lyapunov exponent, from $10^{-15}$ extrapolated to that
+parent. On a `16x33x16` plane-Poiseuille run (JAX 0.11.2, CPU), a resumed run
+and a twin's reference half reproduce the uninterrupted run bit for bit, on one
+process and on two. The bits change with the padded $k_z$ mode count, which
+`np0` rounds up to a multiple of itself, and not with the process count or the
+wall-normal padding. Copies therefore agree bit for bit only where the run and
+the members share padded mode counts, hardware and software, and otherwise part
+at round-off.
+
+Taking the copy of the first member in the order given (rejected) made an
+average over the instants depend on that order: two orders of the ensemble
+above gave values of $E^{\mathrm{ref}}_u$ 0.16 % apart. The mean of every copy
+of an instant (rejected) mixes in copies already independent of the run, at
+four times the pass's cost; counting every sample (rejected) weights the
+stretch where most windows overlap the most. The latest parent's copy is at
+most one parent spacing old, which there kept it within $10^{-11}$ of the run.

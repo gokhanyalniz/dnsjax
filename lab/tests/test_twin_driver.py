@@ -49,9 +49,8 @@ scope, in temporary member directories:
    ``E_d`` through the binary round trip, and the decorrelation ratio
    is finite wherever ``e_ref > 0``; a paired restart appends on a
    uniform grid (seam duplicate dropped by the reader); a sidecar-less
-   ``.bin`` is refused; the final pair, addressed through
-   ``partner_of``, feeds ``integral_lengths`` (finite, positive,
-   domain-bounded), which refuses a pair from two different writes.
+   ``.bin`` is refused; ``partner_of`` names the file the driver
+   wrote for the partner.
 8. Budget closure: `$dE_X/dt = P_X + T_X - \epsilon_X$` per
    component on a real run, as a **structural** guard -- term counts,
    ``*_tot`` sum-consistency, sample count, and order-of-magnitude
@@ -1067,7 +1066,7 @@ def test_which_state_ends_the_pair() -> None:
     print("which state ends the pair: OK")
 
 
-# ── Spectra stream + integral lengths ────────────────────────────────
+# ── Spectra stream ───────────────────────────────────────────────────
 
 
 def test_spectra_stream() -> None:
@@ -1075,13 +1074,11 @@ def test_spectra_stream() -> None:
 
     Item 7 of the module docstring.
     """
-    from dnsjax_lab.analysis.twin.lengths import integral_lengths, partner_of
+    from dnsjax_lab.analysis.twin.series import partner_of
     from dnsjax_lab.analysis.twin.spectra import (
         decorrelation_ratio,
         read_twin_spectra,
     )
-
-    from dnsjax.analysis import read_state
 
     t_mid, t_end = 1.05, 1.1
     with tempfile.TemporaryDirectory() as tmp:
@@ -1110,41 +1107,10 @@ def test_spectra_stream() -> None:
         ratio = decorrelation_ratio(data)
         assert np.isfinite(ratio[np.asarray(data.e_ref) > 0]).all()
 
-        # The final pair feeds the integral-length diagnostic.
+        # The offline tools' name for a partner is the driver's.
         final = Path(tmp) / "state00002.tar"
         assert partner_of(final) == Path(tmp) / "state00002_twin.tar"
-        lengths = integral_lengths(final, partner_of(final))
-        lz = 3.7699111843077517
-        # Of the streaks alone: the mean mode is no part of it.
-        ref, twin = (
-            np.stack(
-                read_state(
-                    p, return_physical=False, return_spectral=True
-                ).spectral
-            )
-            for p in (final, partner_of(final))
-        )
-        centre = (twin - ref)[:, ref.shape[1] // 2, :, 0]
-        assert_allclose(
-            lengths["variance"], (np.abs(centre[:, 1:]) ** 2).sum(-1)
-        )
-        assert (lengths["variance"] > 0).all()
-        assert np.isfinite(lengths["l_z"]).all()
-        assert (lengths["l_z"] > 0).all() and (lengths["l_z"] <= lz / 2).all()
-        assert np.isfinite(lengths["l_y"]).all()
-        assert (lengths["l_y"] > 0).all() and (lengths["l_y"] <= 2).all()
-
-        # A pair from two different writes is refused: both snapshots
-        # are real and readable, and the difference of two unrelated
-        # states would otherwise pass for a difference field.
-        try:
-            integral_lengths(final, partner_of(Path(tmp) / "state00001.tar"))
-        except ValueError as exc:
-            assert "not at the same time" in str(exc), exc
-        else:
-            raise AssertionError(
-                "integral_lengths accepted a mismatched snapshot pair"
-            )
+        assert partner_of(final).is_file()
 
         # A stream file without its sidecar is refused loudly.
         (Path(tmp) / "twin_spectra.json").unlink()
@@ -1152,7 +1118,7 @@ def test_spectra_stream() -> None:
         resume2[1] = "state00002.tar"
         result = _run_twin(tmp, [*resume2, *spectra_args], expect=1)
         _expect_error(result, "without its twin_spectra.json sidecar")
-    print("spectra stream (round trip, append, lengths): OK")
+    print("spectra stream (round trip, append): OK")
 
 
 # ── Budget closure ───────────────────────────────────────────────────

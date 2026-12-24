@@ -230,12 +230,8 @@ term) and against its fluctuation gradients (`P_r`), transfer by the
 reference fluctuation (`T_ref`) and by the difference field's own
 advection (`T_self`), the viscous term in both forms (`V`, `eps`),
 and the work of the pressure gradient (`Wp`).
-`lab/scripts/twin_spectral_maps.py` draws them by default, regrouped as
-the terms of the difference-energy balance
-(`analysis.twin.balance_term`), and under `--moment-budget` splits the
-rates of the difference energy's log-coordinate moments over the same
-terms (`analysis.twin.moments`); its docstring says what each figure
-shows.
+`analysis.twin.balance_term` regroups them as the terms of the
+difference-energy balance.
 
 Summing either marginal over its axis and integrating in $y$ returns
 `twin.dat`'s `E_d`; summing the budget's returns `twin_budget.dat`'s
@@ -436,43 +432,35 @@ that its run had already passed holds some instants twice. The files
 keep every row; the readers, and the scripts built on them, keep those
 of the later run and print which they left out (`series.kept_rows`).
 
-Members recorded under an absolute-step cadence, whose parents sat at
-different `it` residues, carry grids displaced against one another
-that share no relative sample time but $t = 0$. `aggregate_members`
-and `lab/scripts/twin_spectral_maps.py` both refuse them at the
-default tolerance, naming the `align_atol` (`--align-atol`, in code
-time under `--input-code-units`) that accepts them: it pairs each
-frame with every member's nearest sample instead, and reports how far
-apart the widest such pairing is.
+Members recorded under an absolute-step cadence, whose parents sat at different
+`it` residues, carry grids displaced against one another that share no relative
+sample time but $t = 0$. `aggregate_members` refuses them at the default
+tolerance, naming the `align_atol` (`--align-atol`, in code time) that accepts
+them: it pairs each frame with every member's nearest sample instead, and
+reports how far apart the widest such pairing is.
 
-A member's streams run to several GB, and the readers read them at
-full disk speed by default. Each reader takes `read_cap` (MB/s), and
-`lab/scripts/twin_spectral_maps.py` and `lab/scripts/twin_member_check.py`
-take `--read-cap`: the files are then read by `pread` at most that fast
-on average, each read's pages released from the page cache.
-`dnsjax_lab.analysis.streamio` holds the shared machinery, and its
+A member's streams run to several GB, and the readers read them at full disk
+speed by default. Each reader takes `read_cap` (MB/s), and
+`lab/scripts/twin_member_check.py` takes `--read-cap`: the files are then read
+by `pread` at most that fast on average, each read's pages released from the
+page cache. `dnsjax_lab.analysis.streamio` holds the shared machinery, and its
 docstring says when that matters.
 
-The readers work in the code's units. The plotting and reporting
-scripts (`lab/scripts/twin_spectral_maps.py`,
-`lab/scripts/random_ic_calibrate.py`,
-`lab/scripts/twin_member_check.py`) present every time and rate in
-outer units, $h$ and $u_\tau$ (time as $t\ u_\tau/h$), with wall units
-beside them, from the reference flow's time-averaged $Re_\tau$: a
-required input (`--re-tau`, `calib.re_tau`) that they never measure.
-Their time-valued options are read in $h/u_\tau$, or in the code's own
-time unit under `--input-code-units` (`calib.input_code_units`).
+The readers work in the code's units. The reporting scripts
+(`lab/scripts/random_ic_calibrate.py`, `lab/scripts/twin_member_check.py`)
+present every time and rate in outer units, $h$ and $u_\tau$ (time as
+$t\ u_\tau/h$), with wall units beside them, from the reference flow's
+time-averaged $Re_\tau$: a required input (`--re-tau`, `calib.re_tau`) that
+they never measure. `calib.window` is read in $h/u_\tau$, or in the code's own
+time unit under `calib.input_code_units`.
 
 | Module | Role |
 |---|---|
 | `series` | Readers for `twin.dat` / `twin_budget.dat` and the `twin.json` member record, plus the core's `read_dat` re-exported, which loads any `.dat` stream (`stats.dat`, `stats_twin.dat`, …); per-component budget sums; `uniform_grid` |
 | `ensemble` | Member-tree aggregation on aligned relative time, plus the growth-rate fits (exponential-phase $\lambda$, algebraic-phase linear rate) |
-| `growth` | Growth-law diagnostics of a decorrelating pair: the logarithmic, logistic and decorrelation rates and the algebraic exponent |
-| `moments` | The log-coordinate moments of a $(y, k)$ stream and their rates |
 | `spectra` | Readers for `twin_spectra.bin` and its reference stream, and the decorrelation ratio |
 | `yspectra` | Readers for `twin_yspectra.bin` / `twin_ybudget.bin` and the reference stream, the wall-normal quadrature contraction, the three-bin energies recovered from them, and the budget regrouped as the difference-energy balance |
 | `cubes` | Readers for the 3-D cube directories, whole or by wall distance |
-| `lengths` | Integral length scales of the difference field from a paired snapshot |
 
 Aggregation is also a command:
 

@@ -47,6 +47,10 @@ CLI: ``python -m dnsjax_lab.analysis.twin.ensemble --tree T --out A.npz``
 writes the aggregate bundle (per-column ``stack_*`` / ``mean_*`` /
 ``std_*`` arrays plus ``t_rel``, ``columns``, and the members.json
 provenance).
+
+Design notes
+------------
+Measurements and rejected alternatives: ``lab/docs/design/twin.md``.
 """
 
 from __future__ import annotations
@@ -336,12 +340,11 @@ def distinct_instants(
     by a rounded key (:data:`INSTANT_ATOL`).  A shared instant is taken
     from the member whose parent is the latest, the copy closest to the
     run the parents came from: members' copies of one instant part at
-    round-off and grow apart at the leading Lyapunov exponent
-    (``lab/scripts/twin_spectral_maps.py``, Design notes, "Copies of
-    one reference instant").  Members sharing that parent go by path,
-    so the choice depends on the member set and never on the order it
-    is given in.  The grouping is transitive: a caller whose member
-    may hold two samples within *atol* of each other refuses it first.
+    round-off and grow apart at the leading Lyapunov exponent (Design notes,
+    "Copies of one reference instant").  Members sharing that parent go by
+    path, so the choice depends on the member set and never on the order it is
+    given in.  The grouping is transitive: a caller whose member may hold two
+    samples within *atol* of each other refuses it first.
     """
     flat = np.concatenate([np.asarray(t, dtype=np.float64) for t in times])
     owner = np.concatenate(

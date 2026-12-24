@@ -128,8 +128,7 @@ samples sit at `$t_\mathrm{parent} + n\,c\,\Delta t$` whatever ``it``
 its parent snapshot was harvested at, which is what lets an ensemble
 be averaged on the relative clock `$t - t_\mathrm{parent}$`
 (``twin.json``'s ``parent_t``) its readers use
-(:func:`dnsjax_lab.analysis.twin.ensemble.aggregate_members`,
-``lab/scripts/twin_spectral_maps.py``).
+(:func:`dnsjax_lab.analysis.twin.ensemble.aggregate_members`).
 
 The three *per-state* solver streams are written for **both** states
 at their usual cadences (``outs.it_stats`` / ``it_steps`` /

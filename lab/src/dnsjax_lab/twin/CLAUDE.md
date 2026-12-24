@@ -18,8 +18,8 @@ docstrings. The human overview: `README.md` here.
   in the recorded `twin.json` and match it: a new key ends the resumes
   of the members recorded before it.
 - `dnsjax_lab.analysis.twin.stored_fields` / `record_dtype` own the
-  `(y, k)` stream layouts, for the eager reader and for
-  `lab/scripts/twin_spectral_maps.py`'s memory map alike.
+  `(y, k)` stream layouts, for the eager reader and for a script's
+  memory map alike.
 - A reader of a `twin_*.bin` stream, a script's included, takes its
   sidecar through `analysis.twin.spectra.read_sidecar`, which refuses
   the layouts older than the current one, and its rows through
@@ -32,5 +32,5 @@ docstrings. The human overview: `README.md` here.
   and the Design notes in `driver.py`: the defaults decide what a run
   costs and what its streams can answer.
 - Offline tools: `lab/scripts/twin_postprocess.py`,
-  `lab/scripts/twin_spectral_maps.py`, `lab/scripts/twin_member_check.py`
-  and `lab/scripts/ensemble_setup.py build-twin` (`lab/CLAUDE.md`).
+  `lab/scripts/twin_member_check.py` and
+  `lab/scripts/ensemble_setup.py build-twin` (`lab/CLAUDE.md`).

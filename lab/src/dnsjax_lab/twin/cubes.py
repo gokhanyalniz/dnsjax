@@ -17,8 +17,7 @@ Each is computed at the run's full resolution, then folded and
 subsampled (:func:`dnsjax_lab.twin.diagnostics.cube_selection`):
 
 - `$y$` folded about the centreline, the **mean** of the two halves at
-  each wall distance (``twin_spectral_maps.py --half mean``), stored
-  on the lower half's rows ascending from the wall;
+  each wall distance, stored on the lower half's rows ascending from the wall;
 - `$k_z$` folded onto `$|k_z|$`, the **sum** of each `$\pm k_z$` pair
   (the `$(y, k)$` streams' fold), `$k_x \ge 0$` as stored;
 - each axis subsampled uniformly in the logarithm of its coordinate --

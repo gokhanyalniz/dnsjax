@@ -31,8 +31,7 @@ The cap
 One throttle for the process (Design notes, "One throttle per
 process"), off until set: :func:`set_read_cap`, or :func:`capped` for a
 block, in MB/s (`$10^6$` bytes per second).  The ``--read-cap`` of
-``lab/scripts/twin_spectral_maps.py`` and
-``lab/scripts/twin_member_check.py`` sets it for their run.  A reader's
+``lab/scripts/twin_member_check.py`` sets it for its run.  A reader's
 ``read_cap`` argument caps that one call: :func:`throttle` gives it a
 throttle of its own, chained to the process's, so a call's cap only
 ever lowers the rate.  Whether a stream is memory-mapped or read

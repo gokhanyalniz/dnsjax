@@ -28,7 +28,8 @@ the relative times below (:attr:`TwinSeries.t_rel`): the absolute
 ``twin.json`` is the member record the driver writes at the fresh
 start (seed, ``e0``, parent snapshot and clock, cadences, git hash,
 resolved parameter dump); its ``format_version`` floor here is
-:data:`MIN_FORMAT_VERSION`.
+:data:`MIN_FORMAT_VERSION`.  A reference snapshot's partner is named by
+:func:`partner_of`.
 
 **Relative time is a step count.**  A ``.dat`` row's ``t`` is text at
 ``outs.stats_precision`` significant digits (9 by default), while
@@ -69,6 +70,17 @@ _DAT_DIGITS: int = Outputs.model_fields["stats_precision"].default
 #: rounding: rounding recovers the step while that stays under half a
 #: step, and a quarter keeps a factor of two in hand.
 _SNAP_TOLERANCE: float = 0.25
+
+
+def partner_of(reference: str | Path) -> Path:
+    """The twin partner's path for a reference ``state*.tar``.
+
+    Mirrors ``dnsjax_lab.twin.driver._partner_path`` -- the naming rule the
+    driver writes with -- so callers do not hand-assemble the pair.
+    The file is not required to exist.
+    """
+    reference = Path(reference)
+    return reference.with_name(f"{reference.stem}_twin{reference.suffix}")
 
 
 def kept_rows(t: np.ndarray, where: str = "") -> np.ndarray:

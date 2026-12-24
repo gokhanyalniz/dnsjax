@@ -148,8 +148,7 @@ Twin (all in `lab/tests/`): `test_twin_dense.py` (`--only`; every
 diagnostic against NumPy sums), `test_twin_unit.py`,
 `test_twin_driver.py` (`--only`), `test_twin_budget.py` (`--only`,
 `--quick`),
-`test_twin_analysis.py`, `test_twin_postprocess.py` (`--unit-only`),
-`test_twin_spectral_maps.py` (skips without the `plots` group).
+`test_twin_analysis.py`, `test_twin_postprocess.py` (`--unit-only`).
 
 Response (all in `lab/tests/response/`): `test_probes_reader.py`,
 `test_operator_tools.py`, `test_ensemble.py`, `test_lim.py`,

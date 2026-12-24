@@ -19,8 +19,7 @@ Unset, the process's cap applies, full speed unless one is set.
 
 Which fields a stream carries is the sidecar's ``suffixes``, and
 :func:`stored_fields` is the one place that turns it into a record
-layout -- shared with the memory-mapped reader in
-``lab/scripts/twin_spectral_maps.py`` rather than mirrored there.  It is
+layout, for a memory-mapped reader as for the ones here.  It is
 ``("x", "z", "xz00")`` by default and ``("x", "z", "x0", "xz00")``
 under ``twin.x0_planes``.
 
@@ -44,8 +43,7 @@ budget's production and viscous totals are ``twin_budget.dat``'s
 
 :func:`balance_term` regroups the stored budget densities into the
 terms of the difference-energy balance, each as its contribution to
-`$\partial_t e$` (its docstring has the correspondence), and is what
-``lab/scripts/twin_spectral_maps.py`` draws.
+`$\partial_t e$` (its docstring has the correspondence).
 
 :func:`bin_energies` is the bridge back to the three-bin diagnostics,
 from the default streams alone.  The `$(0, 0)$` mode's other use is
@@ -165,9 +163,8 @@ def stored_fields(meta: dict, stem: str) -> list[tuple[str, tuple[int, ...]]]:
 def record_dtype(meta: dict, stem: str) -> np.dtype:
     """The stream's fixed-size record layout, from its sidecar alone.
 
-    ``("t", "<f8")`` then :func:`stored_fields`.  Shared with the
-    memory-mapped reader in ``lab/scripts/twin_spectral_maps.py``, which
-    needs the dtype without a pass over the whole file.
+    ``("t", "<f8")`` then :func:`stored_fields`.  A memory-mapped reader
+    needs it without a pass over the whole file.
     """
     return np.dtype(
         [("t", "<f8")]
@@ -335,7 +332,7 @@ def mean_free_spectrum(
     (:func:`fluctuation_profile`), and that profile's wall-normal
     average (:func:`fluctuation_energy`).  All three are array-level,
     so a memory-mapped reader shares them with
-    :class:`YResolvedData` (``lab/scripts/twin_spectral_maps.py`` does).
+    :class:`YResolvedData`.
 
     *marginal* is a **complete** marginal -- ``r_x`` / ``e_x`` (summed
     over `$k_x$`) or ``r_z`` / ``e_z`` (summed over `$k_z$`) -- shaped

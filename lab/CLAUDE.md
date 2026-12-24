@@ -53,10 +53,9 @@ Each script's module docstring is its manual. The indexes: `README.md`'s
 "Scripts" for `performance/` and `diagnostics/`, and the `README.md` in
 each of `docs/` (checks of prose, links, references and commit
 messages), `refactor/` (the gate for a refactor that must change
-nothing) and `release/`. `twin_spectral_maps.py` and
-`performance/scaling_figure.py` need matplotlib: `uv run --group plots
-python <path>`. The seeds in the benchmarks and diagnostics are fixed on
-purpose.
+nothing) and `release/`. `performance/scaling_figure.py` needs
+matplotlib: `uv run --group plots python <path>`. The seeds in the
+benchmarks and diagnostics are fixed on purpose.
 
 At the top level, the ensemble and twin tools:
 
@@ -64,9 +63,6 @@ At the top level, the ensemble and twin tools:
   ensemble member trees from a snapshot archive.
 - `twin_postprocess.py`: rebuild a twin member's streams from its
   snapshot pairs (`[recon]`).
-- `twin_spectral_maps.py`: `(λ, y)` maps, `(y, t)` / `(λ, t)`
-  histories, moment budgets, decorrelation fronts and growth-law
-  figures of the twin `(y, k)` streams over an ensemble.
 - `random_ic_calibrate.py`: score and sweep the random IC's `(y, k)`
   shape against a recorded ensemble (`[calib]`).
 - `twin_member_check.py`: JAX-free checks of one finished twin member

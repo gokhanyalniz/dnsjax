@@ -120,7 +120,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
-from dnsjax_lab.analysis.twin.lengths import partner_of
+from dnsjax_lab.analysis.twin.series import partner_of
 from pydantic import BaseModel, ConfigDict, Field
 
 from dnsjax.extensions import ParamExtension, register_extension
