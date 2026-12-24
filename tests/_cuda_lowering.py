@@ -45,11 +45,11 @@ from _live import report
 
 SCHEMES = ("iterative-cn", "cnab2")
 MESHES = ((1, 1), (2, 2))
-#: The kernel a run takes by default.
-KERNEL = "triton"
 
 
-def _worker(case: dict, system: str, scheme: str, mesh: tuple) -> None:
+def _worker(
+    case: dict, system: str, scheme: str, mesh: tuple, kernel: str
+) -> None:
     """Lower the plain and the measured step of one combination."""
     from dnsjax.bootstrap import configure_jax_platform
     from dnsjax.parameters import (
@@ -88,7 +88,7 @@ def _worker(case: dict, system: str, scheme: str, mesh: tuple) -> None:
     # Before the flow is built: the kernel path fixes how the factors are
     # stored.
     spec = spec_for(system)
-    with _gpu_kernels.executing(KERNEL):
+    with _gpu_kernels.executing(kernel):
         mod = importlib.import_module(spec.flow_module)
         state = getattr(mod, "to_solver_basis", lambda s: s)(mod.init_state())
         jax.block_until_ready(state)
@@ -133,7 +133,7 @@ def _worker(case: dict, system: str, scheme: str, mesh: tuple) -> None:
         sharding.mesh = gpu_mesh
         try:
             with (
-                _gpu_kernels.lowering(KERNEL),
+                _gpu_kernels.lowering(kernel),
                 jax.sharding.use_abstract_mesh(gpu_mesh),
             ):
                 text = (
@@ -144,7 +144,7 @@ def _worker(case: dict, system: str, scheme: str, mesh: tuple) -> None:
                 )
         finally:
             sharding.mesh = host_mesh
-        kernels = text.count(f"@{_gpu_kernels.KERNELS[KERNEL]}")
+        kernels = text.count(f"@{_gpu_kernels.KERNELS[kernel]}")
         # Each corrector pass, the predictor's own included, solves every
         # system by the kernel: one that fell back would leave fewer.
         want = case["kernels"] * (2 if scheme == "cnab2" else 1)
@@ -158,7 +158,13 @@ def _worker(case: dict, system: str, scheme: str, mesh: tuple) -> None:
 # ── orchestrator ─────────────────────────────────────────────────────
 
 
-def _main(cases: dict[str, dict], script: str, only: list[str], jobs: int):
+def _main(
+    cases: dict[str, dict],
+    script: str,
+    only: list[str],
+    jobs: int,
+    kernel: str,
+) -> None:
     """Every combination in its own process, *jobs* at once."""
     rows = [
         (name, scheme, mesh)
@@ -166,7 +172,11 @@ def _main(cases: dict[str, dict], script: str, only: list[str], jobs: int):
         for scheme in cases[name].get("schemes", SCHEMES)
         for mesh in MESHES
     ]
-    print(f"Lowering the step for cuda: {len(rows)} combinations", flush=True)
+    print(
+        f"Lowering the step for cuda, {kernel} kernel: {len(rows)} "
+        "combinations",
+        flush=True,
+    )
 
     def run(row) -> tuple[str, str]:
         name, scheme, (np0, np1) = row
@@ -182,7 +192,7 @@ def _main(cases: dict[str, dict], script: str, only: list[str], jobs: int):
         }
         label = f"{name} {scheme} ({np0}, {np1})"
         cmd = [sys.executable, os.path.abspath(script), "--worker"]
-        cmd += [name, scheme, str(np0), str(np1)]
+        cmd += [name, scheme, str(np0), str(np1), "--kernel", kernel]
         proc = subprocess.run(
             cmd, capture_output=True, text=True, env=env, timeout=900
         )
@@ -214,9 +224,16 @@ def cli(cases: dict[str, dict], script: str) -> None:
     parser.add_argument(
         "--jobs", type=int, default=4, help="processes at once (default 4)"
     )
+    parser.add_argument(
+        "--kernel",
+        choices=list(_gpu_kernels.KERNELS),
+        default="triton",
+        help="the kernel of the banded solves (default triton)",
+    )
     args = parser.parse_args()
     if args.worker:
         name, scheme, np0, np1 = args.worker
-        _worker(cases[name], name, scheme, (int(np0), int(np1)))
+        _worker(cases[name], name, scheme, (int(np0), int(np1)), args.kernel)
     else:
-        _main(cases, script, args.only or list(cases), args.jobs)
+        only = args.only or list(cases)
+        _main(cases, script, only, args.jobs, args.kernel)

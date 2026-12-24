@@ -304,7 +304,6 @@ def _check_kernel_steps(system: str, kernel: str) -> None:
     import jax.numpy as jnp
 
     import dnsjax.solvers as solvers_mod
-    from dnsjax.parameters import params
 
     s0 = _initial_state()
     several = jax.random.normal(jax.random.key(0), (3, *s0.shape), s0.dtype)
@@ -334,8 +333,7 @@ def _check_kernel_steps(system: str, kernel: str) -> None:
                 }
             )
             # The kernel's storage is padded to whole tiles.
-            tile = params.solver.tile_kx
-            padded = mod.flow.Lk_op.L.shape[-1] % tile == 0
+            padded = mod.flow.Lk_op.L.shape[-1] % 32 == 0
             assert padded == bool(solvers_mod._kernel())
     portable, ours = results
     assert ours["batch"].shape == (3,)
@@ -362,6 +360,7 @@ def _check_kernel_choice() -> None:
             ("rocm", None, "triton"),
             ("rocm", "triton", "triton"),
             ("cuda", "none", None),
+            ("cuda", "mosaic", "mosaic"),
         ):
             params.dist.platform = platform
             params.solver.gpu_kernel = kernel

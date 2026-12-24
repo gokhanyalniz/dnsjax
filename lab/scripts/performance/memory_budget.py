@@ -271,7 +271,15 @@ def _lower_on(mesh, step, args: tuple):
     # A host callback needs a live client of the target platform.
     jax.debug.print = lambda *args, **kwargs: None
     with jax.set_mesh(mesh):
-        return step.trace(*args).lower()
+        traced = step.trace(*args)
+        # Mosaic writes its kernels for the default device's card.
+        with jax.default_device(mesh.devices.flat[0]):
+            return traced.lower()
+
+
+def _card_args(args: argparse.Namespace) -> list[str]:
+    """What makes the parameters those of a run on the card of ``--gpu``."""
+    return ["--dist.platform", "cuda"] if args.gpu else []
 
 
 def _child(args: argparse.Namespace) -> int:
@@ -283,6 +291,7 @@ def _child(args: argparse.Namespace) -> int:
     )
     from dnsjax.parameters import (
         Parameters,
+        gpu_kernel,
         padded_res,
         params,
         update_parameters,
@@ -296,6 +305,7 @@ def _child(args: argparse.Namespace) -> int:
         str(args.np1),
         "--solver.rhs_transform_chunks",
         str(args.chunk),
+        *_card_args(args),
     ]
     resolve_parameters(cli, toml_path=Path(args.toml) if args.toml else False)
     update_parameters(Parameters(res={"nx": args.nx_red, "ny": args.ny_red}))
@@ -303,6 +313,7 @@ def _child(args: argparse.Namespace) -> int:
     # no part of the step.
     params.lowres.nx = params.lowres.ny = params.lowres.nz = None
     validate_parameters()
+    kernel = gpu_kernel()
     padded_res.set_padded_resolution(params)
     configure_jax_platform(
         platform_from_argv(), double_precision=params.res.double_precision
@@ -321,9 +332,7 @@ def _child(args: argparse.Namespace) -> int:
         # What a GPU run chooses, before the flow stores its factors.
         # The setup runs on the host, where the kernel does not: its solves
         # return their right-hand sides, of which only the shapes count.
-        solvers._force_kernel = (
-            None if params.solver.gpu_kernel == "none" else "triton"
-        )
+        solvers._force_kernel = kernel
         sweep, solvers._sweep = solvers._sweep, lambda f, b, *_: b
         if params.solver.wall_normal_matvec == "auto":
             params.solver.wall_normal_matvec = "dense"
@@ -363,7 +372,7 @@ def _child(args: argparse.Namespace) -> int:
         mesh = _gpu_mesh(
             args.gpu, (args.np0, args.np1), sharding.mesh.axis_names
         )
-        if solvers._force_kernel:
+        if solvers._force_kernel == "triton":
             from dnsjax import banded_triton
 
             major, minor = mesh.devices.flat[0].compute_capability.split(".")
@@ -525,10 +534,10 @@ def main() -> int:
 
     from dnsjax.bootstrap import resolve_parameters
     from dnsjax.flows.registry import walled_systems
-    from dnsjax.parameters import params
+    from dnsjax.parameters import gpu_kernel, kernel_tile, params
 
     resolve_parameters(
-        shlex.split(args.solver_args),
+        shlex.split(args.solver_args) + _card_args(args),
         toml_path=Path(args.toml) if args.toml else False,
     )
     prod = params.model_copy(deep=True)
@@ -537,8 +546,8 @@ def main() -> int:
     reduce_ny = wall and prod.solver.backend != "dense"
     ny, nz = prod.res.ny, prod.res.nz
     budget = int(args.child_field_mib * 2**20)
-    kernel = args.gpu and wall and prod.solver.gpu_kernel != "none"
-    tile = prod.solver.tile_kx if kernel else 1
+    kernel = gpu_kernel() if args.gpu and wall else None
+    _, tile = kernel_tile(kernel) if kernel else (1, 1)
     print(
         f"{prod.phys.system}, {prod.res.nx} x {ny} x {nz}, fd_order "
         f"{prod.res.fd_order}, scheme {prod.step.scheme}"

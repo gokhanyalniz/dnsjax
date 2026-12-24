@@ -110,6 +110,8 @@ from dnsjax.bootstrap import _VALID_PLATFORMS, configure_jax_platform
 from dnsjax.flows.registry import spec_for
 from dnsjax.parameters import (
     Parameters,
+    gpu_kernel,
+    kernel_tile,
     padded_res,
     params,
     update_parameters,
@@ -1818,8 +1820,7 @@ def _summary_line(system: str, args, flow, times: dict) -> None:
     """
     from dnsjax.solvers import PerModeBandedOperator
 
-    so = params.solver
-    m0, m1 = so.tile_kz, so.tile_kx
+    m0, m1 = kernel_tile(gpu_kernel() or "triton")
     if isinstance(flow.Lk_op, PerModeBandedOperator):
         pnz, pnx = flow.Lk_op.L.shape[-2:]
         plane = f"{pnz}x{pnx}"
@@ -1880,7 +1881,7 @@ def _solve_sweep(system: str, args, flow, sharding, reps: int) -> None:
         for i in range(reps)
     ]
     t_lk, t_hk = _solve_times(flow, zs, z3s)
-    m0, m1 = params.solver.tile_kz, params.solver.tile_kx
+    m0, m1 = kernel_tile(gpu_kernel() or "triton")
     if jax.default_backend() == "gpu":
         progs = (pnz // m0) * (pnx // m1)
         sms = _sm_count() or "?"
@@ -2053,8 +2054,8 @@ def _print_env() -> None:
         )
     print(f"  default_backend  {jax.default_backend()}")
     print(
-        f"  kernel tile      m0={params.solver.tile_kz} "
-        f"m1={params.solver.tile_kx}"
+        "  kernel tile      "
+        + "x".join(map(str, kernel_tile(gpu_kernel() or "triton")))
     )
     print("=" * 72)
 

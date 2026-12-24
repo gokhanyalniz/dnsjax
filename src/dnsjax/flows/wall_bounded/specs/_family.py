@@ -162,8 +162,8 @@ def cyl_annular_fields(axial_default: Any = UNSET) -> tuple[FieldSpec, ...]:
             "tile_kz",
             public="tile_ktheta",
             description=(
-                "Azimuthal modes per program of the GPU kernel (a power "
-                "of two; the default is tuned on an H100)."
+                "Azimuthal modes per program of the GPU kernel, a power "
+                "of two (unset: 2 for Triton, 4 for Mosaic)."
             ),
         ),
         FieldSpec(
@@ -172,8 +172,7 @@ def cyl_annular_fields(axial_default: Any = UNSET) -> tuple[FieldSpec, ...]:
             public="tile_kz",
             description=(
                 "Axial modes per program of the GPU kernel, contiguous "
-                "in memory (a power of two; the default is tuned on an "
-                "H100)."
+                "in memory, a power of two (unset: 32)."
             ),
         ),
         # ``[lowres]`` names its counts like ``res`` does.

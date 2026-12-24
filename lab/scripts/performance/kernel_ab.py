@@ -7,7 +7,7 @@ the others are timed against::
 
     # is the kernel as fast as the reference one?  (JAX 0.12.1 only)
     .venv/bin/python lab/scripts/performance/kernel_ab.py \
-        --arms pallas triton triton:4x32 triton:trimmed \
+        --arms pallas triton triton:4x32 triton:trimmed mosaic \
         --dist.platform cuda --phys.system plane-couette \
         --res.nx 256 --res.ny 129 --res.nz 256
     # which tile and warp count?  the solves alone
@@ -17,14 +17,17 @@ the others are timed against::
     # the fastest of such a table
     .venv/bin/python lab/scripts/performance/kernel_ab.py --pick sweep.csv
 
-An arm is a kernel (``triton``, or ``pallas``, the reference in
+An arm is a kernel (``triton``, ``mosaic``, or ``pallas``, the reference in
 ``_pallas_reference.py``, which needs JAX 0.12.1) and, colon-separated, what
 differs from its defaults: ``KZxKX``, the tile; ``wN``, Triton's warps per
-program; ``trimmed``, factors without the structural zeros
-(``dnsjax.solvers._TRIM_KERNEL_FACTORS``).  A warp has 32 lanes, so a
-program's lanes carry `$2 m_z m_x / 32 w$` numbers each; arms outside 1 to
-4 are left out with a note, since at 8 the window of solved rows alone
-fills half of a thread's registers.
+program; ``trimmed``, Triton's factors without the structural zeros
+(``dnsjax.solvers._TRIM_KERNEL_FACTORS``); ``barriers``, Mosaic with the
+barriers it inserts by itself (``dnsjax.banded_mosaic.AUTO_BARRIERS``).  A
+warp has 32 lanes and a Mosaic program four warps, so a program's lanes
+carry `$2 m_z m_x / 32 w$` numbers each.  Arms outside 1 to 4 are left out
+with a note, since at 8 the window of solved rows alone fills half of a
+thread's registers, and so is a Mosaic tile that is no multiple of 128
+modes, which its layouts cannot hold.
 
 Per arm, for ``Lk_op`` and ``Hk_op``:
 
@@ -63,6 +66,8 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+
+from dnsjax.parameters import KERNEL_TILES
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
@@ -103,15 +108,22 @@ class Arm:
     tile: tuple[int, int]
     warps: int = 4
     trimmed: bool = False
+    barriers: bool = False
 
     @property
     def per_lane(self) -> float:
         """Numbers a lane carries: two columns of a tile's modes."""
         return 2 * math.prod(self.tile) / (32 * self.warps)
 
+    @property
+    def runs(self) -> bool:
+        """Whether the kernel holds its tile (module docstring)."""
+        whole = self.kernel != "mosaic" or math.prod(self.tile) % 128 == 0
+        return whole and 1 <= self.per_lane <= 4
+
 
 #: Each kernel's own tile.
-TILES = {"triton": (2, 32), "pallas": (2, 32)}
+TILES = {**KERNEL_TILES, "pallas": (2, 32)}
 
 
 def parse_arm(name: str) -> Arm:
@@ -123,6 +135,8 @@ def parse_arm(name: str) -> Arm:
     for part in rest:
         if part == "trimmed" and kernel == "triton":
             chosen["trimmed"] = True
+        elif part == "barriers" and kernel == "mosaic":
+            chosen["barriers"] = True
         elif part[0] == "w" and part[1:].isdigit() and kernel == "triton":
             chosen["warps"] = int(part[1:])
         elif len(sizes := part.split("x")) == 2 and all(
@@ -150,7 +164,11 @@ def chosen(arm: Arm, on_cpu: bool) -> Iterator[None]:
             stack.callback(setattr, owner, name, getattr(owner, name))
             setattr(owner, name, value)
 
-        put(solvers, "_force_kernel", "triton")
+        put(
+            solvers,
+            "_force_kernel",
+            "triton" if arm.kernel == "pallas" else arm.kernel,
+        )
         put(solvers, "_TRIM_KERNEL_FACTORS", arm.trimmed)
         put(params.solver, "tile_kz", arm.tile[0])
         put(params.solver, "tile_kx", arm.tile[1])
@@ -167,7 +185,10 @@ def chosen(arm: Arm, on_cpu: bool) -> Iterator[None]:
 
                 stack.enter_context(_gpu_kernels.executing(arm.kernel))
             module = solvers._kernel_module()
-            put(module, "NUM_WARPS", arm.warps)
+            if arm.kernel == "mosaic":
+                put(module, "AUTO_BARRIERS", arm.barriers)
+            else:
+                put(module, "NUM_WARPS", arm.warps)
         put(solvers, "_kernel_module", lambda: module)
         yield
 
@@ -276,7 +297,7 @@ def main() -> int:
 
     arms = [parse_arm(name) for name in dict.fromkeys(args.arms)]
     reference, *others = arms
-    for arm in [a for a in others if not 1 <= a.per_lane <= 4]:
+    for arm in [a for a in others if not a.runs]:
         print(f"left out: {arm.name}, {arm.per_lane:g} numbers per lane")
         others.remove(arm)
     sys.path[:0] = [str(HERE), str(REPO / "tests")]

@@ -637,6 +637,33 @@ def case_validate_guards() -> None:
             ex,
         )
 
+    # The GPU kernels: a platform that one does not compile for, and a
+    # tile that Mosaic cannot distribute, by the flow's names of the axes.
+    for system, platform, solver, message in (
+        ("plane-couette", "cpu", {"gpu_kernel": "triton"}, "'cuda' or 'rocm'"),
+        ("plane-couette", "rocm", {"gpu_kernel": "mosaic"}, "not 'rocm'"),
+        (
+            "pipe",
+            "cuda",
+            {"gpu_kernel": "mosaic", "tile_kz": 2},
+            "solver.tile_ktheta * solver.tile_kz is 64",
+        ),
+    ):
+        _reset()
+        P.update_parameters(
+            P.Parameters(
+                phys={"system": system},
+                dist={"platform": platform},
+                solver=solver,
+            )
+        )
+        label = f"{solver} refused on {platform}"
+        try:
+            P.validate_parameters()
+            check(False, label)
+        except ValueError as ex:
+            check(message in str(ex), label, ex)
+
 
 # ── Case E: externalize / internalize_stored ─────────────────────────
 

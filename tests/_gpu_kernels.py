@@ -10,13 +10,14 @@ inside.
 from __future__ import annotations
 
 import contextlib
+import functools
 from collections.abc import Iterator
 
 import _triton_on_numpy
 import jax
 
 #: The kernels, and the custom call each is in the lowered text.
-KERNELS = {"triton": _triton_on_numpy.TARGET}
+KERNELS = {"triton": _triton_on_numpy.TARGET, "mosaic": "mosaic_gpu_v2"}
 
 
 @contextlib.contextmanager
@@ -32,13 +33,28 @@ def _forced(kernel: str) -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def _interpreted() -> Iterator[None]:
+    """Run Mosaic kernels in Pallas' interpret mode, on the CPU."""
+    from jax.pallas import mosaic_gpu as pg
+
+    held = pg.kernel
+    pg.kernel = functools.partial(held, interpret=pg.InterpretGPUParams())
+    try:
+        yield
+    finally:
+        pg.kernel = held
+
+
+@contextlib.contextmanager
 def executing(kernel: str) -> Iterator[None]:
     """Run *kernel*: on the GPU of a GPU run, else its source on the CPU."""
     if jax.default_backend() == "gpu":
         with _forced(kernel):
             yield
         return
-    with _forced(kernel), _triton_on_numpy.stand_in("run"):
+    triton = kernel == "triton"
+    run = _triton_on_numpy.stand_in("run") if triton else _interpreted()
+    with _forced(kernel), run:
         yield
 
 
@@ -46,10 +62,13 @@ def executing(kernel: str) -> Iterator[None]:
 def lowering(kernel: str, capability: int = 90) -> Iterator[None]:
     """Lower *kernel* for ``cuda``, on :func:`abstract_gpu_mesh`.
 
-    Compiled for a card of that CUDA compute capability where Triton is
-    installed, and marked by its custom call only where it is not.
+    Triton compiles for a card of that CUDA compute capability where it is
+    installed, and is marked by its custom call only where it is not.
+    Mosaic lowers anywhere, for the card of the mesh.
     """
-    with _forced(kernel), _triton_on_numpy.lowering(capability):
+    triton = kernel == "triton"
+    lower = _triton_on_numpy.lowering(capability) if triton else None
+    with _forced(kernel), lower or contextlib.nullcontext():
         yield
 
 

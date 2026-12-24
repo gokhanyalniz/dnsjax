@@ -333,7 +333,16 @@ def test_kernel_scripts() -> None:
     arm = kernel_ab.parse_arm("triton:4x64:w8:trimmed")
     assert (arm.tile, arm.warps, arm.trimmed) == ((4, 64), 8, True)
     assert arm.per_lane == 2 and kernel_ab.parse_arm("triton").per_lane == 1
-    for name in ("cuda", "triton:4", "triton:fast", "pallas:w2"):
+    arm = kernel_ab.parse_arm("mosaic:barriers")
+    assert (arm.tile, arm.barriers, arm.runs) == ((4, 32), True, True)
+    for name, runs in (
+        ("mosaic:2x32", False),  # half of a warpgroup
+        ("mosaic:16x32", False),  # eight numbers a lane
+        ("triton:1x16:w4", False),  # half of the lanes idle
+        ("triton:1x16:w1", True),
+    ):
+        assert kernel_ab.parse_arm(name).runs == runs, name
+    for name in ("cuda", "triton:4", "mosaic:w2", "pallas:w2"):
         try:
             kernel_ab.parse_arm(name)
         except SystemExit:

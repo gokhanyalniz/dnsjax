@@ -25,7 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 from importlib.metadata import entry_points
-from math import cos, pi, sin
+from math import cos, pi, prod, sin
 from pathlib import Path
 from typing import Literal
 
@@ -1577,7 +1577,16 @@ RENAMED_FIELDS: dict[tuple[str, str], tuple[str, str]] = {
 #: the ``dist.platform`` values it compiles for.  Everywhere else, on
 #: ``oneapi`` and TPUs included, the solve runs the portable pure-JAX
 #: sweep.
-GPU_KERNELS: dict[str, tuple[str, ...]] = {"triton": ("cuda", "rocm")}
+GPU_KERNELS: dict[str, tuple[str, ...]] = {
+    "triton": ("cuda", "rocm"),
+    "mosaic": ("cuda",),
+}
+
+#: Each kernel's default tile, ``solver.tile_kz x solver.tile_kx`` modes.
+KERNEL_TILES: dict[str, tuple[int, int]] = {
+    "triton": (2, 32),
+    "mosaic": (4, 32),
+}
 
 
 class Solver(BaseModel):
@@ -1622,13 +1631,14 @@ class Solver(BaseModel):
     # docstring): it pins the sweep that the platform would otherwise
     # choose (:func:`gpu_kernel`).  ``"none"`` on a GPU costs the kernel's
     # speed; a kernel that does not compile for the platform is refused.
-    gpu_kernel: Literal["triton", "none"] | None = Field(
+    gpu_kernel: Literal["triton", "mosaic", "none"] | None = Field(
         default=None,
         description=(
             "Banded backend only: the kernel that solves on a GPU. "
             "'triton' runs on CUDA and ROCm GPUs, where it is the "
-            "default; 'none' takes the portable pure-JAX sweep that every "
-            "other platform runs."
+            "default; 'mosaic' runs on CUDA GPUs from Ampere on; 'none' "
+            "takes the portable pure-JAX sweep that every other platform "
+            "runs."
         ),
     )
     # How the wall-normal FD matrices (``D1``, ``D2``, the curvilinear
@@ -1653,31 +1663,32 @@ class Solver(BaseModel):
         ),
     )
     # ``"banded"`` backend only: one GPU program sweeps a
-    # ``tile_kz x tile_kx`` tile of Fourier modes (default 2: the H100 tuning;
-    # the ``solvers`` Design notes, "The kernel's mode tile").  The mode
+    # ``tile_kz x tile_kx`` tile of Fourier modes (unset: the kernel's
+    # own of :data:`KERNEL_TILES`, Triton's tuned on an H100; the
+    # ``solvers`` Design notes, "The kernel's mode tile").  The mode
     # plane is padded up to whole tiles (why: the
     # ``solvers._tiled_solve`` docstring, "Why the plane is
     # padded"); the padded modes cost memory and solve work
     # proportional to the roundup fraction -- negligible at DNS mode
     # counts, but worth shrinking the tile for when the plane is small
     # relative to it (e.g. ``nx/2 < 32``).
-    tile_kz: int = Field(
+    tile_kz: int | None = Field(
         ge=1,
-        default=2,
+        default=None,
         description=(
-            "Spanwise modes per program of the GPU kernel (a power of "
-            "two; the default is tuned on an H100)."
+            "Spanwise modes per program of the GPU kernel, a power of "
+            "two (unset: 2 for Triton, 4 for Mosaic)."
         ),
     )
     # ``"banded"`` backend only: the tile's innermost, coalesced mode
     # axis (default 32: the H100 tuning, one warp wide; the same Design
     # notes entry), padded to whole tiles like ``tile_kz``.
-    tile_kx: int = Field(
+    tile_kx: int | None = Field(
         ge=1,
-        default=32,
+        default=None,
         description=(
             "Streamwise modes per program of the GPU kernel, contiguous "
-            "in memory (a power of two; the default is tuned on an H100)."
+            "in memory, a power of two (unset: 32)."
         ),
     )
     # ``"banded"`` backend only: an operator group whose setup-time
@@ -2599,7 +2610,7 @@ def validate_parameters() -> None:
     # block load takes powers of two only.
     for name in ("tile_kz", "tile_kx"):
         v = getattr(params.solver, name)
-        if v & (v - 1) != 0:
+        if v is not None and v & (v - 1) != 0:
             raise ValueError(
                 f"solver.{spec.alias('solver', name)} ({v}) must be a power "
                 "of two, as the GPU kernel loads blocks of that size."
@@ -2627,6 +2638,13 @@ def validate_parameters() -> None:
             "installed: install dnsjax with the extra of its backend, e.g. "
             "dnsjax[cuda13] or dnsjax[rocm7-local], or take the slower "
             'portable sweep with solver.gpu_kernel = "none".'
+        )
+
+    if gpu_kernel() == "mosaic" and prod(kernel_tile("mosaic")) % 128:
+        kz, kx = (spec.alias("solver", n) for n in ("tile_kz", "tile_kx"))
+        raise ValueError(
+            f"the Mosaic kernel takes a multiple of 128 modes per program: "
+            f"solver.{kz} * solver.{kx} is {prod(kernel_tile('mosaic'))}."
         )
 
     # The dense backend is a readability/regression reference, not a
@@ -2678,6 +2696,12 @@ def gpu_kernel() -> str | None:
         if params.dist.platform not in GPU_KERNELS[chosen]:
             return None
     return None if chosen == "none" else chosen
+
+
+def kernel_tile(kernel: str) -> tuple[int, int]:
+    """Modes per program of *kernel*, along `$k_z$` and `$k_x$`."""
+    kz, kx = KERNEL_TILES[kernel]
+    return params.solver.tile_kz or kz, params.solver.tile_kx or kx
 
 
 def round_up_padded(n_padded: int, divisor: int) -> int:

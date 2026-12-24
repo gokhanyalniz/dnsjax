@@ -94,7 +94,7 @@ from jax.lax import linalg as lax_linalg
 from jax.sharding import PartitionSpec as P
 from jax.typing import DTypeLike
 
-from .parameters import gpu_kernel, params
+from .parameters import gpu_kernel, kernel_tile, params
 from .sharding import register_dataclass_pytree, sharding
 
 
@@ -817,7 +817,7 @@ def _factored_matvec(factors: tuple[Array, ...], x: Array, axis: int) -> Array:
 
 def _kernel_tile() -> tuple[int, int]:
     """Modes per kernel program along `$k_z$` and `$k_x$`."""
-    return params.solver.tile_kz, params.solver.tile_kx
+    return kernel_tile(_kernel())
 
 
 def _kernel_module() -> ModuleType:

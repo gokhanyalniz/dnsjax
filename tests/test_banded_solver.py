@@ -48,6 +48,7 @@ import sys
 # a silent float32 downcast would fail the comparisons below.
 from dnsjax.bootstrap import configure_jax_platform, platform_from_argv
 from dnsjax.parameters import (
+    kernel_tile,
     params,
 )
 
@@ -203,8 +204,7 @@ def test_factors_prepadded_to_tiles() -> None:
     import dnsjax.solvers as solvers_mod
 
     Nkz, Nkx = params.res.nz - 1, params.res.nx // 2  # (3, 2): no tile
-    bm0 = params.solver.tile_kz
-    bm1 = params.solver.tile_kx
+    bm0, bm1 = kernel_tile("triton")
     assert Nkz % bm0 != 0 or Nkx % bm1 != 0  # plane must not tile
     p = 4
     Ny = 5 * p

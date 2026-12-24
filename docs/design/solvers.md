@@ -24,15 +24,28 @@ version in `pyproject.toml`. Triton has no macOS build, so the tests run the
 kernel's source on NumPy (`tests/_triton_on_numpy.py`) and mark the call in a
 lowered program; on Linux they compile it too, which needs no GPU.
 
+## Mosaic beside Triton
+
+`solver.gpu_kernel = "mosaic"` runs the same sweep written in Pallas and
+compiled by Mosaic, both part of JAX (`dnsjax.banded_mosaic`), on NVIDIA GPUs
+from Ampere on. Mosaic distributes a tile over warpgroups of 128 lanes, which
+the kernel gives one mode each, so a tile holds a multiple of 128 modes,
+`(4, 32)` by default. A lane then carries the real and the imaginary column of
+its mode and loads each factor entry once for both, as Triton's kernel does at
+that tile. Every row is loaded and stored under one layout, so a lane reads
+back only what it wrote, and the four barriers per row that Mosaic inserts by
+itself order nothing; they are switched off. The kernel takes whole factors
+only.
+
 ## The kernel's mode tile
 
 Each program covers a tile of $m_z \times m_x$ Fourier modes along
-$(k_z, k_x)$ (`solver.tile_kz`, `solver.tile_kx`, powers of
-two), for the real and the imaginary column at once. The default `(2, 32)` is
-the H100 tuning. $m_x = 32$ is one warp along the contiguous innermost mode
-axis, so a warp's band load coalesces (256 B); a smaller one splits the warp
-across the strided $k_z$ axis. $m_z = 2$ gives four warps per program, a lane
-for each mode and column, to hide the latency of the dependent sweep.
+$(k_z, k_x)$ (`solver.tile_kz`, `solver.tile_kx`, powers of two), for the real
+and the imaginary column at once. Triton's default, `(2, 32)`, is the H100
+tuning. $m_x = 32$ is one warp along the contiguous innermost mode axis, so a
+warp's band load coalesces (256 B); a smaller one splits the warp across the
+strided $k_z$ axis. $m_z = 2$ gives four warps per program, a lane for each
+mode and column, to hide the latency of the dependent sweep.
 
 No tile is best for every case: a typical DNS (~1e3-1e4 modes) does not fill an
 H100 whatever the tile. The tuning rule: keep $m_x \ge 32$ and the number of

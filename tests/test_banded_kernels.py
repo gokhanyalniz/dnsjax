@@ -99,9 +99,10 @@ def check_sweep(kernel: str) -> None:
     import numpy as np
 
     import dnsjax.solvers as solvers
+    from dnsjax.parameters import kernel_tile
 
     rng = np.random.default_rng(1)
-    tile = solvers._kernel_tile()
+    tile = kernel_tile(kernel)
     z, x = 2 * tile[0], tile[1]
     n = 21
     rows = 0
@@ -114,6 +115,8 @@ def check_sweep(kernel: str) -> None:
         (8, 2, (3, 3), solvers._BandTrim(5, 4, 4, 5)),
         (3, 2, (4, 2), solvers._BandTrim(1, 3, 2, 2)),
     ):
+        if trim is not None and kernel == "mosaic":
+            continue  # it takes whole factors only
         # Trimmed, the interior rows reach less far than the end ones.
         L = 0.2 * rng.normal(size=(F, n, p, z, x))
         U = 0.2 * rng.normal(size=(F, n, p + 1, z, x))

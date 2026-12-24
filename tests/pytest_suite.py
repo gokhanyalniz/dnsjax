@@ -43,6 +43,7 @@ _SCRIPTS: list[Row] = [
     # Twelve combinations, four processes at once, lowered and never
     # executed; no GPU, no mpirun.
     ("test_cuda_lowering.py", (), (), 1800),
+    ("test_cuda_lowering.py", ("--kernel", "mosaic"), (), 1800),
     ("test_cylindrical.py", (), (), 1800),
     # In-process (forced CPU device) workers, three at once; each
     # compiles both steppers and the right-hand side.  No mpirun.

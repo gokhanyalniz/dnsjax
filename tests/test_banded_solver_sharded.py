@@ -55,7 +55,7 @@ from dnsjax.bootstrap import (  # noqa: E402
     configure_jax_platform,
     platform_from_argv,
 )
-from dnsjax.parameters import params  # noqa: E402
+from dnsjax.parameters import kernel_tile, params  # noqa: E402
 
 params.phys.system = "plane-couette"
 params.res.nx = 8
@@ -147,8 +147,7 @@ def test_per_shard_padded_factor_plane() -> None:
     """
     import dnsjax.solvers as solvers_mod
 
-    bm0 = params.solver.tile_kz
-    bm1 = params.solver.tile_kx
+    bm0, bm1 = kernel_tile("triton")
     nkz_loc, nkx_loc = NKZ // 2, NKX // 2
     assert nkz_loc % bm0 != 0 or nkx_loc % bm1 != 0  # locals must not tile
 
