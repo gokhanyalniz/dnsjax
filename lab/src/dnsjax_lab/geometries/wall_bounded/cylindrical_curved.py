@@ -701,18 +701,20 @@ class CurvedCylindricalFlow(CylindricalFlow):
         \kappa\chi$`,
 
         .. math::
-            r\,(\nabla_0\cdot w) = -\kappa\,\big[h\,A + B\big], \qquad
-            A = \partial_r(r\chi w_r) + im\,(\chi w_\theta), \quad
-            B = \chi\big[\partial_r(r w_r) + im\,w_\theta\big],
+            r\,(\nabla_0\cdot w) = -\kappa\,\big[h\,A + \chi b\big]
+                = -\kappa\,\big[A + \chi\,(\kappa A + b)\big], \\
+            A = \partial_r(r\chi w_r) + im\,(\chi w_\theta), \qquad
+            b = \partial_r(r w_r) + im\,w_\theta,
 
         exact in `$\kappa$` (the `$\kappa^2$` term is the `$\kappa\chi$`
-        half of `$h A$`) and costing four `$\chi$` multiplies and two
-        radial derivatives.  Read on the corrector **iterate**, so the
-        fixed point places it at `$t^{n+1}$`.
+        half of `$h A$`).  The second form, `$\chi$` being linear, costs
+        three `$\chi$` products in two calls, and two radial
+        derivatives.  Read on the corrector **iterate**, so the fixed
+        point places it at `$t^{n+1}$`.
 
         Parity: `$\chi$` preserves the class, `$r\,w_r$` crosses into
         the `$(-1)^m$` one and its derivative crosses back, so `$A$`,
-        `$B$` and `$rg$` all sit in the `$u_r$` class and `$g$` itself
+        `$b$` and `$rg$` all sit in the `$u_r$` class and `$g$` itself
         in the scalar `$(-1)^m$` class the gradient consumer expects.
         """
         w = from_pm_basis(state)
@@ -733,10 +735,11 @@ class CurvedCylindricalFlow(CylindricalFlow):
                 + x
             )
 
-        a_term = _dr(self.chi_mul(w[1])) + im * self.chi_mul(w[2])
-        b_term = self.chi_mul(_dr(w[1]) + im * w[2])
-        h_a = a_term + KAPPA * self.chi_mul(a_term)
-        return (-KAPPA) * self.inv_r[:, None, None] * (h_a + b_term)
+        b = _dr(w[1]) + im * w[2]
+        chi_r, chi_theta = self.chi_mul(w[1:3])
+        a = _dr(chi_r) + im * chi_theta
+        rg = a + self.chi_mul(KAPPA * a + b)
+        return (-KAPPA) * self.inv_r[:, None, None] * rg
 
     def mean_radial(self, defect: Array) -> Array:
         r"""The `$(m, k_s) = (0, 0)$` radial velocity.
