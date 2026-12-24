@@ -77,9 +77,7 @@ def wall_fields(
         FieldSpec("solver", "backend"),
         FieldSpec("solver", "wall_normal_matvec"),
         FieldSpec("solver", "gpu_kernel"),
-        FieldSpec("solver", "pallas_block_m0"),
-        FieldSpec("solver", "pallas_block_m1"),
-        FieldSpec("solver", "pallas_stability_tol"),
+        FieldSpec("solver", "stability_tol"),
     )
 
 
@@ -89,6 +87,8 @@ def cartesian_fields() -> tuple[FieldSpec, ...]:
         FieldSpec("geo", "lx"),
         FieldSpec("geo", "lz"),
         FieldSpec("geo", "tilt_degree"),
+        FieldSpec("solver", "tile_kz"),
+        FieldSpec("solver", "tile_kx"),
         FieldSpec("res", "nx"),
         FieldSpec("res", "ny"),
         FieldSpec("res", "nz"),
@@ -117,8 +117,9 @@ def cyl_annular_fields(axial_default: Any = UNSET) -> tuple[FieldSpec, ...]:
     The user-facing names follow the geometry -- ``lz`` (axial length,
     internally ``geo.lx``), ``nz`` (axial modes, internally
     ``res.nx``), ``nr`` (radial points, internally ``res.ny``),
-    ``ntheta`` (azimuthal modes, internally ``res.nz``) -- while the
-    code keeps its internal layout.  The azimuthal *extent* is not a
+    ``ntheta`` (azimuthal modes, internally ``res.nz``), and the GPU
+    kernel's tile of modes likewise -- while the code keeps its internal
+    layout.  The azimuthal *extent* is not a
     free length: it is the wedge ``2*pi/m0`` (internal ``geo.lz``,
     derived).  ``axial_default`` overrides the axial-period default,
     for a flow whose natural period differs.
@@ -156,6 +157,25 @@ def cyl_annular_fields(axial_default: Any = UNSET) -> tuple[FieldSpec, ...]:
             ),
         ),
         FieldSpec("geo", "m0"),
+        FieldSpec(
+            "solver",
+            "tile_kz",
+            public="tile_ktheta",
+            description=(
+                "Azimuthal modes per program of the GPU kernel (a power "
+                "of two; the default is tuned on an H100)."
+            ),
+        ),
+        FieldSpec(
+            "solver",
+            "tile_kx",
+            public="tile_kz",
+            description=(
+                "Axial modes per program of the GPU kernel, contiguous "
+                "in memory (a power of two; the default is tuned on an "
+                "H100)."
+            ),
+        ),
         # ``[lowres]`` names its counts like ``res`` does.
         FieldSpec(
             "lowres",

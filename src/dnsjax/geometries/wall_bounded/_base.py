@@ -36,7 +36,7 @@ from ...operators import (
 )
 from ...parameters import derived_params, params
 from ...sharding import register_dataclass_pytree, sharding
-from ...solvers import _build_pallas_operator, _factor_pallas_operator
+from ...solvers import _build_banded_operator, _factor_banded_operator
 from ...timestep import make_stepper
 
 # ── Spectral transform aliases ──────────────────────────────────
@@ -1165,13 +1165,13 @@ def build_helmholtz_operator(
     Under ``step.adaptive`` the no-pivot LU is first verified at
     ``step.dt_max``, where the Helmholtz diagonal is least dominant:
     the rebuilds at ``dt <= dt_max`` then skip the check
-    (:func:`dnsjax.solvers._factor_pallas_operator`).
+    (:func:`dnsjax.solvers._factor_banded_operator`).
     """
     if params.step.adaptive:
-        _build_pallas_operator(
+        _build_banded_operator(
             bands(params.step.dt_max, fourier, flow), "Hk(dt_max)"
         )
-    return _build_pallas_operator(bands(params.step.dt, fourier, flow), "Hk")
+    return _build_banded_operator(bands(params.step.dt, fourier, flow), "Hk")
 
 
 def rebuild_dt_leaves(
@@ -1187,7 +1187,7 @@ def rebuild_dt_leaves(
     The pure counterpart of the ``__post_init__`` operator/IMM setup,
     jitted by the builder's ``set_dt``: assemble the geometry's
     `$H_k$` group at *dt* (*bands*, or *dense* on the dense backend),
-    factor it **unchecked** (:func:`dnsjax.solvers._factor_pallas_operator`
+    factor it **unchecked** (:func:`dnsjax.solvers._factor_banded_operator`
     -- the checked build ran at setup, and under ``step.adaptive``
     additionally at ``dt_max``, the dominance-weakest point), then re-run
     the unmodified IMM derivation, *imm_leaves*, on a trace-local shallow
@@ -1198,8 +1198,8 @@ def rebuild_dt_leaves(
     """
     new = copy.copy(flow)
     new.dt = dt
-    if params.solver.backend == "pallas":
-        new.Hk_op = _factor_pallas_operator(
+    if params.solver.backend == "banded":
+        new.Hk_op = _factor_banded_operator(
             bands(dt, fourier, new), like=flow.Hk_op
         )
     else:

@@ -39,7 +39,7 @@ Their equations and conventions:
 ## Scripts
 
 Each script's module docstring is its manual. `solver_benchmark.py`,
-`node_benchmark.py`, `pallas_solve_profile.py` and `gds_probe.py` take
+`node_benchmark.py`, `banded_solve_profile.py` and `gds_probe.py` take
 `--cpu-smoke`, which checks the script itself at a tiny size on a CPU.
 
 Performance, in [`scripts/performance/`](scripts/performance/); none
@@ -47,9 +47,9 @@ of them changes how a simulation runs:
 
 | Script | What it does |
 |---|---|
-| `solver_benchmark.py` | the Pallas banded backend against the dense reference solver on the flows its `SIZES` and `EXTRA_ENTRIES` tables list: validation and timing |
+| `solver_benchmark.py` | the banded backend against the dense reference solver on the flows its `SIZES` and `EXTRA_ENTRIES` tables list: validation and timing |
 | `node_benchmark.py` | a layout and strong-scaling sweep of one production problem — CPU ranks under `mpirun` or `srun`, or one process over a node's GPUs — each row's `stats.dat`, when recorded, checked against a reference; JAX-free driver |
-| `pallas_solve_profile.py` | GPU profile of the banded solve and its share of a step |
+| `banded_solve_profile.py` | GPU profile of the banded solve and its share of a step |
 | `kernel_ab.py` | the GPU kernels of the banded solve, and variants of one (tile, warps, trimmed factors), against each other on one GPU: solutions, solve and step time, memory; picks the fastest of a sweep; `--on-cpu` checks the solutions on a CPU |
 | `memory_budget.py` | per-rank memory of the step as run, or of its measured variant, on any layout, from XLA's buffer assignment, offline; `--gpu` compiles it for an NVIDIA GPU, without one, and reads the device memory; keeps the XLA dump on request |
 | `memory_peak.py` | what a compiled program holds at its memory peak, from an XLA dump: the buffers live there, the live memory at each transform batch, and the difference of two dumps, JAX-free |

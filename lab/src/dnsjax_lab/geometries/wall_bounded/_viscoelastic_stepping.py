@@ -92,12 +92,12 @@ from dnsjax.parameters import params
 from dnsjax.sharding import sharding
 from dnsjax.solvers import (
     DenseJAXSolver,
-    PerModeBandedPallasOperator,
+    PerModeBandedOperator,
     _assemble_banded_operator,
     _banded_diag_column,
     _banded_wall_row,
-    _build_pallas_operator,
-    _factor_pallas_operator,
+    _build_banded_operator,
+    _factor_banded_operator,
 )
 from dnsjax_lab.geometries.wall_bounded._viscoelastic_common import (
     N_VE_COMPONENTS,
@@ -129,7 +129,7 @@ if TYPE_CHECKING:
     #: Either viscoelastic flow (the adapter surface above).
     ViscoelasticFlow = ViscoelasticAnnularFlow | ViscoelasticCylindricalFlow
 
-_WallBoundedOp = DenseJAXSolver | PerModeBandedPallasOperator
+_WallBoundedOp = DenseJAXSolver | PerModeBandedOperator
 
 #: The five distinct `$m_{\mathrm{eff}}^2 = (m + s)^2$` operators.
 _SPINS = (0, 1, -1, 2, -2)
@@ -185,7 +185,7 @@ def _build_Hc_band_gpu(
     kappa: float,
     p: int,
 ) -> Array:
-    r"""Banded `$H_c$` for one spin component (Pallas backend).
+    r"""Banded `$H_c$` for one spin component (banded backend).
 
     Layout ``(Nm, Nkz, Nr, 2p+1)``, with narrow Laplacian BC wall rows.
 
@@ -216,7 +216,7 @@ def init_conformation(flow_: ViscoelasticFlow, fourier_: Fourier) -> None:
     ``flow.dt``.  With ``step.adaptive`` the no-pivot factorization is
     first checked at ``dt_max``, where the Helmholtz diagonal is least
     dominant: the rebuilds at `$\Delta t \le$` ``dt_max`` then skip the
-    check (:func:`solvers._factor_pallas_operator`), as for the velocity
+    check (:func:`solvers._factor_banded_operator`), as for the velocity
     `$H_k$`.
     """
     flow_.tensor_spin = jax.device_put(
@@ -232,7 +232,7 @@ def init_conformation(flow_: ViscoelasticFlow, fourier_: Fourier) -> None:
     if params.phys.kappa == 0:
         return
     flow_.set_hc_wall_rows()
-    if params.step.adaptive and params.solver.backend == "pallas":
+    if params.step.adaptive and params.solver.backend == "banded":
         _build_hc_operator(
             params.step.dt_max, fourier_, flow_, label="Hc(dt_max)"
         )
@@ -256,10 +256,10 @@ def _build_hc_operator(
     `$c_{+-}$`, its factors stored in both slots
     (Design notes: "The duplicated `$s = 0$` slot").
 
-    *label* selects the pallas factorization path: a string runs the
-    setup-checked :func:`solvers._build_pallas_operator` under that
+    *label* selects the banded factorization path: a string runs the
+    setup-checked :func:`solvers._build_banded_operator` under that
     diagnostic label; ``None`` runs the unchecked, jittable
-    :func:`solvers._factor_pallas_operator` (the ``set_dt`` rebuild).
+    :func:`solvers._factor_banded_operator` (the ``set_dt`` rebuild).
     The dense backend is pivoted and ignores *label*.  Wall rows come
     from the geometry's stored narrow-BC leaves
     (``flow.hc_wall_rows``).
@@ -271,7 +271,7 @@ def _build_hc_operator(
     meff2 = {s: (m_s + s) ** 2 for s in _SPINS}
     walls = flow_.hc_wall_rows()
 
-    if params.solver.backend == "pallas":
+    if params.solver.backend == "banded":
         # Half-width read back from the factored Lk, as each geometry's
         # ``_hk_bands`` does (a static shape inside the jitted
         # ``set_dt`` rebuild; measured, not assumed:
@@ -309,8 +309,8 @@ def _build_hc_operator(
             )
         ]
         if label is not None:
-            return _build_pallas_operator(bands, label)
-        return _factor_pallas_operator(bands, like=flow_.Hc_op)
+            return _build_banded_operator(bands, label)
+        return _factor_banded_operator(bands, like=flow_.Hc_op)
 
     solvers_by_spin = {
         s: DenseJAXSolver(

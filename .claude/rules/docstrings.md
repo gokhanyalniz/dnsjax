@@ -38,7 +38,7 @@ paths:
 - Language, in docstrings, comments and the `description=` / `help=`
   strings that `--help` renders, is that of the human docs: Oxford
   spelling (-ize; British -our, -re, -lling), plain words (no "oracle",
-  "flagship" or "anchor" for a reference value; the Pallas kernel is
+  "flagship" or "anchor" for a reference value; the GPU kernel is
   "custom"), and no reference to a development machine ("this box").
 - Docstring math is LaTeX: inline `` `$...$` ``, display `.. math::`.
   A docstring containing a backslash is raw (`r"""`): in a plain one

@@ -152,8 +152,8 @@ def chosen(arm: Arm, on_cpu: bool) -> Iterator[None]:
 
         put(solvers, "_force_kernel", "triton")
         put(solvers, "_TRIM_KERNEL_FACTORS", arm.trimmed)
-        put(params.solver, "pallas_block_m0", arm.tile[0])
-        put(params.solver, "pallas_block_m1", arm.tile[1])
+        put(params.solver, "tile_kz", arm.tile[0])
+        put(params.solver, "tile_kx", arm.tile[1])
         if arm.kernel == "pallas":
             import _pallas_reference as module
 
@@ -308,7 +308,7 @@ def main() -> int:
     if not args.on_cpu and jax.default_backend() != "gpu":
         raise SystemExit("needs a GPU, or --on-cpu")
     spec = spec_for(params.phys.system)
-    if spec.geometry == "triply-periodic" or params.solver.backend != "pallas":
+    if spec.geometry == "triply-periodic" or params.solver.backend != "banded":
         raise SystemExit("needs a wall-bounded flow and the banded backend")
     tol = args.tol or (1e-11 if params.res.double_precision else 1e-3)
 

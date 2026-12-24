@@ -1,8 +1,8 @@
-r"""GPU diagnostic: where does the Pallas banded solve's time go?
+r"""GPU diagnostic: where does the banded solve's time go?
 
 Why does the bit-identical mode-inner ``.solve`` contract not speed
 up the GPU solve?  This script measures the answer, testing two
-hypotheses for the ``pallas`` backend on real hardware:
+hypotheses for the ``banded`` backend on real hardware:
 
   H1  Is the per-solve time dominated by the **unavoidable** complex ->
       real split/recombine around the Triton kernel, which the contract
@@ -53,9 +53,9 @@ per-mode solve count and its own stage transcription (Cartesian only).
 Run **on a GPU** (single device, no mpirun; ``--dist.platform`` defaults
 to cpu, so name the GPU)::
 
-    .venv/bin/python lab/scripts/performance/pallas_solve_profile.py \
+    .venv/bin/python lab/scripts/performance/banded_solve_profile.py \
         --dist.platform cuda
-    .venv/bin/python lab/scripts/performance/pallas_solve_profile.py \
+    .venv/bin/python lab/scripts/performance/banded_solve_profile.py \
         --dist.platform cuda --system pipe --ny 128 --nx 192 --nz 192 \
         --trace /tmp/dnsjax_trace --hlo-out /tmp/dnsjax_hlo.txt
 
@@ -63,9 +63,9 @@ Solve-kernel tile sweep (each config is a fresh process -- the tile is
 baked into the operator at construction, so it cannot vary in-process)::
 
     for m0 in 1 2 4; do for m1 in 16 32; do \
-      .venv/bin/python lab/scripts/performance/pallas_solve_profile.py \
+      .venv/bin/python lab/scripts/performance/banded_solve_profile.py \
         --dist.platform cuda \
-        --pallas-block-m0 $m0 --pallas-block-m1 $m1 --steps 40; done; done
+        --tile-kz $m0 --tile-kx $m1 --steps 40; done; done
 
 Resolution x tile sweep to pick sensible tile defaults across a range.
 ``--solve-only`` times only the ``Lk``/``Hk`` solves (the tile affects
@@ -75,10 +75,10 @@ with ``grep '^SUMMARY'`` instead of reading full dumps::
 
     for ny in 48 96 128; do for nz in 64 128 256 512; do \
       for m0 in 1 2; do \
-        .venv/bin/python lab/scripts/performance/pallas_solve_profile.py \
+        .venv/bin/python lab/scripts/performance/banded_solve_profile.py \
           --solve-only \
           --dist.platform cuda --ny $ny --nx $nz --nz $nz \
-          --pallas-block-m0 $m0; \
+          --tile-kz $m0; \
       done; done; done | grep '^SUMMARY'
 
 A full run also ends with a ``SUMMARY`` line (adds ``imm``/``step``/
@@ -173,15 +173,15 @@ def _configure_system(
     """Set the global ``params`` for *system* and derive singletons.
 
     Mutates ``params`` directly (f64, the given resolution; the
-    ``test_*`` / tiling-diagnostic idiom), then sets the ``pallas``
+    ``test_*`` / tiling-diagnostic idiom), then sets the ``banded``
     backend through one :func:`update_parameters` layering call, which
     also recomputes the derived parameters.  A system's further
     required fields (:data:`SYS_ARGS`) take the test-suite-standard
     values; the physics is irrelevant to timing.
 
     *solver_overrides* merges extra ``[solver]`` fields into that call:
-    the Pallas kernel-tile knobs (``pallas_block_m0`` /
-    ``pallas_block_m1``), baked into the operator at construction
+    the GPU kernel-tile knobs (``tile_kz`` /
+    ``tile_kx``), baked into the operator at construction
     (geometry import), so a knob sweep needs a subprocess per value
     (the ``test_*`` subprocess-per-config idiom).
 
@@ -200,7 +200,7 @@ def _configure_system(
     for dotted, value in SYS_ARGS.get(system, {}).items():
         section, name = dotted.split(".")
         setattr(getattr(params, section), name, value)
-    solver = {"backend": "pallas"}
+    solver = {"backend": "banded"}
     if solver_overrides:
         solver.update(solver_overrides)
     update_parameters(Parameters(solver=solver))
@@ -373,7 +373,7 @@ def _part_a(flow, sharding, reps: int, hbm: tuple[float | None, str]) -> None:
     from jax import lax
 
     from dnsjax.solvers import (
-        PerModeBandedPallasOperator,
+        PerModeBandedOperator,
         _tiled_solve,
     )
 
@@ -381,10 +381,10 @@ def _part_a(flow, sharding, reps: int, hbm: tuple[float | None, str]) -> None:
     print("\n" + "-" * 72)
     print("PART A -- one Lk solve, broken down (the H1 test)")
     print("-" * 72)
-    if not isinstance(op, PerModeBandedPallasOperator):
+    if not isinstance(op, PerModeBandedOperator):
         print(
-            f"  Lk_op is {type(op).__name__}, not the Pallas operator -- "
-            "run with the pallas backend.  Skipping."
+            f"  Lk_op is {type(op).__name__}, not the banded operator -- "
+            "run with the banded backend.  Skipping."
         )
         return
     if jax.default_backend() != "gpu":
@@ -489,7 +489,7 @@ def _part_a(flow, sharding, reps: int, hbm: tuple[float | None, str]) -> None:
             "dominate.  A kernel far below the peak bandwidth is limited"
             "\n     by the sequential banded recurrence / occupancy."
             "\n     A faster solve needs the kernel itself: tune "
-            "pallas_block_m0/m1, or parallelize along Ny.\n     But first: "
+            "tile_kz/tile_kx, or parallelize along Ny.\n     But first: "
             "Part B -- is the solve even the step's bottleneck?"
         )
     else:
@@ -593,7 +593,7 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
     from jax.sharding import PartitionSpec as P
 
     from dnsjax.solvers import (
-        PerModeBandedPallasOperator,
+        PerModeBandedOperator,
         _kernel,
         _tiled_solve,
     )
@@ -603,8 +603,8 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
     print("-" * 72)
 
     hk, lk = flow.Hk_op, flow.Lk_op
-    if not isinstance(hk, PerModeBandedPallasOperator):
-        print(f"  needs the pallas backend; got {type(hk).__name__}.")
+    if not isinstance(hk, PerModeBandedOperator):
+        print(f"  needs the banded backend; got {type(hk).__name__}.")
         return
     if not _kernel():
         print("  the kernel's only: the CPU sweep takes the complex field.")
@@ -641,12 +641,10 @@ def _part_a2(system, flow, sharding, reps, t_step, n) -> None:
         return phi if cartesian else phi - wc * om
 
     def _shipped(hL_, hU_, lL_, lU_, R_, w_):
-        arb = PerModeBandedPallasOperator(L=hL_, U=hU_).solve(
-            R_, component_axis=ca
-        )
+        arb = PerModeBandedOperator(L=hL_, U=hU_).solve(R_, component_axis=ca)
         phi, om = (arb[0], arb[1]) if ca == 0 else (arb[:, 0], arb[:, 1])
         src = _mid(phi, om, w_)
-        return PerModeBandedPallasOperator(L=lL_, U=lU_).solve(src), om
+        return PerModeBandedOperator(L=lL_, U=lU_).solve(src), om
 
     # The kernel's own layout: re/im right before the mode plane.
     def to_split(z):
@@ -1608,7 +1606,7 @@ def _cyl_extras(flow, fourier, state, nonlin, reps, t_imm) -> None:
 
 def _part_b(geom, m, flow, sharding, reps: int, steps: int) -> dict:
     from dnsjax.ic.random_field import generate_random_state
-    from dnsjax.solvers import PerModeBandedPallasOperator
+    from dnsjax.solvers import PerModeBandedOperator
 
     print("\n" + "-" * 72)
     print("PART B -- where the corrector step's time goes (the H2 test)")
@@ -1652,7 +1650,7 @@ def _part_b(geom, m, flow, sharding, reps: int, steps: int) -> dict:
     t_solve = None
     t_lk = t_hk = None
     lk, hk = flow.Lk_op, flow.Hk_op
-    if isinstance(lk, PerModeBandedPallasOperator):
+    if isinstance(lk, PerModeBandedOperator):
         N, (Nkz, Nkx) = params.res.ny, lk.L.shape[-2:]
         sspec, vspec = (sharding.spec_scalar_shard, sharding.spec_vector_shard)
         zs = [
@@ -1818,11 +1816,11 @@ def _summary_line(system: str, args, flow, times: dict) -> None:
     (``sms``, read from the device; 132 on both an H100 SXM and an
     H200).
     """
-    from dnsjax.solvers import PerModeBandedPallasOperator
+    from dnsjax.solvers import PerModeBandedOperator
 
     so = params.solver
-    m0, m1 = so.pallas_block_m0, so.pallas_block_m1
-    if isinstance(flow.Lk_op, PerModeBandedPallasOperator):
+    m0, m1 = so.tile_kz, so.tile_kx
+    if isinstance(flow.Lk_op, PerModeBandedOperator):
         pnz, pnx = flow.Lk_op.L.shape[-2:]
         plane = f"{pnz}x{pnx}"
         # The program count is the kernel grid; a CPU run has none (and
@@ -1860,14 +1858,14 @@ def _solve_sweep(system: str, args, flow, sharding, reps: int) -> None:
     the driver of the resolution x tile sweep (why the solve alone: the
     module docstring, ``--solve-only``).  Emits a ``SUMMARY`` line.
     """
-    from dnsjax.solvers import PerModeBandedPallasOperator
+    from dnsjax.solvers import PerModeBandedOperator
 
     print("\n" + "-" * 72)
     print("SOLVE-ONLY -- isolated Lk/Hk banded solve timing")
     print("-" * 72)
     lk, hk = flow.Lk_op, flow.Hk_op
-    if not isinstance(lk, PerModeBandedPallasOperator):
-        print(f"  needs the pallas backend; got {type(lk).__name__}.")
+    if not isinstance(lk, PerModeBandedOperator):
+        print(f"  needs the banded backend; got {type(lk).__name__}.")
         return
     N, (pnz, pnx) = params.res.ny, lk.L.shape[-2:]
     sspec = sharding.spec_scalar_shard
@@ -1882,7 +1880,7 @@ def _solve_sweep(system: str, args, flow, sharding, reps: int) -> None:
         for i in range(reps)
     ]
     t_lk, t_hk = _solve_times(flow, zs, z3s)
-    m0, m1 = params.solver.pallas_block_m0, params.solver.pallas_block_m1
+    m0, m1 = params.solver.tile_kz, params.solver.tile_kx
     if jax.default_backend() == "gpu":
         progs = (pnz // m0) * (pnx // m1)
         sms = _sm_count() or "?"
@@ -1948,7 +1946,7 @@ def _part_c(geom, flow, m, sharding, trace_dir, hlo_out) -> None:
     )
 
     from dnsjax.ic.random_field import generate_random_state
-    from dnsjax.solvers import PerModeBandedPallasOperator
+    from dnsjax.solvers import PerModeBandedOperator
 
     state = getattr(m, "to_solver_basis", lambda x: x)(
         generate_random_state(
@@ -1968,7 +1966,7 @@ def _part_c(geom, flow, m, sharding, trace_dir, hlo_out) -> None:
     )
 
     op = flow.Lk_op
-    if isinstance(op, PerModeBandedPallasOperator):
+    if isinstance(op, PerModeBandedOperator):
         N, (Nkz, Nkx) = params.res.ny, op.L.shape[-2:]
         z = make_complex(
             (N, Nkz, Nkx), 7, sharding, sharding.spec_scalar_shard
@@ -1985,7 +1983,7 @@ def _part_c(geom, flow, m, sharding, trace_dir, hlo_out) -> None:
         "each solve and each\n  apply_y_matrix matvec brackets itself):"
     )
     fourier = m.fourier
-    if isinstance(op, PerModeBandedPallasOperator):
+    if isinstance(op, PerModeBandedOperator):
         _crossing_census("one Lk.solve", jax.jit(op.solve), (z,))
     rhs = jax.block_until_ready(
         jax.jit(lambda s: geom._get_rhs(s, fourier, flow))(state)
@@ -2037,7 +2035,7 @@ def _print_env() -> None:
     import jaxlib
 
     print("=" * 72)
-    print("Pallas banded-solve profile")
+    print("banded-solve profile")
     print(f"  jax     {jax.__version__}")
     print(f"  jaxlib  {jaxlib.__version__}")
     try:
@@ -2055,8 +2053,8 @@ def _print_env() -> None:
         )
     print(f"  default_backend  {jax.default_backend()}")
     print(
-        f"  pallas tile      m0={params.solver.pallas_block_m0} "
-        f"m1={params.solver.pallas_block_m1}"
+        f"  kernel tile      m0={params.solver.tile_kz} "
+        f"m1={params.solver.tile_kx}"
     )
     print("=" * 72)
 
@@ -2100,10 +2098,10 @@ def main() -> None:
         default=None,
         help="file to append the full optimized HLO to",
     )
-    # Pallas kernel-tile knobs (baked into the operator at construction;
+    # GPU kernel-tile knobs (baked into the operator at construction;
     # sweep with one subprocess per value).  None -> model default.
-    ap.add_argument("--pallas-block-m0", type=int, default=None)
-    ap.add_argument("--pallas-block-m1", type=int, default=None)
+    ap.add_argument("--tile-kz", type=int, default=None)
+    ap.add_argument("--tile-kx", type=int, default=None)
     ap.add_argument(
         "--legacy-imm",
         action="store_true",
@@ -2145,7 +2143,7 @@ def main() -> None:
         args.reps, args.steps = 2, 2
 
     solver_overrides = {}
-    for field in ("pallas_block_m0", "pallas_block_m1"):
+    for field in ("tile_kz", "tile_kx"):
         val = getattr(args, field)
         if val is not None:
             solver_overrides[field] = val

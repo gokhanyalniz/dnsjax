@@ -399,7 +399,7 @@ def run_unit_checks() -> str | None:
             snap = read_snapshot_params(Path(fh.name))
         assert snap is not None, "stored snapshot params unreadable"
         loaded, ext_overlays = snap
-        assert loaded.solver.backend == "pallas", (
+        assert loaded.solver.backend == "banded", (
             "retired solver params inherited",
             loaded.solver,
         )

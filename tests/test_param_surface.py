@@ -177,7 +177,17 @@ def case_surface_strictness() -> None:
         "pipe alias internalize",
         core,
     )
+    v = toml_model.model_validate(
+        {"solver": {"tile_ktheta": 4, "tile_kz": 64}}
+    )
+    core = PS.internalize(v.model_dump(exclude_unset=True), pipe)
+    check(
+        core == {"solver": {"tile_kz": 4, "tile_kx": 64}},
+        "pipe tile alias internalize",
+        core,
+    )
     for bad in (
+        {"solver": {"tile_kx": 64}},  # internal name of an aliased field
         {"geo": {"eta": 0.5}},  # another flow's field
         {"geo": {"lx": 4.0}},  # internal name of an aliased field
         {"res": {"ny": 48}},  # internal name of an aliased field
@@ -1002,6 +1012,24 @@ def case_refusals() -> None:
             "[geo]\neta = 0.5\n",
             "parameters.toml: geo.eta is not a parameter of flow",
         ),
+        (
+            "a former name",
+            couette,
+            "[solver]\npallas_block_m1 = 64\n",
+            "it is solver.tile_kx now",
+        ),
+        (
+            "a former name, in the geometry's own",
+            ("--phys.system", "pipe"),
+            "[solver]\npallas_block_m1 = 64\n",
+            "it is solver.tile_kz now",
+        ),
+        (
+            "a former name of a field this flow lacks",
+            ("--phys.system", "kolmogorov"),
+            "[solver]\npallas_block_m1 = 64\n",
+            "see `entry --help kolmogorov`",
+        ),
     )
     for label, argv, toml, needle in rows:
         _reset()
@@ -1097,6 +1125,12 @@ def case_entry_smoke() -> None:
     check(
         "pipe" in r.stderr and "--geo.eta" in r.stderr,
         "irrelevant CLI flag names flow",
+        r.stderr[-300:],
+    )
+    r = run("--phys.system", "pipe", "--solver.pallas_block_m1", "64")
+    check(
+        r.returncode == 2 and "is --solver.tile_kz now" in r.stderr,
+        "a former CLI flag names the present one",
         r.stderr[-300:],
     )
 

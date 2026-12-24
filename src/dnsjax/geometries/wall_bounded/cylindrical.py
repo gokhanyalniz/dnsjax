@@ -126,11 +126,11 @@ from ...parameters import derived_params, params
 from ...sharding import register_dataclass_pytree, sharding
 from ...solvers import (
     DenseJAXSolver,
-    PerModeBandedPallasOperator,
+    PerModeBandedOperator,
     _assemble_banded_operator,
     _banded_diag_column,
     _banded_from_dense,
-    _build_pallas_operator,
+    _build_banded_operator,
 )
 from ._base import (
     YMatrix,
@@ -739,7 +739,7 @@ def _build_A_base(D1: Array, D2: Array, inv_r: Array) -> Array:
     return D2 + inv_r[:, None] * D1
 
 
-# ── Pallas-backend banded operator builders ───────────────────────
+# ── Banded operator builders ───────────────────────
 
 
 def _build_Hk_band_gpu(
@@ -903,7 +903,7 @@ def _build_Lv_dir_dense_gpu(
 
 
 # Operator backends sharing the ``.solve()`` contract.
-_WallBoundedOp = DenseJAXSolver | PerModeBandedPallasOperator
+_WallBoundedOp = DenseJAXSolver | PerModeBandedOperator
 
 
 # ── CylindricalFlow base dataclass ─────────────────────────────────
@@ -1171,11 +1171,11 @@ class CylindricalFlow:
 
         m_sq = m_s**2
 
-        if params.solver.backend == "pallas":
-            # Pallas backend: one-program-per-mode banded sweep.
+        if params.solver.backend == "banded":
+            # banded backend: one-program-per-mode banded sweep.
             # Operators are assembled directly in banded storage (no
             # (Nr, Nr) per mode) and factored by the setup-checked
-            # no-pivot banded LU (_build_pallas_operator).
+            # no-pivot banded LU (_build_banded_operator).
             band_even = _banded_from_dense(self.A_base_even, p_band)
             band_odd = _banded_from_dense(self.A_base_odd, p_band)
 
@@ -1196,7 +1196,7 @@ class CylindricalFlow:
                     mean_s,
                     p_band,
                 )
-                self.Lk_op = _build_pallas_operator([Lk_band], "Lv_dir")
+                self.Lk_op = _build_banded_operator([Lk_band], "Lv_dir")
             else:
                 from . import _cylindrical_primitive_imm as prim
 
@@ -1214,7 +1214,7 @@ class CylindricalFlow:
                     mean_s,
                     p_band,
                 )
-                self.Lk_op = _build_pallas_operator([Lk_band], "Lk")
+                self.Lk_op = _build_banded_operator([Lk_band], "Lk")
             del Lk_band
 
             # Hk group -- the default spin pair (L_{s+}, L_{s-}), or the
@@ -1541,7 +1541,7 @@ def _hk_vw_bands(
 ) -> list[Array]:
     r"""Assemble the banded spin-pair Helmholtz group at *dt*.
 
-    `$(L_{s+}, L_{s-})$`, default scheme, Pallas backend.
+    `$(L_{s+}, L_{s-})$`, default scheme, banded backend.
 
     Two families, not four: the vw quad solves `$(\Phi_+, \Phi_-)$` and
     `$(\omega_+, \omega_-)$` as two separate two-component batches

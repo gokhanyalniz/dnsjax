@@ -78,7 +78,7 @@ def _build_Lk_band_gpu(
     mean_mask: Array,
     p: int,
 ) -> Array:
-    r"""Build `$L_k$` in banded storage for the Pallas backend.
+    r"""Build `$L_k$` in banded storage for the banded backend.
 
     Same operator as :func:`_build_Lk_dense_gpu`,
     but assembled directly in banded layout
@@ -181,7 +181,7 @@ def _hk_bands(
     setup-checked build, the adaptive ``dt_max`` pre-check and the
     jitted ``set_dt`` rebuild (:func:`.cylindrical._build_dt_leaves`),
     the half-width read back from the factored `$L_k$` -- for the legacy
-    group; Pallas backend only.
+    group; banded backend only.
     The half-width is ``fd_order`` in **both** flag states:
     ``res.consistent_imm`` swaps in a band-preserving Dirichlet
     recovery operator, so no shipped configuration widens the band.

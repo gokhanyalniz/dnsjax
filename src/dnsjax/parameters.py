@@ -133,7 +133,7 @@ class Distribution(BaseModel):
        the divisibility padding, so every grid writes one contiguous
        range per component per device (:mod:`dnsjax.snapshot`).
 
-    **On CPU** the mode plane carries no tile round-up (the Pallas
+    **On CPU** the mode plane carries no tile round-up (the GPU
     kernel never runs), so ``np1`` may be taken as far as the mode
     count allows, and one device per process makes ``np0 * np1`` the
     rank count.  There the per-exchange cost dominates its volume,
@@ -148,8 +148,9 @@ class Distribution(BaseModel):
 
     **On GPU** the mode plane is tiled, which makes ``np1`` the
     granular axis: keep ``(nx // 2) / np1`` a multiple of
-    ``solver.pallas_block_m1`` (32), where ``(nz - 1) / np0`` need
-    only clear ``pallas_block_m0`` (2).  A minimal-box ``nx = 32``
+    ``solver.tile_kx`` (32; a pipe's ``tile_kz``), where
+    ``(nz - 1) / np0`` need only clear ``tile_kz`` (2; a pipe's
+    ``tile_ktheta``).  A minimal-box ``nx = 32``
     split four ways leaves four streamwise modes per device, padded to
     32 -- lower the block size, or move the split to ``np0``.  With a
     fast intra-node interconnect and production-sized arrays the
@@ -159,7 +160,7 @@ class Distribution(BaseModel):
     machine is then worth one pair of runs.
 
     What these rules leave open on a given node -- the rank count, the
-    grid axis, the Pallas tile, the precision -- is measured there by a
+    grid axis, the kernel tile, the precision -- is measured there by a
     sweep of one fixed problem over every candidate layout;
     ``docs/scaling.md`` ("Target nodes") gives the starting
     configuration for a two-socket CPU node and a four-GPU one.
@@ -1350,7 +1351,7 @@ class TimeStepping(BaseModel):
     the Helmholtz diagonal `$1/\Delta t + c\,\nu\,k^2$` is least
     dominant at ``dt_max`` -- and the runtime rebuilds skip that check
     (what this leaves open on a stretched grid:
-    ``solvers._factor_pallas_operator``).  Pick ``cfl_target`` for the
+    ``solvers._factor_banded_operator``).  Pick ``cfl_target`` for the
     scheme: ``cnab2``'s explicit self-advection is CFL-limited (target
     well below 1), while ``iterative-cn`` tolerates CFL above 1 but
     stays bound by the corrector-contraction ``dt`` limit above --
@@ -1563,6 +1564,15 @@ class Termination(BaseModel):
     )
 
 
+#: Former names of fields, each with the field that takes its place
+#: (:func:`replacement`).
+RENAMED_FIELDS: dict[tuple[str, str], tuple[str, str]] = {
+    ("solver", "pallas_kernel"): ("solver", "gpu_kernel"),
+    ("solver", "pallas_block_m0"): ("solver", "tile_kz"),
+    ("solver", "pallas_block_m1"): ("solver", "tile_kx"),
+    ("solver", "pallas_stability_tol"): ("solver", "stability_tol"),
+}
+
 #: The GPU kernels of the banded solve (:mod:`dnsjax.solvers`), each with
 #: the ``dist.platform`` values it compiles for.  Everywhere else, on
 #: ``oneapi`` and TPUs included, the solve runs the portable pure-JAX
@@ -1573,7 +1583,7 @@ GPU_KERNELS: dict[str, tuple[str, ...]] = {"triton": ("cuda", "rocm")}
 class Solver(BaseModel):
     """Numerical-kernel execution configuration.
 
-    Linear-solver backends (pallas / dense) and pseudo-spectral
+    Linear-solver backends (banded / dense) and pseudo-spectral
     transform batching.  These knobs select *how* the numerics are
     executed (speed / memory trade-offs), never the results.
 
@@ -1586,7 +1596,7 @@ class Solver(BaseModel):
     to machine precision rather than bit for bit.
     """
 
-    # ``"pallas"`` (the default for all wall-bounded systems): the
+    # ``"banded"`` (the default for all wall-bounded systems): the
     # production banded backend -- a custom kernel on CUDA and ROCm GPUs,
     # the same banded math as a pure-JAX sweep elsewhere -- with the
     # smallest operator storage (``O(N_y p)`` no-pivot banded factors
@@ -1600,10 +1610,10 @@ class Solver(BaseModel):
     # implicit step is diagonal in spectral space), so the field is
     # absent from the periodic parameter surfaces and the periodic
     # geometry never reads it.
-    backend: Literal["pallas", "dense"] = Field(
-        default="pallas",
+    backend: Literal["banded", "dense"] = Field(
+        default="banded",
         description=(
-            "'pallas': the production banded solver (smallest "
+            "'banded': the production banded solver (smallest "
             "storage, fastest).  'dense': the reference Ny x Ny LU "
             "backend kept for readability and regression checks."
         ),
@@ -1642,8 +1652,8 @@ class Solver(BaseModel):
             "machine precision."
         ),
     )
-    # ``"pallas"`` backend only: one GPU program sweeps a
-    # ``bm0 x bm1`` tile of Fourier modes (default 2: the H100 tuning;
+    # ``"banded"`` backend only: one GPU program sweeps a
+    # ``tile_kz x tile_kx`` tile of Fourier modes (default 2: the H100 tuning;
     # the ``solvers`` Design notes, "The kernel's mode tile").  The mode
     # plane is padded up to whole tiles (why: the
     # ``solvers._tiled_solve`` docstring, "Why the plane is
@@ -1651,31 +1661,30 @@ class Solver(BaseModel):
     # proportional to the roundup fraction -- negligible at DNS mode
     # counts, but worth shrinking the tile for when the plane is small
     # relative to it (e.g. ``nx/2 < 32``).
-    pallas_block_m0: int = Field(
+    tile_kz: int = Field(
         ge=1,
         default=2,
         description=(
-            "Pallas mode-tile size along the spanwise/azimuthal mode "
-            "axis (power of two; default tuned on H100)."
+            "Spanwise modes per program of the GPU kernel (a power of "
+            "two; the default is tuned on an H100)."
         ),
     )
-    # ``"pallas"`` backend only: the tile's innermost, coalesced mode
+    # ``"banded"`` backend only: the tile's innermost, coalesced mode
     # axis (default 32: the H100 tuning, one warp wide; the same Design
-    # notes entry), padded to whole tiles like ``pallas_block_m0``.
-    pallas_block_m1: int = Field(
+    # notes entry), padded to whole tiles like ``tile_kz``.
+    tile_kx: int = Field(
         ge=1,
         default=32,
         description=(
-            "Pallas mode-tile size along the contiguous "
-            "streamwise/axial mode axis (power of two; default tuned "
-            "on H100)."
+            "Streamwise modes per program of the GPU kernel, contiguous "
+            "in memory (a power of two; the default is tuned on an H100)."
         ),
     )
-    # ``"pallas"`` backend only: an operator group whose setup-time
+    # ``"banded"`` backend only: an operator group whose setup-time
     # relative solve residual exceeds it, with benign LU element
     # growth, gets an ill-conditioning notice; the check, and the
-    # growth bound that raises instead: ``solvers._build_pallas_operator``.
-    pallas_stability_tol: float = Field(
+    # growth bound that raises instead: ``solvers._build_banded_operator``.
+    stability_tol: float = Field(
         gt=0,
         default=1e-6,
         description=(
@@ -2586,14 +2595,14 @@ def validate_parameters() -> None:
                 "not be applied."
             )
 
-    # The GPU kernel tiles the mode plane in ``bm0 x bm1`` blocks, and
-    # Triton block loads require power-of-two tile dims.
-    for name in ("pallas_block_m0", "pallas_block_m1"):
+    # The GPU kernel loads whole tiles of the mode plane, and a Triton
+    # block load takes powers of two only.
+    for name in ("tile_kz", "tile_kx"):
         v = getattr(params.solver, name)
         if v & (v - 1) != 0:
             raise ValueError(
-                f"solver.{name} ({v}) must be a power of two "
-                "(Triton block-load constraint)."
+                f"solver.{spec.alias('solver', name)} ({v}) must be a power "
+                "of two, as the GPU kernel loads blocks of that size."
             )
 
     # A pinned kernel needs a platform it compiles for, and a kernel that
@@ -2630,7 +2639,7 @@ def validate_parameters() -> None:
         print(
             "[solver] backend='dense' selected: full Ny x Ny per-mode "
             "LU factors -- a reference backend kept for readability "
-            "and regression checks; prefer the default 'pallas' "
+            "and regression checks; prefer the default 'banded' "
             "backend for production runs."
         )
 
@@ -2643,6 +2652,18 @@ def validate_parameters() -> None:
         raise FileNotFoundError(
             f"Wall grid file not found: {params.geo.wall_grid}"
         )
+
+
+def replacement(field: tuple[str, ...], system: str) -> str | None:
+    """The dotted public name of what replaces a former field, if any.
+
+    *field* is a ``(section, name)`` that *system*'s surface refuses; the
+    refusal names what this returns.
+    """
+    new, spec = RENAMED_FIELDS.get(field), spec_for(system)
+    if new not in spec.field_map:
+        return None
+    return f"{new[0]}.{spec.alias(*new)}"
 
 
 def gpu_kernel() -> str | None:

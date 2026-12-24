@@ -1,6 +1,6 @@
-r"""Pallas-backend validation & benchmark vs the dense reference.
+r"""Banded-backend validation & benchmark vs the dense reference.
 
-Measures the production (``pallas``) solver backend against the
+Measures the production (``banded``) solver backend against the
 ``dense`` reference on real hardware, and validates multi-GPU
 execution:
 
@@ -23,7 +23,7 @@ A.  **Single-device matrix** (one subprocess per config x backend --
     ("The split corrector stays opt-in"), where the corrector cost is
     dominated by the instantaneous mean-flow coupling (``l_bf == L_mf``).
 B.  **Multi-GPU section** (``mpirun ... -m dnsjax`` production runs
-    from scratch dirs): multi-GPU execution of the Pallas Triton
+    from scratch dirs): multi-GPU execution of the Triton
     kernel -- correctness via JAX-free ``dnsjax.analysis`` snapshot
     diffs across device counts and vs the dense reference (including a
     padding-inducing ``nx = 34`` plane, a ``2 x 2`` mesh, and a
@@ -37,7 +37,7 @@ B.  **Multi-GPU section** (``mpirun ... -m dnsjax`` production runs
     the allocation hosts one task per node.
 C.  **CPU bench** (``--cpu-bench``): the same child measurements with
     ``JAX_PLATFORMS=cpu`` on a reduced matrix -- what CPU production
-    pays per backend (the pallas pure-JAX sweep vs dense).
+    pays per backend (the banded pure-JAX sweep vs dense).
 
 Every number is reported for the configured ``res.consistent_imm``
 formulation: the two build different operator groups (the legacy
@@ -263,7 +263,7 @@ OP_GROUPS: dict[str, tuple[str, int | Callable | None]] = {
     "Hc": ("Hc_op", 6),
 }
 
-BACKENDS = ("pallas", "dense")
+BACKENDS = ("banded", "dense")
 
 TILE_SWEEP = ((1, 32), (2, 16), (2, 64), (4, 32))  # + the (2, 32) default
 
@@ -279,7 +279,7 @@ RAN_PATTERN = re.compile(r"Ran for ([\d.]+)s with (\d+) devices?")
 SPT_PATTERN = re.compile(rf"({_NUM}) s/t[,.]")
 SPRHS_PATTERN = re.compile(rf"({_NUM}) s/rhs[,.]")
 CIT_PATTERN = re.compile(rf"c/it\s*=\s*({_NUM})")
-PALLAS_PATTERN = re.compile(r"^\[pallas\] .*$", re.M)
+SETUP_PATTERN = re.compile(r"^\[banded\] .*$", re.M)
 
 
 def _to_text(x: str | bytes | None) -> str:
@@ -459,9 +459,9 @@ def run_child(a: argparse.Namespace) -> None:
     layer.setdefault("step", {}).update(dt=a.dt, scheme="iterative-cn")
     layer["solver"] = {"backend": a.backend}
     if a.bm0 is not None:
-        layer["solver"]["pallas_block_m0"] = a.bm0
+        layer["solver"]["tile_kz"] = a.bm0
     if a.bm1 is not None:
-        layer["solver"]["pallas_block_m1"] = a.bm1
+        layer["solver"]["tile_kx"] = a.bm1
     update_parameters(Parameters(**layer))
     validate_parameters()
     padded_res.set_padded_resolution(params)
@@ -553,12 +553,12 @@ def run_child(a: argparse.Namespace) -> None:
             solve_ms[g] = None
             continue
         # A stacked operator holds one family per operand slot: on the
-        # dense ``lu``'s leading axis, on the Pallas factors' stored
+        # dense ``lu``'s leading axis, on the banded factors' stored
         # family axis (``solvers._family_axis``).
-        pallas = hasattr(op, "L")
-        factor = op.L if pallas else op.lu
+        banded = hasattr(op, "L")
+        factor = op.L if banded else op.lu
         if factor.ndim == 5:
-            n_op = int(factor.shape[_family_axis() if pallas else 0])
+            n_op = int(factor.shape[_family_axis() if banded else 0])
         else:
             n_op = operand(params) if callable(operand) else operand
         shape, spec = (
@@ -800,9 +800,9 @@ def _spawn_child(
         _echo_tail(tag, stdout, stderr)
     result["entry"] = tag
     result["wall_s"] = round(time.perf_counter() - t0, 1)
-    # Setup check lines ([pallas] residual/growth, and any notice) --
+    # Setup check lines ([banded] residual/growth, and any notice) --
     # scanned by the verdict's stability-notice check.
-    result["pallas_lines"] = PALLAS_PATTERN.findall(stdout)
+    result["setup_lines"] = SETUP_PATTERN.findall(stdout)
     _record(workdir, result)
     return result
 
@@ -991,7 +991,7 @@ def _launch_prefix(
 # make_mesh/set_mesh (``sharding.py``), a device allocation sharded
 # with ``out_sharding``, and a host ``float`` read of a reduction over
 # the sharded axis -- the replicated-result collective that is dnsjax's
-# first cross-GPU operation (the ``[pallas]`` setup-residual read
+# first cross-GPU operation (the ``[banded]`` setup-residual read
 # during geometry import).
 _EXPLICIT_MESH_PROBE = (
     "import jax\n"
@@ -1168,9 +1168,9 @@ def _preflight_launcher(
       :data:`NCCL_VARIANTS` are bisected on this cheap repro.
     - ``L5``: real 2-device dnsjax micro-runs through
       :func:`_run_mpi`, bisecting launch topology / scheme:
-      ``mp-icn-pallas`` (the production baseline), ``sp-icn-pallas``
+      ``mp-icn-banded`` (the production baseline), ``sp-icn-banded``
       (single-process multi-GPU -- the offline-test topology on real
-      devices, no cross-process NCCL), ``mp-cnab2-pallas``, then
+      devices, no cross-process NCCL), ``mp-cnab2-banded``, then
       NCCL-variant retries of the baseline and a
       ``--xla_gpu_nccl_termination_timeout_seconds`` diagnosis leg.
       Any passing leg unlocks the matrix; lock preference is
@@ -1224,7 +1224,7 @@ def _preflight_launcher(
         # failed L1 can still probe the single-process leg below.
         micro = {
             "system": "plane-couette",
-            "backend": "pallas",
+            "backend": "banded",
             "np0": 1,
             "np1": 2,
             "nx": 8,
@@ -1263,7 +1263,7 @@ def _preflight_launcher(
             # Single-process multi-GPU: 1 task addressing both devices
             # (:func:`_sp_ify`).
             return _leg(
-                "sp-icn-pallas",
+                "sp-icn-banded",
                 tasks=1,
                 env={"JAX_LOCAL_DEVICE_IDS": "0,1"},
             )
@@ -1370,7 +1370,7 @@ def _preflight_launcher(
         want = args.launch_mode
         a_rec = None
         if want in ("auto", "mp"):
-            a_rec = _leg("mp-icn-pallas")
+            a_rec = _leg("mp-icn-banded")
             if _ok(a_rec):
                 args.launch_mode = "mp"
                 print(
@@ -1395,10 +1395,10 @@ def _preflight_launcher(
         cn_rec = None
         env_fixed = False
         if want in ("auto", "mp") and not _ok(a_rec):
-            cn_rec = _leg("mp-cnab2-pallas", scheme="cnab2")
+            cn_rec = _leg("mp-cnab2-banded", scheme="cnab2")
             if not args.extra_run_env and not _ok(cn_rec):
                 for vname, venv in NCCL_VARIANTS:
-                    rec = _leg(f"mp-icn-pallas-{vname}", env=venv, timeout=150)
+                    rec = _leg(f"mp-icn-banded-{vname}", env=venv, timeout=150)
                     if _ok(rec):
                         args.extra_run_env.update(venv)
                         env_fixed = True
@@ -1414,7 +1414,7 @@ def _preflight_launcher(
                 # into an error naming the collective; an unknown
                 # flag fails fast and harmlessly.
                 _leg(
-                    "mp-icn-pallas-nccl-abort",
+                    "mp-icn-banded-nccl-abort",
                     timeout=150,
                     xla_extra=(
                         "--xla_gpu_nccl_termination_timeout_seconds=45"
@@ -1667,7 +1667,7 @@ def _run_mpi(
     cit = CIT_PATTERN.search(stdout)
     if cit is not None:
         rec["c_per_it"] = float(cit.group(1))
-    rec["pallas_lines"] = PALLAS_PATTERN.findall(stdout)
+    rec["setup_lines"] = SETUP_PATTERN.findall(stdout)
     _record(workdir, rec)
     if rec["status"] != "ok":
         _echo_tail(run["name"], stdout, stderr)
@@ -1779,7 +1779,7 @@ def _single_device_section(
         for entry in entries:
             if entry["name"] in ("pipe-prod", "plane-couette-prod"):
                 for bm in TILE_SWEEP:
-                    plan.append((entry, "pallas", bm))
+                    plan.append((entry, "banded", bm))
     total = len(plan)
 
     for i, (entry, backend, bm) in enumerate(plan, 1):
@@ -1849,8 +1849,8 @@ def _mpi_runs(args: argparse.Namespace, platform: str) -> list[dict]:
     runs: list[dict] = []
     for system in systems:
         for backend, np1 in (
-            ("pallas", 1),
-            ("pallas", 2),
+            ("banded", 1),
+            ("banded", 2),
             ("dense", 1),
         ):
             if np1 > args.max_gpus and platform == "cuda":
@@ -1869,7 +1869,7 @@ def _mpi_runs(args: argparse.Namespace, platform: str) -> list[dict]:
         # 2x2 mesh (wall-normal + spanwise split) on each geometry's
         # own default CGL grid, no tanh: plane-couette (full CGL) and
         # pipe (half CGL; rigged under cnab2), each diffed against its
-        # 1x1 pallas reference from the main loop above.  ny=48 splits
+        # 1x1 banded reference from the main loop above.  ny=48 splits
         # cleanly over np0=2 (the sharding layer auto-pads the y-axis
         # otherwise), so the default grid needs no divisibility
         # workaround: the pipe np2x2 run validates wall-normal splitting
@@ -1877,9 +1877,9 @@ def _mpi_runs(args: argparse.Namespace, platform: str) -> list[dict]:
         if "plane-couette" in systems:
             runs.append(
                 {
-                    "name": "corr-plane-couette-pallas-np2x2",
+                    "name": "corr-plane-couette-banded-np2x2",
                     "system": "plane-couette",
-                    "backend": "pallas",
+                    "backend": "banded",
                     "np0": 2,
                     "np1": 2,
                     **base,
@@ -1888,9 +1888,9 @@ def _mpi_runs(args: argparse.Namespace, platform: str) -> list[dict]:
         if "pipe" in systems:
             runs.append(
                 {
-                    "name": "corr-pipe-pallas-np2x2",
+                    "name": "corr-pipe-banded-np2x2",
                     "system": "pipe",
-                    "backend": "pallas",
+                    "backend": "banded",
                     "np0": 2,
                     "np1": 2,
                     **base,
@@ -1898,9 +1898,9 @@ def _mpi_runs(args: argparse.Namespace, platform: str) -> list[dict]:
             )
             runs.append(
                 {
-                    "name": "corr-pipe-pallas-np1x4",
+                    "name": "corr-pipe-banded-np1x4",
                     "system": "pipe",
-                    "backend": "pallas",
+                    "backend": "banded",
                     "np0": 1,
                     "np1": 4,
                     **base,
@@ -1925,14 +1925,14 @@ def _diff_pairs(names: set[str]) -> list[tuple[str, str, str]]:
             continue
         ref = None
         label = None
-        if rest == "-pallas-np1x2":
-            ref, label = f"corr-{system}-pallas-np1x1", "device-count"
-        elif rest == "-pallas-np1x1":
+        if rest == "-banded-np1x2":
+            ref, label = f"corr-{system}-banded-np1x1", "device-count"
+        elif rest == "-banded-np1x1":
             ref, label = f"corr-{system}-dense-np1x1", "vs-dense"
-        elif rest == "-pallas-np2x2":
-            ref, label = f"corr-{system}-pallas-np1x1", "mesh-2x2"
-        elif rest == "-pallas-np1x4":
-            ref, label = f"corr-{system}-pallas-np1x1", "mesh-1x4"
+        elif rest == "-banded-np2x2":
+            ref, label = f"corr-{system}-banded-np1x1", "mesh-2x2"
+        elif rest == "-banded-np1x4":
+            ref, label = f"corr-{system}-banded-np1x1", "mesh-1x4"
         if ref in names:
             pairs.append((name, ref, label))
     return pairs
@@ -2041,7 +2041,7 @@ def _mpi_timing_section(args: argparse.Namespace, workdir: Path) -> list[dict]:
         if system not in args.systems:
             continue
         nx, ny, nz = SIZES[system]["prod"]
-        for backend in ("pallas",):
+        for backend in ("banded",):
             for np1 in (1, 2):
                 if np1 > args.max_gpus:
                     continue
@@ -2116,7 +2116,7 @@ def _single_tables(
 ) -> tuple[list[str], list[str]]:
     """Print the tables; return the verdict's ratio and parity lines.
 
-    The first list holds a pallas/dense ratio line per entry, the second
+    The first list holds a banded/dense ratio line per entry, the second
     a line per child compared with its dense reference, ``FAIL`` first
     where the two differ by more than *parity_tol*.
     """
@@ -2194,8 +2194,8 @@ def _single_tables(
                 f"{_mb(r['factor_bytes']['total']):>10s} {peak_mb:>10s} "
                 f"{delta:>9s}"
             )
-        if "pallas" in oks and "dense" in oks:
-            p, d = oks["pallas"], oks["dense"]
+        if "banded" in oks and "dense" in oks:
+            p, d = oks["banded"], oks["dense"]
             r_icn = p["step_ms"]["icn"] / d["step_ms"]["icn"]
             r_ab = p["step_ms"]["cnab2"] / d["step_ms"]["cnab2"]
             r_fac = p["factor_bytes"]["total"] / d["factor_bytes"]["total"]
@@ -2222,7 +2222,7 @@ def _verdict(
     args: argparse.Namespace | None = None,
 ) -> int:
     print("\n" + "=" * 78)
-    print("VERDICT (pallas health checks)")
+    print("VERDICT (banded health checks)")
     print("=" * 78)
     code = 0
 
@@ -2232,7 +2232,7 @@ def _verdict(
     if any(line.startswith("FAIL") for line in parity_lines):
         code = 1
 
-    print("\n[1] multi-GPU Pallas parity (snapshot diffs):")
+    print("\n[1] multi-GPU banded parity (snapshot diffs):")
     if args is not None and diffs:
         if getattr(args, "launch_mode", "mp") == "sp":
             print(
@@ -2260,9 +2260,9 @@ def _verdict(
         if d["status"] != "PASS":
             code = 1
 
-    print("\n[2] pallas vs dense-reference ratios (<1 = pallas better):")
+    print("\n[2] banded vs dense-reference ratios (<1 = banded better):")
     if not ratio_lines:
-        print("    (no completed pallas+dense pairs)")
+        print("    (no completed banded+dense pairs)")
     for line in ratio_lines:
         print(f"    {line}")
 
@@ -2301,11 +2301,11 @@ def _verdict(
             f"dt {r['config'].get('dt')}"
         )
 
-    print("\n[4] stability notices under backend=pallas:")
+    print("\n[4] stability notices under backend=banded:")
     notices = [
         f"{r.get('entry', r.get('name'))}: {line}"
         for r in single + mpi_recs
-        for line in r.get("pallas_lines", [])
+        for line in r.get("setup_lines", [])
         if "ill-conditioned" in line
     ]
     if notices:
@@ -2402,12 +2402,12 @@ def _cpu_smoke(args: argparse.Namespace, workdir: Path) -> int:
     }
     args.steps, args.parity_steps, args.reps = 3, 3, 2
     recs = {}
-    for backend in ("pallas", "dense"):
+    for backend in ("banded", "dense"):
         # A small (1, 4) tile for the tiny smoke plane: at nx = 8 the
         # default (2, 32) tile pads the 28-mode plane to 256 slots and
         # the padding, not the banded storage, dominates the factor
-        # bytes (the small-plane caveat at ``solver.pallas_block_m0``)
-        # -- the pallas-smaller-than-dense check needs the true plane.
+        # bytes (the small-plane caveat at ``solver.tile_kz``)
+        # -- the banded-smaller-than-dense check needs the true plane.
         rec = _spawn_child(
             entry,
             backend,
@@ -2415,23 +2415,23 @@ def _cpu_smoke(args: argparse.Namespace, workdir: Path) -> int:
             workdir,
             env_extra,
             f"smoke-pc-{backend}",
-            bm=(1, 4) if backend == "pallas" else None,
+            bm=(1, 4) if backend == "banded" else None,
         )
         recs[backend] = rec
         print(f"  child {backend}: {rec['status']}")
         if rec["status"] != "ok":
             failures.append(f"child {backend}: {rec.get('error')}")
     if all(r["status"] == "ok" for r in recs.values()):
-        fp = recs["pallas"]["factor_bytes"]["total"]
+        fp = recs["banded"]["factor_bytes"]["total"]
         fd = recs["dense"]["factor_bytes"]["total"]
-        print(f"  factor bytes pallas {fp} < dense {fd}: {fp < fd}")
+        print(f"  factor bytes banded {fp} < dense {fd}: {fp < fd}")
         if not fp < fd:
-            failures.append("pallas factors not smaller than dense")
-        off = _parity(recs["pallas"], recs["dense"])
-        print(f"  parity pallas vs dense: {off:.2e}")
+            failures.append("banded factors not smaller than dense")
+        off = _parity(recs["banded"], recs["dense"])
+        print(f"  parity banded vs dense: {off:.2e}")
         if not off <= args.parity_tol:
             failures.append(f"parity {off:.2e} > {args.parity_tol:g}")
-        sm = recs["pallas"]["step_ms"]
+        sm = recs["banded"]["step_ms"]
         if sm.get("icn_split") is None or sm.get("icn_unsplit") is None:
             failures.append("split-corrector A/B fields missing")
         else:
@@ -2449,10 +2449,10 @@ def _cpu_smoke(args: argparse.Namespace, workdir: Path) -> int:
     base = {"nx": 6, "ny": 24, "nz": 8, "dt": 0.01, "tmax": 0.05}
     mpi_recs = []
     for name, system, backend, np1 in (
-        ("corr-plane-couette-pallas-np1x1", "plane-couette", "pallas", 1),
-        ("corr-plane-couette-pallas-np1x2", "plane-couette", "pallas", 2),
+        ("corr-plane-couette-banded-np1x1", "plane-couette", "banded", 1),
+        ("corr-plane-couette-banded-np1x2", "plane-couette", "banded", 2),
         ("corr-plane-couette-dense-np1x1", "plane-couette", "dense", 1),
-        ("corr-pipe-pallas-np1x1", "pipe", "pallas", 1),
+        ("corr-pipe-banded-np1x1", "pipe", "banded", 1),
         ("corr-pipe-dense-np1x1", "pipe", "dense", 1),
     ):
         run = {
@@ -2542,7 +2542,7 @@ def _cpu_bench(args: argparse.Namespace, workdir: Path) -> int:
     print("\nCPU parity (against the dense reference):")
     for line in parity_lines:
         print(f"  {line}")
-    print("\nCPU pallas/dense ratios (<1 = pallas faster on CPU):")
+    print("\nCPU banded/dense ratios (<1 = banded faster on CPU):")
     for line in ratio_lines:
         print(f"  {line}")
     print(
@@ -2575,7 +2575,7 @@ def main() -> None:
     ap.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
     # child flags
     ap.add_argument("--system", choices=sorted(SYS_ARGS))
-    ap.add_argument("--backend", choices=BACKENDS, default="pallas")
+    ap.add_argument("--backend", choices=BACKENDS, default="banded")
     # Child JAX platform, set by the driver (:func:`_spawn_child`).
     ap.add_argument(
         "--dist.platform",

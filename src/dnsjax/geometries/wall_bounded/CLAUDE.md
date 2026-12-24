@@ -124,7 +124,7 @@ guard: `test_no_cross_geometry_import` in `lab/tests/`).
   `_cylindrical_stepping._parity_y_matvec`, which owns the ghost axis.
 - `apply_y_matrix` batches over the leading axis, so FD matvecs can be
   regrouped across IMM stages; which stacks go y-leading: its
-  docstring and `PerModeBandedPallasOperator.solve`.
+  docstring and `PerModeBandedOperator.solve`.
 - The fused `A_base = D2 + (1/r) D1` replaces two matvecs where `D1 x`
   has no other consumer. It is not bit-identical: its guards are the
   ones `cylindrical._build_A_base` names, not the laminar smoke.

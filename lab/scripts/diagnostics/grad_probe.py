@@ -89,14 +89,14 @@ ROWS: tuple[_Row, ...] = (
     ("kolmogorov", "iterative-cn", 3, None, None),
     ("kolmogorov", "cnab2", 0, None, None),
     ("kolmogorov", "cnab2", 3, None, None),
-    ("plane-couette", "iterative-cn", 0, "pallas", None),
-    ("plane-couette", "iterative-cn", 3, "pallas", None),
-    ("plane-couette", "cnab2", 0, "pallas", None),
-    ("plane-couette", "cnab2", 3, "pallas", None),
+    ("plane-couette", "iterative-cn", 0, "banded", None),
+    ("plane-couette", "iterative-cn", 3, "banded", None),
+    ("plane-couette", "cnab2", 0, "banded", None),
+    ("plane-couette", "cnab2", 3, "banded", None),
     ("plane-couette", "iterative-cn", 3, "dense", None),
-    ("plane-couette", "iterative-cn", 3, "pallas", "none"),
-    ("pipe", "iterative-cn", 3, "pallas", None),
-    ("pipe", "cnab2", 3, "pallas", None),
+    ("plane-couette", "iterative-cn", 3, "banded", "none"),
+    ("pipe", "iterative-cn", 3, "banded", None),
+    ("pipe", "cnab2", 3, "banded", None),
 )
 
 SYSTEMS = ("kolmogorov", "plane-couette", "pipe")
@@ -130,8 +130,8 @@ def full_rows(platform: str) -> tuple[_Row, ...]:
                 if system == "kolmogorov":
                     rows.append((system, scheme, n, None, None))
                     continue
-                for backend in ("pallas", "dense"):
-                    for kern in kernels if backend == "pallas" else (None,):
+                for backend in ("banded", "dense"):
+                    for kern in kernels if backend == "banded" else (None,):
                         rows.append((system, scheme, n, backend, kern))
     return tuple(rows)
 

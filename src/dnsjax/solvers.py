@@ -2,7 +2,7 @@ r"""Geometry-independent linear solver infrastructure.
 
 Provides the two solver backends used by wall-bounded geometries: the
 per-mode banded production solver
-(:class:`PerModeBandedPallasOperator`, ``solver.backend = "pallas"``,
+(:class:`PerModeBandedOperator`, ``solver.backend = "banded"``,
 the default) and the batched dense LU reference solver
 (:class:`DenseJAXSolver`, ``"dense"`` -- full `$(N_y, N_y)$` pivoted
 factors per Fourier mode, kept for mathematical readability and as
@@ -20,7 +20,7 @@ exception: a pivot vanishes for a few values of
 `$k^2 + 1/(c \nu \Delta t)$`, from ``fd_order`` 8 on with Dirichlet wall
 rows and from 4 on with a pressure operator's Neumann rows (Design
 notes: "Element growth of the no-pivot factors").  So
-:func:`_build_pallas_operator`
+:func:`_build_banded_operator`
 measures every mode at setup (solve-residual probe + LU element-growth
 check, computed with the factorization: :func:`_factor_checked`) and
 hard-errors with an actionable message on a genuinely unstable
@@ -66,9 +66,9 @@ path (:func:`_permuted_tri_solve`: permutation gather + two
 batched :func:`jax.lax.linalg.triangular_solve` calls) needs no
 per-call pivot conversion.
 
-The Pallas backend's solve is a communication-free ``shard_map``-local
+The banded backend's solve is a communication-free ``shard_map``-local
 region over each device's mode-plane block, mirroring the
-:mod:`dnsjax.fft` pipeline (:meth:`PerModeBandedPallasOperator.solve`).
+:mod:`dnsjax.fft` pipeline (:meth:`PerModeBandedOperator.solve`).
 
 Design notes
 ------------
@@ -265,10 +265,10 @@ class DenseJAXSolver:
         The dense LU is inherently mode-outer (``Ny`` on the matrix
         axes), so the mode-inner field is moved to ``(Nkz, Nkx, Ny)``
         on entry and back on exit -- a pure axis permutation, done here
-        rather than at the call sites so the Pallas backend can
+        rather than at the call sites so the banded backend can
         drop it (see :func:`_banded_mode_solve`).  Either
         *component_axis* takes one ``moveaxis`` to bring ``Ny`` to the
-        block axis (this backend is mode-outer regardless -- the Pallas
+        block axis (this backend is mode-outer regardless -- the banded
         backend is the one that stays transpose-free).
         """
         if component_axis == 1:  # y-leading (Ny, C, Nkz, Nkx) stacked RHS
@@ -311,7 +311,7 @@ def _lu_row(
     leading rows never form ``0/0``, and the CPU sweep, which reads some
     row of the solution for every slot, relies on it.  A zero pivot
     still yields non-finite factors, which
-    :func:`_build_pallas_operator` reports as a breakdown.
+    :func:`_build_banded_operator` reports as a breakdown.
     """
     p = len(window)
     # L[i, j] with j = i-p+d, d = 0..p-1; U[i-p+e, j] sits at offset
@@ -356,7 +356,7 @@ def _banded_factor_mode_inner(a_band: Array) -> tuple[Array, Array]:
     The factors come out **mode-inner**: ``L`` ``(N, p, Nkz, Nkx)``
     with ``L[i, d] = L_{i, i-p+d}``, ``U`` ``(N, p+1, Nkz, Nkx)`` with
     ``U[i, d] = U_{i, i+d}``, diagonal first and plain -- the layout
-    :class:`PerModeBandedPallasOperator` stores and solves.
+    :class:`PerModeBandedOperator` stores and solves.
 
     One ``fori_loop`` over the rows reads row ``i`` of every mode in
     place (:func:`_band_row`), updates them all at once
@@ -390,7 +390,7 @@ def _banded_factor(a_band: Array) -> tuple[Array, Array]:
     """Mode-outer factors ``(Nkz, Nkx, N, p)`` / ``(Nkz, Nkx, N, p+1)``.
 
     The layout :func:`_banded_solve_batched` and
-    :meth:`PerModeBandedPallasOperator.from_banded_factors` take, kept
+    :meth:`PerModeBandedOperator.from_banded_factors` take, kept
     for the tests and diagnostic scripts that work mode-outer; a run
     factors with :func:`_banded_factor_mode_inner` and never builds it.
     """
@@ -529,7 +529,7 @@ def _banded_solve_mode_inner(
     r"""Banded forward/back substitution on mode-inner arrays (CPU).
 
     The pure-JAX sweep a run takes off the kernel path.  It reads the
-    factors as :class:`PerModeBandedPallasOperator` stores them, trimmed
+    factors as :class:`PerModeBandedOperator` stores them, trimmed
     (:func:`_trim_factors`) or whole, and overwrites a copy of the
     right-hand side row by row, each row for all modes and components at
     once.  Reading the solved rows where they lie, on the complex field,
@@ -817,7 +817,7 @@ def _factored_matvec(factors: tuple[Array, ...], x: Array, axis: int) -> Array:
 
 def _kernel_tile() -> tuple[int, int]:
     """Modes per kernel program along `$k_z$` and `$k_x$`."""
-    return params.solver.pallas_block_m0, params.solver.pallas_block_m1
+    return params.solver.tile_kz, params.solver.tile_kx
 
 
 def _kernel_module() -> ModuleType:
@@ -903,7 +903,7 @@ def _tiled_solve(factors: tuple[Array, ...], b: Array, axis: int) -> Array:
 
     *b* is at the true mode plane, its two trailing axes; the *factors*
     are stored at that plane rounded up to whole tiles
-    (:meth:`PerModeBandedPallasOperator.from_mode_inner_factors`).
+    (:meth:`PerModeBandedOperator.from_mode_inner_factors`).
 
     **Why the plane is padded.**  Where a tile overhangs the mode plane, a
     kernel has to mask its loads.  Triton has been observed to miscompile
@@ -937,8 +937,8 @@ def _kernel() -> str | None:
     r"""The GPU kernel this run solves through; ``None``: no kernel.
 
     The single choice behind the kernel's module (:func:`_kernel_module`),
-    the storage (:meth:`PerModeBandedPallasOperator.from_mode_inner_factors`)
-    and the solve dispatch (:meth:`PerModeBandedPallasOperator.solve`), so
+    the storage (:meth:`PerModeBandedOperator.from_mode_inner_factors`)
+    and the solve dispatch (:meth:`PerModeBandedOperator.solve`), so
     that they can never disagree about what the stored factors mean.
     Host-side Python: the backend is fixed once ``bootstrap`` has run.
 
@@ -955,7 +955,7 @@ def _kernel() -> str | None:
 def _family_axis() -> int:
     r"""Axis of the band families in a stacked operator's stored factors.
 
-    A stacked operator (:func:`_stack_pallas_operators`) holds one band
+    A stacked operator (:func:`_stack_banded_operators`) holds one band
     family per solved component, and where that axis sits is part of
     the per-backend storage (:func:`_kernel` decides it, as it
     decides the rest):
@@ -965,8 +965,8 @@ def _family_axis() -> int:
     - **CPU:** ``1``, ``(N, C, q, Nkz, Nkx)``: the sweep walks the
       leading axis, a row of every family at once.
 
-    :meth:`PerModeBandedPallasOperator.solve` and
-    :func:`_stack_pallas_operators` both read it, so storage and solve
+    :meth:`PerModeBandedOperator.solve` and
+    :func:`_stack_banded_operators` both read it, so storage and solve
     agree on either path.
     """
     return 0 if _kernel() else 1
@@ -978,7 +978,7 @@ def _banded_mode_solve(
     r"""Solve over one device's ``(Nkz, Nkx)`` block, through the kernel.
 
     **Local body** of the ``shard_map`` region in
-    :meth:`PerModeBandedPallasOperator.solve`: every argument is a
+    :meth:`PerModeBandedOperator.solve`: every argument is a
     device-local block (on one device, local = global).  *factors* are
     stored as the class docstring's table says, and *rhs* is that
     method's, with its component axis, if it has one, at *axis*.
@@ -1024,15 +1024,15 @@ _tile_pad_reported: set[tuple[int, int, int, int]] = set()
 
 @register_dataclass_pytree
 @dataclass
-class PerModeBandedPallasOperator:
-    r"""Banded operator solved per-mode via a Pallas sweep.
+class PerModeBandedOperator:
+    r"""Banded operator solved by a sweep per Fourier mode.
 
     Holds the no-pivot banded LU factors (real) in **mode-inner** storage
     (the ``(k_z, k_x)`` mode axes trailing/innermost, for coalesced GPU
     loads); the solve is the banded substitution over that layout (the
     mode-tiled kernel on a GPU, the pure-JAX
     :func:`_banded_solve_mode_inner` on CPU).  A run builds it through
-    :func:`_build_pallas_operator`; :meth:`from_mode_inner_factors`
+    :func:`_build_banded_operator`; :meth:`from_mode_inner_factors`
     takes whole factors (:func:`_banded_factor_mode_inner`), and
     :meth:`from_banded_factors` mode-outer ones
     (:func:`_banded_factor`).  The public
@@ -1106,9 +1106,7 @@ class PerModeBandedPallasOperator:
         return (self.L if self.L_end is None else self.L_end).shape[-3]
 
     @classmethod
-    def from_banded_factors(
-        cls, L: Array, U: Array
-    ) -> PerModeBandedPallasOperator:
+    def from_banded_factors(cls, L: Array, U: Array) -> PerModeBandedOperator:
         r"""Build from mode-outer banded factors.
 
         Transposes the factors from the mode-outer layout of
@@ -1128,7 +1126,7 @@ class PerModeBandedPallasOperator:
     @classmethod
     def from_mode_inner_factors(
         cls, Li: Array, Ui: Array, trim: _BandTrim | None = None
-    ) -> PerModeBandedPallasOperator:
+    ) -> PerModeBandedOperator:
         r"""Store mode-inner factors in this backend's form.
 
         *Li* / *Ui* are ``(N, p, Nkz, Nkx)`` / ``(N, p+1, Nkz, Nkx)``
@@ -1267,7 +1265,7 @@ def _kernel_storage(
     *factors* are one operator's, ``(L, U)`` or trimmed.  Reciprocate the
     ``U`` diagonal slot, then pad each device's local mode plane to whole
     tiles inside the ``shard_map`` that
-    :meth:`PerModeBandedPallasOperator.from_mode_inner_factors`
+    :meth:`PerModeBandedOperator.from_mode_inner_factors`
     explains (the barrier and the per-shard pad).  Jitted so a setup
     build compiles it once instead of operation by operation, as an
     eager ``shard_map`` would on every call; inside the jitted ``set_dt``
@@ -1290,10 +1288,10 @@ def _kernel_storage(
     )(*factors)
 
 
-def _stack_pallas_operators(
-    *ops: PerModeBandedPallasOperator,
-) -> PerModeBandedPallasOperator:
-    """Stack Pallas banded operators along the family axis.
+def _stack_banded_operators(
+    *ops: PerModeBandedOperator,
+) -> PerModeBandedOperator:
+    """Stack banded operators along the family axis.
 
     One band family per operator, on :func:`_family_axis`: leading on
     the kernel path, right after the wall-normal axis on CPU.
@@ -1304,29 +1302,29 @@ def _stack_pallas_operators(
 
 def _pack_banded_factors(
     factors: list[tuple[Array, Array]], trim: _BandTrim | None
-) -> PerModeBandedPallasOperator:
-    """Assemble factored band pairs into one Pallas operator.
+) -> PerModeBandedOperator:
+    """Assemble factored band pairs into one banded operator.
 
     *factors* are mode-inner pairs, as :func:`_banded_factor_mode_inner`
     returns them, stored whole where *trim* is ``None`` and cut to it
     otherwise.  One pair becomes a plain operator; several are stacked
-    along the family axis (:func:`_stack_pallas_operators`).  Shared tail
-    of the checked :func:`_build_pallas_operator` and the unchecked
-    :func:`_factor_pallas_operator`.
+    along the family axis (:func:`_stack_banded_operators`).  Shared tail
+    of the checked :func:`_build_banded_operator` and the unchecked
+    :func:`_factor_banded_operator`.
     """
     ops = [
-        PerModeBandedPallasOperator.from_mode_inner_factors(L, U, trim)
+        PerModeBandedOperator.from_mode_inner_factors(L, U, trim)
         for (L, U) in factors
     ]
-    return ops[0] if len(ops) == 1 else _stack_pallas_operators(*ops)
+    return ops[0] if len(ops) == 1 else _stack_banded_operators(*ops)
 
 
-def _factor_pallas_operator(
-    a_bands: list[Array], like: PerModeBandedPallasOperator
-) -> PerModeBandedPallasOperator:
-    r"""Factor one operator group for the Pallas backend, unchecked.
+def _factor_banded_operator(
+    a_bands: list[Array], like: PerModeBandedOperator
+) -> PerModeBandedOperator:
+    r"""Factor one operator group for the banded backend, unchecked.
 
-    The jittable counterpart of :func:`_build_pallas_operator`: the
+    The jittable counterpart of :func:`_build_banded_operator`: the
     same no-pivot banded LU (:func:`_banded_factor_mode_inner`) and
     operator assembly, with **no** setup-time residual/growth
     verification (no host syncs, no raise) -- so it can run inside
@@ -1364,7 +1362,7 @@ def _factor_pallas_operator(
 def _factor_checked(a_band: Array) -> tuple[Array, ...]:
     r"""Factor one band and measure it, mode by mode.
 
-    The device half of :func:`_build_pallas_operator`, compiled once
+    The device half of :func:`_build_banded_operator`, compiled once
     per band shape -- a group's bands, and a run's ``Lk``,
     ``Hk(dt_max)`` and ``Hk`` builds, share the program.  *a_band* is
     in the builders' mode-outer layout.  Returns ``(L, U, residual,
@@ -1378,7 +1376,7 @@ def _factor_checked(a_band: Array) -> tuple[Array, ...]:
       ``max_u`` and ``max_a``.
 
     The reductions across devices run as separate small programs, the
-    host reducing the planes (:func:`_build_pallas_operator`), and both
+    host reducing the planes (:func:`_build_banded_operator`), and both
     loops read the band in place, so the program holds no band-sized
     temporary (Design notes: "The setup check's programs").  A pure
     function of its argument, so a module-level ``jit`` is safe to
@@ -1398,7 +1396,7 @@ def _probe_residual(a_band: Array, L: Array, U: Array) -> Array:
     comes from the CPU sweep :func:`_banded_solve_mode_inner`; the
     result is the ``(Nkz, Nkx)`` plane of each mode's largest row
     residual.  `$\|b\| = 1$`, so its maximum is the relative residual
-    :func:`_build_pallas_operator` judges.  The matvec runs row by row
+    :func:`_build_banded_operator` judges.  The matvec runs row by row
     on the band in place, keeping the running maximum, so it makes no
     band-sized temporary.
     """
@@ -1420,7 +1418,7 @@ def _probe_residual(a_band: Array, L: Array, U: Array) -> Array:
 
 
 # Element-growth bound for the setup-time stability check in
-# :func:`_build_pallas_operator`.  It discriminates genuine no-pivot LU
+# :func:`_build_banded_operator`.  It discriminates genuine no-pivot LU
 # instability (element growth, explosive when it occurs) from mere
 # ill-conditioning of the operator itself (solve residual above
 # tolerance with `$O(1)$` growth, e.g. the near-singular Poisson `$L_k$`
@@ -1431,11 +1429,11 @@ def _probe_residual(a_band: Array, L: Array, U: Array) -> Array:
 _NO_PIVOT_GROWTH_TOL: float = 1e3
 
 
-def _build_pallas_operator(
+def _build_banded_operator(
     a_bands: list[Array],
     label: str,
-) -> PerModeBandedPallasOperator:
-    r"""Factor one operator group for the Pallas backend, with checks.
+) -> PerModeBandedOperator:
+    r"""Factor one operator group for the banded backend, with checks.
 
     For one operator group (``a_bands`` has one banded operator, or
     several that are stacked into one homogeneous operator): factor
@@ -1446,12 +1444,12 @@ def _build_pallas_operator(
       :data:`_NO_PIVOT_GROWTH_TOL`, or any non-finite factor or
       residual, means the no-pivot factorization itself is unstable:
       hard ``RuntimeError``, whose message names the remedies.
-    - A solve residual above ``params.solver.pallas_stability_tol``
+    - A solve residual above ``params.solver.stability_tol``
       with benign growth indicates an ill-conditioned operator, not an
       unstable factorization; pivoting would not help, so the build
       proceeds after printing a notice.
 
-    A ``[pallas] {label}: ...`` line with the measured residual and
+    A ``[banded] {label}: ...`` line with the measured residual and
     growth is printed at setup for the group either way.
 
     The factorization and its per-mode measures are one compiled
@@ -1481,7 +1479,7 @@ def _build_pallas_operator(
     # no-pivot breakdown (``nan > tol`` would be False).
     if not (growth <= _NO_PIVOT_GROWTH_TOL) or not math.isfinite(resid):
         raise RuntimeError(
-            f"[pallas] {label}: no-pivot banded LU is unstable "
+            f"[banded] {label}: no-pivot banded LU is unstable "
             f"(element growth {growth:.1e}, residual {resid:.2e}). "
             "A pivot vanishes near one of this operator's modes, which "
             "happens on tanh and custom grids: use geo.grid_type 'cgl', "
@@ -1490,17 +1488,17 @@ def _build_pallas_operator(
             "with res.consistent_imm off), or solver.backend 'dense', "
             "which factors with pivoting."
         )
-    tol = params.solver.pallas_stability_tol
+    tol = params.solver.stability_tol
     if resid > tol:
         sharding.print(
-            f"[pallas] {label}: residual {resid:.2e} > tol {tol:.0e}, "
+            f"[banded] {label}: residual {resid:.2e} > tol {tol:.0e}, "
             f"growth {growth:.1e} benign -> ill-conditioned operator, "
             "not LU instability; proceeding (raise "
-            "solver.pallas_stability_tol to silence)"
+            "solver.stability_tol to silence)"
         )
     else:
         sharding.print(
-            f"[pallas] {label}: no-pivot banded LU "
+            f"[banded] {label}: no-pivot banded LU "
             f"(residual {resid:.2e}, growth {growth:.1e})"
         )
     factors = [(L, U) for L, U, *_ in checked]

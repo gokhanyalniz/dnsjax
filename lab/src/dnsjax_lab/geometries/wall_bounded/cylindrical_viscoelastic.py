@@ -123,7 +123,7 @@ from dnsjax.parameters import params
 from dnsjax.sharding import register_dataclass_pytree, sharding
 from dnsjax.solvers import (
     DenseJAXSolver,
-    PerModeBandedPallasOperator,
+    PerModeBandedOperator,
     _banded_from_dense,
 )
 from dnsjax_lab.geometries.wall_bounded._viscoelastic_common import (
@@ -267,7 +267,7 @@ def parity_d1_even(rs: np.ndarray, fd_order: int) -> np.ndarray:
 
 # ── Viscoelastic cylindrical flow dataclass ─────────────────────────
 
-_WallBoundedOp = DenseJAXSolver | PerModeBandedPallasOperator
+_WallBoundedOp = DenseJAXSolver | PerModeBandedOperator
 
 
 @register_dataclass_pytree

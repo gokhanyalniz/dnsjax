@@ -51,7 +51,7 @@ it is built and why):
   cylindrical default scheme's low-``Re`` limit: they run decades above
   its threshold, deliberately (the ``_cylindrical_stepping`` Design
   notes).
-- ``plane-couette-mpi-pad``, ``pipe-pallas-mpi-pad``
+- ``plane-couette-mpi-pad``, ``pipe-banded-mpi-pad``
   (``mpirun --oversubscribe -np 2``, ``np1 = 2``, ``nx // 2`` not
   divisible by ``np1``): the per-device (no-replication) random-IC build with
   spectral padding and the banded operators on that sharded padded
@@ -203,7 +203,7 @@ SYSTEMS: list[dict] = [
     },
     {
         # nx // 2 = 17 on np1 = 2 (padded to 18); solver.backend
-        # defaults to pallas, so this also builds and solves the
+        # defaults to banded, so this also builds and solves the
         # cartesian banded operators on the sharded padded axis.
         "name": "plane-couette-mpi-pad",
         "force_np": 2,
@@ -238,7 +238,7 @@ SYSTEMS: list[dict] = [
         # parity per geometry: test_cartesian.py / test_cylindrical.py /
         # test_annular.py; the shard_map-local solve:
         # test_banded_solver_sharded.py.
-        "name": "pipe-pallas-mpi-pad",
+        "name": "pipe-banded-mpi-pad",
         "force_np": 2,
         "force_np0": 1,
         "oversubscribe": True,
@@ -260,7 +260,7 @@ SYSTEMS: list[dict] = [
             "--geo.lz",
             "5",
             "--solver.backend",
-            "pallas",
+            "banded",
         ],
     },
     {

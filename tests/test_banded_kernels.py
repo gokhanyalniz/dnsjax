@@ -17,7 +17,7 @@ rates `$A'$` and `$b'$`,
     trimmed factors; in single precision too, the type of the result
     asserted.
 ``solve``
-    :meth:`~dnsjax.solvers.PerModeBandedPallasOperator.solve` on a mode
+    :meth:`~dnsjax.solvers.PerModeBandedOperator.solve` on a mode
     plane that no tile divides, a system of its own in every mode, real and
     complex.
 ``derivatives``

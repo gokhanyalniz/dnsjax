@@ -86,6 +86,7 @@ from .parameters import (
     params,
     random_ic_selected,
     read_snapshot_params,
+    replacement,
     unregistered_sections,
     update_parameters,
     validate_parameters,
@@ -154,7 +155,7 @@ def configure_jax_platform(
     After this, :data:`sharding` reports the active device
     unambiguously (its banner reads the live device), and
     ``--dist.platform cuda`` (via :func:`platform_from_argv`) runs the
-    real Pallas / Triton kernels on a GPU from any script or test, not
+    real Triton kernels on a GPU from any script or test, not
     only the production entry point.
 
     Also line-buffers ``sys.stdout``, so piped output (a log being
@@ -391,9 +392,12 @@ def _format_field_errors(
     for err in exc.errors():
         loc = ".".join(str(p) for p in err["loc"])
         if err["type"] == "extra_forbidden":
+            new = replacement(err["loc"], system)
+            hint = (
+                f"it is {new} now" if new else f"see `{prog} --help {system}`"
+            )
             lines.append(
-                f"{source}{loc} is not a parameter of flow "
-                f"{system!r}; see `{prog} --help {system}`"
+                f"{source}{loc} is not a parameter of flow {system!r}; {hint}"
             )
         else:
             lines.append(f"{source}{loc}: {err['msg']}")

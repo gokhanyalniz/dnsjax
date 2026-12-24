@@ -52,14 +52,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", metavar="SYSTEM", help=argparse.SUPPRESS)
     parser.add_argument(
-        "--backend", default="pallas", choices=["pallas", "dense"]
+        "--backend", default="banded", choices=["banded", "dense"]
     )
     args = parser.parse_args()
     if args.worker:
         worker(args.worker, args.backend, CASES[args.worker])
         return
     for system in CASES:
-        run_worker(__file__, system, "pallas")
+        run_worker(__file__, system, "banded")
     print("\nAll adaptive-dt checks passed.")
 
 

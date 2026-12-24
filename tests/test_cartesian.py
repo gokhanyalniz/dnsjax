@@ -2,7 +2,7 @@ r"""Unit tests for the Cartesian geometry operators.
 
 Tests cover:
 
-1. Pallas band-vs-dense parity: the ``_build_{Lk,Hk,Lk_dir}_band_gpu``
+1. Band-vs-dense parity: the ``_build_{Lk,Hk,Lk_dir}_band_gpu``
    banded storage equals ``banded(dense)``, and the no-pivot banded
    solve equals the dense solve.
 2. The wall-normal stencil (``solver.wall_normal_matvec``):
@@ -21,7 +21,7 @@ import sys
 
 # Select the JAX backend from --dist.platform (default cpu) and enable
 # float64 before importing any dnsjax module that captures the platform
-# (sharding does so at import).  ``--dist.platform cuda`` runs the Pallas
+# (sharding does so at import).  ``--dist.platform cuda`` runs the
 # band-vs-dense parity on a GPU.
 from dnsjax.bootstrap import (
     configure_jax_platform,
@@ -73,7 +73,7 @@ from dnsjax.geometries.wall_bounded.cartesian import (  # noqa: E402
 from dnsjax.sharding import sharding  # noqa: E402
 from dnsjax.solvers import (  # noqa: E402
     DenseJAXSolver,
-    PerModeBandedPallasOperator,
+    PerModeBandedOperator,
     _banded_factor,
     _banded_from_dense,
 )
@@ -116,10 +116,10 @@ def test_measured_band_half_width() -> None:
             assert_allclose(rebuilt[1:-1], (D1 @ D1)[1:-1], atol=0.0)
 
 
-def test_pallas_vs_dense_on_cartesian_operators() -> None:
-    r"""``PerModeBandedPallasOperator`` matches ``DenseJAXSolver``.
+def test_banded_vs_dense_on_cartesian_operators() -> None:
+    r"""``PerModeBandedOperator`` matches ``DenseJAXSolver``.
 
-    Validates the Pallas band assembly of all three Cartesian
+    Validates the band assembly of all three Cartesian
     operators -- the Neumann `$L_k$`, the Dirichlet `$H_k$`, and the
     Dirichlet `$L_k$` the `$v$`-`$\omega_y$` scheme solves `$v$` with:
     each banded operator equals ``banded(dense)`` exactly, and the
@@ -129,7 +129,7 @@ def test_pallas_vs_dense_on_cartesian_operators() -> None:
     Run twice: with the direct-fit `$D_2$` at the ``fd_order`` band
     that every solver operator uses, and with `$D_2 = D_1 D_1$` at its
     wider measured band -- the assembly, the no-pivot factorization and
-    the Pallas sweep all have to hold at both widths, which is backend
+    the banded sweep all have to hold at both widths, which is backend
     capability coverage rather than a solver configuration.
     """
     Ny = params.res.ny
@@ -165,8 +165,8 @@ def _check_band_vs_dense(D1: Array, D2: Array, p: int) -> None:
         )
 
     # No-pivot banded solve reproduces the dense solve.
-    pallas_ops = [
-        PerModeBandedPallasOperator.from_banded_factors(*_banded_factor(b))
+    banded_ops = [
+        PerModeBandedOperator.from_banded_factors(*_banded_factor(b))
         for b in (Lk_band, Hk_band, Ld_band)
     ]
     dense_ops = [DenseJAXSolver(f) for f in (Lk_full, Hk_full, Ld_full)]
@@ -178,9 +178,9 @@ def _check_band_vs_dense(D1: Array, D2: Array, p: int) -> None:
     )
     rhs = jax.device_put(jnp.asarray(b), sharding.spec_scalar_shard)
 
-    for pallas_op, dense_op in zip(pallas_ops, dense_ops, strict=True):
+    for banded_op, dense_op in zip(banded_ops, dense_ops, strict=True):
         assert_allclose(
-            np.asarray(pallas_op.solve(rhs)),
+            np.asarray(banded_op.solve(rhs)),
             np.asarray(dense_op.solve(rhs)),
             atol=1e-9,
             rtol=1e-9,

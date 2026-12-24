@@ -59,7 +59,7 @@ cache looks for its standard library beside the copy ("No module named
 ``--target gpu`` (e.g. 4 x NVIDIA H200 in one node)
     one process spanning every visible GPU (the launch the
     ``Distribution`` docstring recommends for a single node); sweeps the
-    mesh (every factorization of ``--gpus``), optionally the Pallas
+    mesh (every factorization of ``--gpus``), optionally the kernel's
     tile (``--tiles``) and the precision (``--precisions``).
 
 Arms and repeats
@@ -410,6 +410,19 @@ def _arm_label(label: str, vn: str, en: str, variants, exes) -> str:
     return label
 
 
+def _tile_flags(solver: list[str], tile: tuple[int, int]) -> list[str]:
+    """*tile* in the names that the flow *solver* selects gives it."""
+    from dnsjax.flows.registry import spec_for
+    from dnsjax.parameters import params
+
+    at, system = "--phys.system", params.phys.system
+    spec = spec_for(solver[solver.index(at) + 1] if at in solver else system)
+    flags = []
+    for name, size in zip(("tile_kz", "tile_kx"), tile, strict=True):
+        flags += [f"--solver.{spec.alias('solver', name)}", str(size)]
+    return flags
+
+
 def _gpu_rows(a: argparse.Namespace) -> list[Row]:
     """The GPU sweep, with the same arms and launch prefix as the CPU's."""
     solver = shlex.split(a.solver_args)
@@ -427,12 +440,7 @@ def _gpu_rows(a: argparse.Namespace) -> list[Row]:
     ):
         extra = []
         if tile is not None:
-            extra += [
-                "--solver.pallas_block_m0",
-                str(tile[0]),
-                "--solver.pallas_block_m1",
-                str(tile[1]),
-            ]
+            extra += _tile_flags(solver, tile)
         extra += ["--res.double_precision", str(prec == "double")]
         cmd = [
             *prefix,
@@ -1007,7 +1015,7 @@ def main() -> int:
         nargs="*",
         default=[],
         metavar="M0,M1",
-        help="gpu: Pallas mode tiles to sweep (default: the solver's)",
+        help="gpu: mode tiles to sweep (default: the solver's)",
     )
     ap.add_argument(
         "--precisions",

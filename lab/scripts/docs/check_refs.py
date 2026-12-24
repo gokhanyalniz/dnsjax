@@ -174,6 +174,7 @@ for sec, (f, cls) in SECTION_CLASS.items():
 fields["res"] |= {"nr", "ntheta"}
 fields["geo"] |= {"lz"}
 fields["lowres"] |= {"nr", "ntheta"}
+fields["solver"] |= {"tile_ktheta"}
 # The fields the lab adds to the core's sections.
 LAB_FIELDS = "lab/src/dnsjax_lab/parameters.py"
 for sec, cls in (

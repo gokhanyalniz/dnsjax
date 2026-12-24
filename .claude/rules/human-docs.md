@@ -19,7 +19,7 @@ paths:
   `check_laminarization`) with British -our, -re and -lling
   (centreline, modelling, travelling).
 - Plain words, not fancy ones: never "flagship", "oracle" or "anchor".
-  Do not call the Pallas kernel hand-written: "by hand" applies only
+  Do not call the GPU kernel hand-written: "by hand" applies only
   to the first version (the README's "Use of AI" section). Make
   only mathematical claims, verified against the code, never
   phenomenological ones.

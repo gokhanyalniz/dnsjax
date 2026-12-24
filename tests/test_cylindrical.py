@@ -5,7 +5,7 @@ Tests cover:
 1. Radial CGL grid: rigged-CGL (g=1, default) vs half-CGL (g=0)
    innermost-point formula, ~2x r_0 ratio, and the g=0 closed form.
 2. Parity-reduced FD matrices vs full auxiliary grid reference.
-3. Pallas band-vs-dense parity (banded storage == ``banded(dense)``,
+3. Band-vs-dense parity (banded storage == ``banded(dense)``,
    no-pivot banded solve == dense solve) for ``Lk``/``Hk`` and the two
    ``res.consistent_imm`` operators -- also the guard on the
    parity-reduced builders' use of the shared
@@ -39,7 +39,7 @@ import sys
 
 # Select the JAX backend from --dist.platform (default cpu) before the
 # geometry import below builds sharding.  --dist.platform cuda runs the
-# Pallas band-vs-dense parity on a GPU.
+# Band-vs-dense parity on a GPU.
 from dnsjax.bootstrap import (
     configure_jax_platform,
     platform_from_argv,
@@ -102,7 +102,7 @@ from dnsjax.geometries.wall_bounded.cylindrical import (  # noqa: E402
 from dnsjax.sharding import sharding  # noqa: E402
 from dnsjax.solvers import (  # noqa: E402
     DenseJAXSolver,
-    PerModeBandedPallasOperator,
+    PerModeBandedOperator,
     _banded_factor,
     _banded_from_dense,
 )
@@ -214,10 +214,10 @@ def test_parity_reduced_matrices_vs_full_grid() -> None:
 # Group B: Operators
 
 
-def test_pallas_vs_dense_on_cylindrical_operators() -> None:
-    r"""The banded Pallas operator matches the dense solver (cylindrical).
+def test_banded_vs_dense_on_cylindrical_operators() -> None:
+    r"""The banded operator matches the dense solver (cylindrical).
 
-    ``PerModeBandedPallasOperator`` against ``DenseJAXSolver`` on
+    ``PerModeBandedOperator`` against ``DenseJAXSolver`` on
     Lk/Hk_plus/Hk_minus/Hk_z and the ``res.consistent_imm`` operators,
     guarding the parity-reduced band assembly
     (``_build_{Lk,Hk}_band_gpu``, on the shared
@@ -267,12 +267,12 @@ def test_pallas_vs_dense_on_cylindrical_operators() -> None:
             atol=1e-12,
             err_msg=f"{label} assembly",
         )
-        pallas = PerModeBandedPallasOperator.from_banded_factors(
+        banded = PerModeBandedOperator.from_banded_factors(
             *_banded_factor(band)
         )
         dense = DenseJAXSolver(full)
         assert_allclose(
-            np.asarray(pallas.solve(rhs)),
+            np.asarray(banded.solve(rhs)),
             np.asarray(dense.solve(rhs)),
             atol=1e-9,
             rtol=1e-9,

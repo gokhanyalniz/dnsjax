@@ -538,7 +538,7 @@ def main() -> int:
     ny, nz = prod.res.ny, prod.res.nz
     budget = int(args.child_field_mib * 2**20)
     kernel = args.gpu and wall and prod.solver.gpu_kernel != "none"
-    tile = prod.solver.pallas_block_m1 if kernel else 1
+    tile = prod.solver.tile_kx if kernel else 1
     print(
         f"{prod.phys.system}, {prod.res.nx} x {ny} x {nz}, fd_order "
         f"{prod.res.fd_order}, scheme {prod.step.scheme}"

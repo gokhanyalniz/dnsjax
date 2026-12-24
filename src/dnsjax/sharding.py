@@ -127,7 +127,7 @@ def register_dataclass_pytree[T](cls: type[T]) -> type[T]:
     ``CartesianFlow``, ``CylindricalFlow``, ``AnnularFlow``), their
     flow subclasses, the geometry-specific ``Fourier`` classes and the
     solver dataclasses (``DenseJAXSolver``,
-    ``PerModeBandedPallasOperator``).
+    ``PerModeBandedOperator``).
 
     Only ``dataclasses.fields`` are visited, so methods and
     ``ClassVar``s add nothing to the tree -- which is what lets a flow

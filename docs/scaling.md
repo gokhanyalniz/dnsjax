@@ -45,7 +45,7 @@ the default backends:
   `solver.rhs_transform_chunks = k` cuts the batch's transform-stage share
   $k$-fold and changes results only at round-off; it bites where a flow's
   batch is several times the velocity's.
-- **Wall-normal operators** — the Pallas backend stores no-pivot banded LU
+- **Wall-normal operators** — the banded backend stores no-pivot banded LU
   factors: $(2p + 1) \cdot n_y$ reals per matrix per Fourier mode, with the
   half-bandwidth $p$ equal to `fd_order`, over the $(n_z - 1)(n_x/2)$ mode
   plane — that is $m (2p + 1)/2$ fields for $m$ banded matrices, the one term
@@ -59,10 +59,10 @@ the default backends:
   The legacy primitive scheme (`res.consistent_imm = false`) stores one more
   matrix in the curvilinear geometries and up to six response vectors.
   Switching to `solver.backend = "dense"` replaces $(2p + 1)$ by $n_y$ per
-  matrix — the one super-linear option, and the reason Pallas is the
-  wall-bounded default. (`solver.gpu_kernel` is a different axis: it selects
-  which sweep reads the banded factors, not how they are stored, so it moves
-  nothing here.) Triply-periodic systems store no matrices at all (their
+  matrix — the one super-linear option, and the reason the banded backend is
+  the wall-bounded default. (`solver.gpu_kernel` is a different axis: it
+  selects which sweep reads the banded factors, not how they are stored, so it
+  moves nothing here.) Triply-periodic systems store no matrices at all (their
   implicit solve is diagonal in spectral space), only four real coefficient
   arrays — the Laplacian, its inverse and the two factors of the implicit
   solve, $\approx 2$ fields.
@@ -142,11 +142,12 @@ differently:
   `np1` when needed
   ([Spatial discretization](numerics.md#spatial-discretization)), which
   amounts to a sliver of extra oversampling.
-- Independently of the device grid, the **Pallas banded solver** tiles each
-  device's $(k_z, k_x)$ mode plane in blocks of
-  (`solver.pallas_block_m0`, `solver.pallas_block_m1`) $= (2, 32)$ and pads
-  up to whole tiles, so the padded modes cost memory and solve work in
-  proportion to the round-up (what to do about it: *Choosing the device
+- Independently of the device grid, the **GPU kernel** of the banded solve
+  takes each device's $(k_z, k_x)$ mode plane in tiles of
+  (`solver.tile_kz`, `solver.tile_kx`) $= (2, 32)$ modes, which the pipe and
+  Taylor–Couette flow call (`solver.tile_ktheta`, `solver.tile_kz`). The plane
+  is padded up to whole tiles, so the padded modes cost memory and solve work
+  in proportion to the round-up (what to do about it: *Choosing the device
   grid* below).
 
 No divisibility choice is rejected, and none of the padding — for the
@@ -189,7 +190,7 @@ synchronization point of its own. The rules that follow, whatever the device
    instead of twice. Every grid writes each component as one contiguous range
    per device.
 
-**On CPU** the mode plane carries no tile round-up, since the Pallas kernel
+**On CPU** the mode plane carries no tile round-up, since the GPU kernel
 never runs, so `np1` may be taken as far as the mode count allows, and one
 device per process makes $n_{p0} \cdot n_{p1}$ the rank count. On one ARCHER2
 node a second exchange costs more than it saves, which is why the
@@ -198,8 +199,8 @@ one-dimensional rule is the firm one. Collectives through MPI
 weight back toward volume.
 
 **On GPU** the mode plane is tiled, which makes `np1` the granular axis:
-keep $(n_x/2)/n_{p1}$ a multiple of `solver.pallas_block_m1` $= 32$,
-where $(n_z-1)/n_{p0}$ need only clear `pallas_block_m0` $= 2$. A
+keep $(n_x/2)/n_{p1}$ a multiple of `solver.tile_kx` $= 32$, where
+$(n_z-1)/n_{p0}$ need only clear `solver.tile_kz` $= 2$. A
 minimal-box `nx = 32` split four ways leaves four streamwise modes per
 device, padded to 32 — lower the block size, or move the split to `np0`.
 With a fast intra-node interconnect and production-sized arrays the volume of
@@ -210,7 +211,8 @@ The production pipe run of [`running.md`](running.md#launching) on four
 devices of one node, one-dimensionally:
 `np0 = 4` splits the 48 radial points into 12 per device and the 95
 stored azimuthal modes into 24, one padding mode included, leaving the
-whole $n_z/2 = 256$ axial mode axis local (eight whole Pallas tiles):
+whole $n_z/2 = 256$ axial mode axis local (eight whole tiles of the GPU
+kernel):
 
 ```bash
 # CPU: one device per process
@@ -254,7 +256,7 @@ worth doing.
 ### Target nodes
 
 The rules above fix a run's shape. What they leave open — the rank
-count on a CPU node, the grid axis and the Pallas tile on a GPU node,
+count on a CPU node, the grid axis and the kernel tile on a GPU node,
 the precision, how far the step scales across nodes — is measured on
 the machine itself by a layout sweep, a driver the repository's lab
 holds ([the lab](../README.md#the-lab)). It launches the ordinary solver
@@ -419,7 +421,7 @@ all four GPUs, no launcher:
   needs more of the device. `solver.rhs_transform_chunks` shrinks the
   transform transient at the cost of more FFT dispatches, which makes it
   the knob for a run that does not fit.
-- **Pallas tile.** The defaults (2, 32) were tuned on an H100 SXM, which
+- **Kernel tile.** The defaults (2, 32) were tuned on an H100 SXM, which
   has the same 132 streaming multiprocessors as an H200 but less memory
   bandwidth (3.35 against 4.8 TB/s), so they are where a tile sweep
   starts rather than a result for the H200. The lab's profile of the

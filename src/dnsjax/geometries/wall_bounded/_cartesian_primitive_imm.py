@@ -60,7 +60,7 @@ def _build_Lk_band_gpu(
     mean_mask: Array,
     p: int,
 ) -> Array:
-    r"""Build `$L_k$` in banded storage for the Pallas backend.
+    r"""Build `$L_k$` in banded storage for the banded backend.
 
     Same Neumann-BC pressure Poisson operator `$L_k = D_2 - k^2 I$` as
     :func:`_build_Lk_dense_gpu`, but assembled directly in banded layout

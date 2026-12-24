@@ -19,7 +19,7 @@ solve and its derivatives through them included, are
    a stacked CPU solve makes no factor-shaped copy
    (``test_stacked_cpu_solve_copies_no_factor``, the guard on the CPU
    family axis).
-4. ``_build_pallas_operator``: a healthy operator builds and solves;
+4. ``_build_banded_operator``: a healthy operator builds and solves;
    a no-pivot breakdown or genuine element growth hard-errors; an
    above-tolerance residual with benign growth prints the
    ill-conditioning notice and proceeds.  Its device half
@@ -74,17 +74,17 @@ import numpy as np  # noqa: E402
 from numpy.testing import assert_allclose  # noqa: E402
 
 from dnsjax.solvers import (  # noqa: E402
-    PerModeBandedPallasOperator,
+    PerModeBandedOperator,
     _banded_factor,
     _banded_factor_mode_inner,
     _banded_from_dense,
     _banded_solve_batched,
     _banded_solve_mode_inner,
-    _build_pallas_operator,
+    _build_banded_operator,
+    _factor_banded_operator,
     _factor_checked,
-    _factor_pallas_operator,
     _probe_residual,
-    _stack_pallas_operators,
+    _stack_banded_operators,
 )
 
 # ── helpers ──────────────────────────────────────────────────────────
@@ -110,13 +110,13 @@ def _tile_modes(arr: np.ndarray, Nkz: int, Nkx: int) -> jnp.ndarray:
     return jnp.tile(jnp.asarray(arr)[None, None], (Nkz, Nkx) + (1,) * arr.ndim)
 
 
-def _pallas_op_from_dense(
+def _banded_op_from_dense(
     A: np.ndarray, p: int, Nkz: int, Nkx: int
-) -> PerModeBandedPallasOperator:
-    """Build a Pallas banded operator from one dense banded matrix."""
+) -> PerModeBandedOperator:
+    """Build a banded operator from one dense banded matrix."""
     band = _banded_from_dense(_tile_modes(A, Nkz, Nkx), p)
     L, U = _banded_factor(band)
-    return PerModeBandedPallasOperator.from_banded_factors(L, U)
+    return PerModeBandedOperator.from_banded_factors(L, U)
 
 
 def test_banded_matches_dense() -> None:
@@ -128,7 +128,7 @@ def test_banded_matches_dense() -> None:
     for p in (2, 4, 6):
         Ny = 5 * p
         A = _make_random_banded(Ny, p, seed=p)
-        op = _pallas_op_from_dense(A, p, Nkz, Nkx)
+        op = _banded_op_from_dense(A, p, Nkz, Nkx)
         rng = np.random.default_rng(100 + p)
 
         b = rng.standard_normal(Ny)
@@ -190,7 +190,7 @@ def test_mode_inner_sweep_matches_mode_outer() -> None:
 def test_factors_prepadded_to_tiles() -> None:
     """Per-backend factor storage, under one ``.solve`` contract.
 
-    The ``PerModeBandedPallasOperator`` table: on the kernel path the
+    The ``PerModeBandedOperator`` table: on the kernel path the
     stored mode plane is rounded up to whole ``(bm0, bm1)``
     tiles at construction (so no solve pads the factors:
     ``from_mode_inner_factors``) and the ``U`` diagonal reciprocated; a CPU
@@ -203,8 +203,8 @@ def test_factors_prepadded_to_tiles() -> None:
     import dnsjax.solvers as solvers_mod
 
     Nkz, Nkx = params.res.nz - 1, params.res.nx // 2  # (3, 2): no tile
-    bm0 = params.solver.pallas_block_m0
-    bm1 = params.solver.pallas_block_m1
+    bm0 = params.solver.tile_kz
+    bm1 = params.solver.tile_kx
     assert Nkz % bm0 != 0 or Nkx % bm1 != 0  # plane must not tile
     p = 4
     Ny = 5 * p
@@ -213,7 +213,7 @@ def test_factors_prepadded_to_tiles() -> None:
     # Kernel-path storage: padded to whole tiles, diagonal reciprocated.
     solvers_mod._force_kernel = "triton"
     try:
-        op_gpu = _pallas_op_from_dense(A, p, Nkz, Nkx)
+        op_gpu = _banded_op_from_dense(A, p, Nkz, Nkx)
     finally:
         solvers_mod._force_kernel = None
     assert op_gpu.L.shape[2] % bm0 == 0 and op_gpu.L.shape[3] % bm1 == 0
@@ -222,7 +222,7 @@ def test_factors_prepadded_to_tiles() -> None:
 
     # CPU storage: the true plane, and a plain (non-reciprocated)
     # diagonal -- the two differ, or the sweep would divide by 1/d.
-    op = _pallas_op_from_dense(A, p, Nkz, Nkx)
+    op = _banded_op_from_dense(A, p, Nkz, Nkx)
     assert op.L.shape[2:] == (Nkz, Nkx)
     assert op.U.shape[2:] == (Nkz, Nkx)
     d_cpu = np.asarray(op.U[:, 0, 0, 0])
@@ -310,8 +310,8 @@ def test_stacked_operators() -> None:
     rng = np.random.default_rng(11)
     bs = [rng.standard_normal(Ny) for _ in range(3)]
     cols = [jnp.tile(jnp.asarray(b)[:, None, None], (1, Nkz, Nkx)) for b in bs]
-    stk = _stack_pallas_operators(
-        *[_pallas_op_from_dense(A, p, Nkz, Nkx) for A in As]
+    stk = _stack_banded_operators(
+        *[_banded_op_from_dense(A, p, Nkz, Nkx) for A in As]
     )
     for ca in (0, 1):
         X = np.asarray(stk.solve(jnp.stack(cols, axis=ca), component_axis=ca))
@@ -337,7 +337,7 @@ def test_stacked_cpu_solve_copies_no_factor() -> None:
     """
     Nkz, Nkx = params.res.nz - 1, params.res.nx // 2
     p, Ny, C = 4, 16, 2
-    stk = _build_pallas_operator(
+    stk = _build_banded_operator(
         [
             _banded_from_dense(
                 _tile_modes(_make_random_banded(Ny, p, seed=40 + c), Nkz, Nkx),
@@ -425,7 +425,7 @@ def test_trimmed_factors() -> None:
         ((full, full), (4, Ny - 5, 4, Ny - 5)),
     ):
         bands = [_banded_from_dense(jnp.asarray(A), p) for A in group]
-        op = _build_pallas_operator(bands, "trim")
+        op = _build_banded_operator(bands, "trim")
         got = (
             op.L.shape[-3],
             op.L_end.shape[0],
@@ -434,9 +434,9 @@ def test_trimmed_factors() -> None:
         )
         assert got == shape, (got, shape)
         assert op.half_bandwidth == p
-        whole = _stack_pallas_operators(
+        whole = _stack_banded_operators(
             *[
-                PerModeBandedPallasOperator.from_mode_inner_factors(
+                PerModeBandedOperator.from_mode_inner_factors(
                     *_banded_factor_mode_inner(band)
                 )
                 for band in bands
@@ -463,17 +463,17 @@ def test_trimmed_factors() -> None:
                 assert_allclose(
                     np.moveaxis(x, ca, 0)[c, :, 1, 1], ref, rtol=1e-9
                 )
-        again = jax.jit(_factor_pallas_operator)(bands, op)
+        again = jax.jit(_factor_banded_operator)(bands, op)
         for a, r in zip(
             jax.tree.leaves(again), jax.tree.leaves(op), strict=True
         ):
             assert_allclose(np.asarray(a), np.asarray(r), rtol=1e-14)
 
 
-def test_build_pallas_operator_checks() -> None:
-    """``_build_pallas_operator``'s health checks.
+def test_build_banded_operator_checks() -> None:
+    """``_build_banded_operator``'s health checks.
 
-    A healthy operator builds a working Pallas operator; a no-pivot
+    A healthy operator builds a working banded operator; a no-pivot
     breakdown (zero leading pivot) and genuine element growth (tiny
     leading pivot), in every mode or in one mode only, hard-error; an
     above-tolerance residual with benign growth prints the
@@ -488,8 +488,8 @@ def test_build_pallas_operator_checks() -> None:
     rhs = jnp.tile(jnp.asarray(b)[:, None, None], (1, Nkz, Nkx))
     ref = np.linalg.solve(A, b)
 
-    op = _build_pallas_operator([band], "auto")
-    assert isinstance(op, PerModeBandedPallasOperator)
+    op = _build_banded_operator([band], "auto")
+    assert isinstance(op, PerModeBandedOperator)
     assert_allclose(np.asarray(op.solve(rhs))[:, 0, 0], ref, atol=1e-9)
 
     # Zero leading pivot: the no-pivot LU breaks down (non-finite
@@ -498,7 +498,7 @@ def test_build_pallas_operator_checks() -> None:
     A_bad[0, 0] = 0.0
     band_bad = _banded_from_dense(_tile_modes(A_bad, Nkz, Nkx), p)
     try:
-        _build_pallas_operator([band_bad], "breakdown")
+        _build_banded_operator([band_bad], "breakdown")
     except RuntimeError as err:
         assert "unstable" in str(err)
     else:
@@ -510,7 +510,7 @@ def test_build_pallas_operator_checks() -> None:
     A_grow[0, 0] = 1e-12
     band_grow = _banded_from_dense(_tile_modes(A_grow, Nkz, Nkx), p)
     try:
-        _build_pallas_operator([band_grow], "growth")
+        _build_banded_operator([band_grow], "growth")
     except RuntimeError as err:
         assert "unstable" in str(err)
     else:
@@ -525,7 +525,7 @@ def test_build_pallas_operator_checks() -> None:
     modes[0, 0] = _make_random_banded(Ny, p, seed=2)
     modes[0, 0, 0, 0] = 1e-5
     try:
-        _build_pallas_operator(
+        _build_banded_operator(
             [_banded_from_dense(jnp.asarray(modes), p)], "mode"
         )
     except RuntimeError as err:
@@ -535,16 +535,16 @@ def test_build_pallas_operator_checks() -> None:
 
     # Residual above tolerance with benign growth (tolerance squeezed
     # below any attainable float64 residual): the ill-conditioning
-    # notice is printed and a working Pallas operator is still built.
-    tol0 = params.solver.pallas_stability_tol
-    params.solver.pallas_stability_tol = 1e-300
+    # notice is printed and a working banded operator is still built.
+    tol0 = params.solver.stability_tol
+    params.solver.stability_tol = 1e-300
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
-            op_cond = _build_pallas_operator([band], "cond")
+            op_cond = _build_banded_operator([band], "cond")
     finally:
-        params.solver.pallas_stability_tol = tol0
-    assert isinstance(op_cond, PerModeBandedPallasOperator)
+        params.solver.stability_tol = tol0
+    assert isinstance(op_cond, PerModeBandedOperator)
     assert "ill-conditioned" in buf.getvalue()
     assert_allclose(np.asarray(op_cond.solve(rhs))[:, 0, 0], ref, atol=1e-9)
 

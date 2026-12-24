@@ -21,10 +21,10 @@ runs and nothing is timed:
 6. **``snapshot_holes``**: an archive whose JSON members lie in a hole is
    still scanned, and says which.
 7. **``kernel_ab``**: what an arm's name sets, and the fastest arm of a
-   table, among those timed on every solve.  **``pallas_solve_profile``**:
+   table, among those timed on every solve.  **``banded_solve_profile``**:
    a pipe pass counts both its ``Hk`` batches; it imports JAX, hence
    after the others.
-8. **``pallas_solve_profile --cpu-smoke``** runs to its end in a process
+8. **``banded_solve_profile --cpu-smoke``** runs to its end in a process
    per geometry and scheme it splits into stages, whose composition it
    compares with the solver's own pass.
 
@@ -110,9 +110,9 @@ def test_solver_benchmark_parity() -> None:
         }
 
     def verdict(change) -> tuple[int, str]:
-        pallas, dense = child("pallas"), child("dense")
-        change(pallas["parity"])
-        run = [copy.deepcopy(pallas), dense]
+        banded, dense = child("banded"), child("dense")
+        change(banded["parity"])
+        run = [copy.deepcopy(banded), dense]
         diff = {"status": "PASS", "a": "a", "b": "b", "max_rel_diff": 0.0}
         return _said(
             lambda: solver_benchmark._verdict(
@@ -126,7 +126,7 @@ def test_solver_benchmark_parity() -> None:
 
     # A statistic that is round-off in both is not compared with itself.
     code, said = verdict(lambda p: p["stats"].update({"Ub'": 3e-17}))
-    assert code == 0 and "PASS pc pallas" in said, said
+    assert code == 0 and "PASS pc banded" in said, said
     assert "7/3" in said, said
     for change in (
         lambda p: p.update(energy=0.0075),
@@ -136,7 +136,7 @@ def test_solver_benchmark_parity() -> None:
         lambda p: p["stats"].pop("D"),
     ):
         code, said = verdict(change)
-        assert code == 1 and "FAIL pc pallas" in said, said
+        assert code == 1 and "FAIL pc banded" in said, said
     print("solver_benchmark's parity: OK")
 
 
@@ -239,8 +239,8 @@ def test_memory_watch() -> None:
 
 
 def test_grad_probe() -> None:
-    walled = ("plane-couette", "iterative-cn", 0, "pallas", None)
-    fixed = ("plane-couette", "iterative-cn", 3, "pallas", None)
+    walled = ("plane-couette", "iterative-cn", 0, "banded", None)
+    fixed = ("plane-couette", "iterative-cn", 3, "banded", None)
     free = ("kolmogorov", "cnab2", 0, None, None)
     good = dict.fromkeys(grad_probe.MODES, "ok")
     good |= {f"{mode}_rel": 1e-9 for mode in grad_probe.MODES}
@@ -327,8 +327,8 @@ def test_snapshot_holes() -> None:
 
 
 def test_kernel_scripts() -> None:
+    import banded_solve_profile as profile
     import kernel_ab
-    import pallas_solve_profile as profile
 
     arm = kernel_ab.parse_arm("triton:4x64:w8:trimmed")
     assert (arm.tile, arm.warps, arm.trimmed) == ((4, 64), 8, True)
@@ -369,7 +369,7 @@ def test_kernel_scripts() -> None:
 
 
 def test_profile_stages() -> None:
-    script = SCRIPTS / "performance" / "pallas_solve_profile.py"
+    script = SCRIPTS / "performance" / "banded_solve_profile.py"
 
     def run(flags: str) -> tuple[str, int, str]:
         cmd = [sys.executable, str(script), "--cpu-smoke", *flags.split()]

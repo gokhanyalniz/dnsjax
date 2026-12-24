@@ -2239,6 +2239,8 @@ def validate_snapshot_params(
     for (section, key), label in warn_fields.items():
         snap_val = snap_params.get(section, {}).get(key)
         curr_val = current.get(section, {}).get(key)
+        if (section, key, snap_val) == ("solver", "backend", "pallas"):
+            snap_val = "banded"  # a former name of the same backend
         if (
             snap_val is not None
             and curr_val is not None

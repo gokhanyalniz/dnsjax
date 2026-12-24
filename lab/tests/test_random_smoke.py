@@ -87,19 +87,19 @@ SYSTEMS: list[dict] = [
         ],
     },
     {
-        # The pallas backend on the sharded, padded mode axis (np1 = 2,
+        # The banded backend on the sharded, padded mode axis (np1 = 2,
         # nx // 2 = 3 padded to 4): the annular Lk / 2x2-IMM Hk
         # operators **and** the 6-component stacked conformation
         # Helmholtz operator ``Hc_op`` (kappa > 0) in banded storage,
         # solving the 9-component coupled nonlinear path -- which covers
         # the plain annular build too (the cartesian one: the core
         # table's plane-couette-mpi-pad; the unit coverage: its
-        # pipe-pallas-mpi-pad).  CPU runs the pure-JAX banded sweep (the
+        # pipe-banded-mpi-pad).  CPU runs the pure-JAX banded sweep (the
         # Triton kernel is GPU-only).  wi = el = 20 (Re = 1) and a
         # stretch of 0.1 (the default is none) keep the tensor positive
         # definite on a coarse grid (lab/docs/design/viscoelastic.md,
         # "The random start").
-        "name": "viscoelastic-dean-pallas-mpi-pad",
+        "name": "viscoelastic-dean-banded-mpi-pad",
         "force_np": 2,
         "force_np0": 1,
         "oversubscribe": True,
@@ -117,7 +117,7 @@ SYSTEMS: list[dict] = [
             "--geo.lz",
             "5",
             "--solver.backend",
-            "pallas",
+            "banded",
         ],
     },
     {
@@ -125,7 +125,7 @@ SYSTEMS: list[dict] = [
         # sign is a stacked, mode-sharded array here, so this entry
         # would catch a cross-spec stack in the conformation operators
         # or the fused radial GEMM.
-        "name": "viscoelastic-pipe-pallas-mpi-pad",
+        "name": "viscoelastic-pipe-banded-mpi-pad",
         "force_np": 2,
         "force_np0": 1,
         "oversubscribe": True,
@@ -143,7 +143,7 @@ SYSTEMS: list[dict] = [
             "--geo.lz",
             "5",
             "--solver.backend",
-            "pallas",
+            "banded",
         ],
     },
     {

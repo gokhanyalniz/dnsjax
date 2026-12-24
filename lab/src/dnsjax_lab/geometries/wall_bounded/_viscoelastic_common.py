@@ -100,7 +100,7 @@ with `$s = 0$` for `$c_{zz}, c_{+-}$`, `$s = \pm1$` for `$c_{z\pm}$` and
 `$s = \pm2$` for `$c_{\pm\pm}$`, i.e. `$m_{\mathrm{eff}} = m + s$`
 (:data:`TENSOR_SPIN`).  Each spin component therefore diffuses through
 a scalar Helmholtz solve with its own `$m_{\mathrm{eff}}$`, on the
-geometry's dense/Pallas machinery.  The velocity is the same mechanism
+geometry's dense/banded machinery.  The velocity is the same mechanism
 at spin `$\pm1$` (`$u_\pm$`, `$m_{\mathrm{eff}} = m \pm 1$`) and `$0$`
 (`$u_z$`).
 

@@ -5,7 +5,7 @@ Tests cover:
 1. Annular grid properties (spans ``[r1, r2]``, monotone, endpoints).
 2. The annulus's FD matrices (``D1``, ``D2``, ``A_base``) give the same
    product on the stencil and the GEMM path, in every layout.
-3. Pallas band-vs-dense parity for `$L_k$`, the three `$H_k$`
+3. Band-vs-dense parity for `$L_k$`, the three `$H_k$`
    operators and the two ``res.consistent_imm`` ones
    (`$L_{v,\mathrm{mod}}$` and the `$(\Phi, \omega_r)$` pair):
    banded storage == ``banded(dense)``, no-pivot banded solve ==
@@ -28,7 +28,7 @@ import sys
 
 # Select the JAX backend from --dist.platform (default cpu) before the
 # geometry import below builds sharding.  --dist.platform cuda runs the
-# Pallas band-vs-dense parity on a GPU.
+# Band-vs-dense parity on a GPU.
 from dnsjax.bootstrap import (
     configure_jax_platform,
     platform_from_argv,
@@ -88,7 +88,7 @@ from dnsjax.geometries.wall_bounded.annular import (  # noqa: E402
 from dnsjax.sharding import sharding  # noqa: E402
 from dnsjax.solvers import (  # noqa: E402
     DenseJAXSolver,
-    PerModeBandedPallasOperator,
+    PerModeBandedOperator,
     _banded_factor,
     _banded_from_dense,
 )
@@ -145,13 +145,13 @@ def test_fd_matrices_stencil_matches_gemm() -> None:
             assert err < 1e-13, (name, x.ndim, axis, err)
 
 
-def test_pallas_vs_dense_on_annular_operators() -> None:
-    r"""The banded Pallas operator matches the dense solver (annular).
+def test_banded_vs_dense_on_annular_operators() -> None:
+    r"""The banded operator matches the dense solver (annular).
 
-    ``PerModeBandedPallasOperator`` against ``DenseJAXSolver`` on
+    ``PerModeBandedOperator`` against ``DenseJAXSolver`` on
     Lk/Hk_plus/Hk_minus/Hk_z and the ``res.consistent_imm`` operators
     (`$L_{v,\mathrm{mod}}$` and the `$(\Phi, \omega_r)$` pair),
-    validating the Pallas band assembly (``_build_{Lk,Hk}_band_gpu``):
+    validating the band assembly (``_build_{Lk,Hk}_band_gpu``):
     the banded operator equals ``banded(dense)`` exactly, and the
     no-pivot banded sweep (CPU pure-JAX path) reproduces the dense
     solve on a complex RHS.  Both flags share one direct-fit
@@ -192,12 +192,12 @@ def test_pallas_vs_dense_on_annular_operators() -> None:
             atol=1e-12,
             err_msg=f"{label} assembly",
         )
-        pallas = PerModeBandedPallasOperator.from_banded_factors(
+        banded = PerModeBandedOperator.from_banded_factors(
             *_banded_factor(band)
         )
         dense = DenseJAXSolver(full)
         assert_allclose(
-            np.asarray(pallas.solve(rhs)),
+            np.asarray(banded.solve(rhs)),
             np.asarray(dense.solve(rhs)),
             atol=1e-9,
             rtol=1e-9,

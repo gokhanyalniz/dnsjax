@@ -2,7 +2,7 @@ r"""The per-mode banded sweeps as Triton kernels (NVIDIA and AMD GPUs).
 
 :func:`sweep` solves `$LUx = b$`, or `$(LU)^T x = b$`, for every Fourier
 mode of a device's mode plane, from the no-pivot factors that
-:class:`dnsjax.solvers.PerModeBandedPallasOperator` stores.  The kernels
+:class:`dnsjax.solvers.PerModeBandedOperator` stores.  The kernels
 are written in Triton and called through ``jax-triton``, which compiles
 them while JAX lowers the program.  Triton has no macOS build and is
 installed with the GPU extras only, so :mod:`dnsjax.solvers` imports this
@@ -288,7 +288,7 @@ def sweep(
     ----------
     factors:
         ``(L, U)``, whole, or ``(L, U, L_end, U_end)``, trimmed; the
-        layouts of :class:`dnsjax.solvers.PerModeBandedPallasOperator` on
+        layouts of :class:`dnsjax.solvers.PerModeBandedOperator` on
         the kernel path, with a leading axis of ``F`` operators.  The
         ``U`` diagonal is reciprocated.
     b:

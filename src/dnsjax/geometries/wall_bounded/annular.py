@@ -135,11 +135,11 @@ from ...rhs import get_nonlin
 from ...sharding import register_dataclass_pytree, sharding
 from ...solvers import (
     DenseJAXSolver,
-    PerModeBandedPallasOperator,
+    PerModeBandedOperator,
     _assemble_banded_operator,
     _banded_diag_column,
     _banded_from_dense,
-    _build_pallas_operator,
+    _build_banded_operator,
 )
 from ._base import (
     YMatrix,
@@ -410,7 +410,7 @@ def _build_A_base(D1: Array, D2: Array, inv_r: Array) -> Array:
     return D2 + inv_r[:, None] * D1
 
 
-# ── Pallas-backend banded operator builders ───────────────────────
+# ── Banded operator builders ───────────────────────
 
 
 def _build_Hk_band_gpu(
@@ -551,7 +551,7 @@ def _build_Hk_dense_gpu(
 
 # ── AnnularFlow base dataclass ─────────────────────────────────────
 
-_WallBoundedOp = DenseJAXSolver | PerModeBandedPallasOperator
+_WallBoundedOp = DenseJAXSolver | PerModeBandedOperator
 
 
 @register_dataclass_pytree
@@ -714,8 +714,8 @@ class AnnularFlow:
         mean_s = fourier.mean_mask[0, ..., None]  # (Nm, Nkz, 1)
         m_sq = m_s**2
 
-        if params.solver.backend == "pallas":
-            # Pallas backend: banded assembly and the setup-checked
+        if params.solver.backend == "banded":
+            # banded backend: banded assembly and the setup-checked
             # no-pivot LU, as in ``CylindricalFlow.__post_init__``.
             if params.res.consistent_imm:
                 # vw scheme: the dt-free Dirichlet u_r recovery
@@ -731,7 +731,7 @@ class AnnularFlow:
                     mean_s,
                     fd_p,
                 )
-                self.Lk_op = _build_pallas_operator([Lk_band], "Lv_dir")
+                self.Lk_op = _build_banded_operator([Lk_band], "Lv_dir")
             else:
                 from . import _annular_primitive_imm as prim
 
@@ -744,7 +744,7 @@ class AnnularFlow:
                     mean_s,
                     fd_p,
                 )
-                self.Lk_op = _build_pallas_operator([Lk_band], "Lk")
+                self.Lk_op = _build_banded_operator([Lk_band], "Lk")
             del Lk_band
 
             # Hk group -- the default 2-slot (Phi, omega_r) pair, or
@@ -934,7 +934,7 @@ def _hk_vw_bands(
 ) -> list[Array]:
     r"""Assemble the banded `$(\Phi, \omega_r)$` Helmholtz pair at *dt*.
 
-    Default scheme, Pallas backend.
+    Default scheme, banded backend.
 
     Same shape contract as :func:`_hk_bands` (a per-slot stacked
     group), with two slots sharing the spin-diagonal

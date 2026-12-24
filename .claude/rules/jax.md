@@ -26,7 +26,7 @@ paths:
   `_cylindrical_stepping`'s `psv_b`).
 - Slicing a sharded axis to a length its mesh axis does not divide
   raises `ShardingTypeError`. Crop or pad per device inside a
-  `shard_map` on local shards, as `PerModeBandedPallasOperator.solve`
+  `shard_map` on local shards, as `PerModeBandedOperator.solve`
   does.
 - Reshard an existing multi-device array inside `jax.jit` with
   `jax.sharding.reshard`, one mesh axis per step: moving both axes at

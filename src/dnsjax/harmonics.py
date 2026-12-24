@@ -35,7 +35,7 @@ the top wavenumber is merely lost (``nx = 9`` resolves no more than
 ``nx = 8`` while paying for a larger padded grid).  An even count is
 what every other constraint wants anyway: an integral 3/2 dealiasing
 size, FFT-friendly padded sizes, mesh divisibility and power-of-two
-Pallas tiles.
+kernel tiles.
 """
 
 import numpy as np

@@ -27,7 +27,7 @@ lowered program; on Linux they compile it too, which needs no GPU.
 ## The kernel's mode tile
 
 Each program covers a tile of $m_z \times m_x$ Fourier modes along
-$(k_z, k_x)$ (`solver.pallas_block_m0`, `solver.pallas_block_m1`, powers of
+$(k_z, k_x)$ (`solver.tile_kz`, `solver.tile_kx`, powers of
 two), for the real and the imaginary column at once. The default `(2, 32)` is
 the H100 tuning. $m_x = 32$ is one warp along the contiguous innermost mode
 axis, so a warp's band load coalesces (256 B); a smaller one splits the warp

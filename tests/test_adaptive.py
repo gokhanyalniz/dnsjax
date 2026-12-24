@@ -33,7 +33,7 @@ Pins the ``step.adaptive`` machinery end to end:
   ``params.step.dt`` (the invariant that makes every snapshot embed
   the adapted dt).
 
-The plane-Couette case runs under both solver backends (pallas and
+The plane-Couette case runs under both solver backends (banded and
 dense).  The legacy ``res.consistent_imm = False`` rebuild is compared
 with a dense solve in ``test_dense_step.py``.  The workers and the leaf
 table: ``tests/_adaptive.py``; the lab's flows have cases of their own,
@@ -92,7 +92,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--worker", metavar="SYSTEM", help=argparse.SUPPRESS)
     parser.add_argument(
-        "--backend", default="pallas", choices=["pallas", "dense"]
+        "--backend", default="banded", choices=["banded", "dense"]
     )
     parser.add_argument(
         "--system",
@@ -118,7 +118,7 @@ def main() -> None:
         return
 
     systems = args.system or list(CASES)
-    cases = [(s, "pallas") for s in systems]
+    cases = [(s, "banded") for s in systems]
     if "plane-couette" in systems:
         # The dense backend shares the rebuild contract; one geometry
         # covers its DenseJAXSolver/from_factors path.

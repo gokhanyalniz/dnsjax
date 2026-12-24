@@ -334,7 +334,7 @@ def _check_kernel_steps(system: str, kernel: str) -> None:
                 }
             )
             # The kernel's storage is padded to whole tiles.
-            tile = params.solver.pallas_block_m1
+            tile = params.solver.tile_kx
             padded = mod.flow.Lk_op.L.shape[-1] % tile == 0
             assert padded == bool(solvers_mod._kernel())
     portable, ours = results

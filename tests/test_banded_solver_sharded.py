@@ -1,4 +1,4 @@
-"""Multi-device (sharded) Pallas banded-solve tests (offline).
+"""Multi-device (sharded) banded-solve tests (offline).
 
 Runs on 4 forced host CPU devices with a ``(np0, np1) = (2, 2)``
 Explicit mesh (the ``test_snapshot.py`` offline pattern: ``params``
@@ -6,7 +6,7 @@ mutated before importing ``sharding``).  Covers the class the
 single-device suite (``test_banded_solver.py``) structurally cannot:
 
 1. **Per-shard factor pre-padding**: on the kernel path the operator's
-   build (``_build_pallas_operator``, a run's own) pads each device's
+   build (``_build_banded_operator``, a run's own) pads each device's
    *local* mode-plane block to whole ``(bm0, bm1)`` tiles inside a
    ``shard_map``, so the stored global plane is the **sum of local
    roundups** (not the global roundup) -- asserted on a plane whose
@@ -80,9 +80,9 @@ from dnsjax.geometries.wall_bounded._base import (  # noqa: E402
     apply_y_matrix,
 )
 from dnsjax.solvers import (  # noqa: E402
-    PerModeBandedPallasOperator,
+    PerModeBandedOperator,
     _banded_from_dense,
-    _build_pallas_operator,
+    _build_banded_operator,
 )
 
 # Test mode plane: local blocks (3, 2) per device -> global (6, 4).
@@ -112,7 +112,7 @@ def _make_random_banded(Ny: int, p: int, seed: int) -> np.ndarray:
     return A
 
 
-def _sharded_pallas_op(*As: np.ndarray) -> PerModeBandedPallasOperator:
+def _sharded_banded_op(*As: np.ndarray) -> PerModeBandedOperator:
     """The operator a run builds on the sharded (NKZ, NKX) mode plane.
 
     Several matrices give one stacked operator.
@@ -126,7 +126,7 @@ def _sharded_pallas_op(*As: np.ndarray) -> PerModeBandedPallasOperator:
         )
         for A in As
     ]
-    return _build_pallas_operator(bands, "test")
+    return _build_banded_operator(bands, "test")
 
 
 def _tiled_rhs(vec: np.ndarray) -> jnp.ndarray:
@@ -147,14 +147,14 @@ def test_per_shard_padded_factor_plane() -> None:
     """
     import dnsjax.solvers as solvers_mod
 
-    bm0 = params.solver.pallas_block_m0
-    bm1 = params.solver.pallas_block_m1
+    bm0 = params.solver.tile_kz
+    bm1 = params.solver.tile_kx
     nkz_loc, nkx_loc = NKZ // 2, NKX // 2
     assert nkz_loc % bm0 != 0 or nkx_loc % bm1 != 0  # locals must not tile
 
     solvers_mod._force_kernel = "triton"
     try:
-        op_gpu = _sharded_pallas_op(_make_random_banded(NY, FD_P, seed=0))
+        op_gpu = _sharded_banded_op(_make_random_banded(NY, FD_P, seed=0))
     finally:
         solvers_mod._force_kernel = None
 
@@ -165,7 +165,7 @@ def test_per_shard_padded_factor_plane() -> None:
     assert op_gpu.L.shape[2:] == expect, (op_gpu.L.shape, expect)
     assert op_gpu.U.shape[2:] == expect, (op_gpu.U.shape, expect)
 
-    op = _sharded_pallas_op(_make_random_banded(NY, FD_P, seed=0))
+    op = _sharded_banded_op(_make_random_banded(NY, FD_P, seed=0))
     assert op.L.shape[1] < FD_P, f"untrimmed factors: {op.L.shape}"
     assert op.L.shape[2:] == (NKZ, NKX), op.L.shape
     assert op.U.shape[2:] == (NKZ, NKX), op.U.shape
@@ -177,7 +177,7 @@ def test_sharded_solve_matches_dense() -> None:
     Real and complex RHS, single operator.
     """
     A = _make_random_banded(NY, FD_P, seed=1)
-    op = _sharded_pallas_op(A)
+    op = _sharded_banded_op(A)
     rng = np.random.default_rng(2)
 
     for b in (
@@ -210,7 +210,7 @@ def test_sharded_stacked_component_axes() -> None:
     """
     A0 = _make_random_banded(NY, FD_P, seed=3)
     A1 = _make_random_banded(NY, FD_P, seed=4)
-    op = _sharded_pallas_op(A0, A1)
+    op = _sharded_banded_op(A0, A1)
     rng = np.random.default_rng(5)
     b0 = rng.standard_normal(NY) + 1j * rng.standard_normal(NY)
     b1 = rng.standard_normal(NY) + 1j * rng.standard_normal(NY)
@@ -262,7 +262,7 @@ def test_sharded_stencil_matches_gemm() -> None:
 
 if __name__ == "__main__":
     print(
-        "Sharded Pallas banded-solve tests: offline, 4 forced CPU "
+        "Sharded banded-solve tests: offline, 4 forced CPU "
         "devices simulating a (2, 2) mesh (the device banner above is "
         "CPU by design; real multi-GPU kernel execution is not "
         "covered by this offline suite -- see the module docstring).",

@@ -42,11 +42,11 @@ from ...rhs import get_nonlin
 from ...sharding import register_dataclass_pytree, sharding
 from ...solvers import (
     DenseJAXSolver,
-    PerModeBandedPallasOperator,
+    PerModeBandedOperator,
     _assemble_banded_operator,
     _banded_diag_column,
     _banded_from_dense,
-    _build_pallas_operator,
+    _build_banded_operator,
 )
 from ._base import (
     YMatrix,
@@ -227,7 +227,7 @@ def build_cartesian_grid(
     return ys, D1, D2, y_weights
 
 
-# ── Pallas-backend banded operator builders ───────────────────────
+# ── Banded operator builders ───────────────────────
 
 
 def _build_Hk_band_gpu(
@@ -238,7 +238,7 @@ def _build_Hk_band_gpu(
     nu: float,
     p: int,
 ) -> Array:
-    r"""Build `$H_k$` in banded storage for the Pallas backend.
+    r"""Build `$H_k$` in banded storage for the banded backend.
 
     Banded analogue of :func:`_build_Hk_dense_gpu`, laid out as
     ``(Nkz, Nkx, Ny, 2p+1)``:
@@ -357,7 +357,7 @@ def tilted_profile_arrays(us: Array, dy_us: Array) -> tuple[Array, Array]:
 
 # ── CartesianFlow base dataclass ─────────────────────────────────────────
 
-_WallBoundedOp = DenseJAXSolver | PerModeBandedPallasOperator
+_WallBoundedOp = DenseJAXSolver | PerModeBandedOperator
 
 
 @register_dataclass_pytree
@@ -434,11 +434,11 @@ class CartesianFlow:
         with Clenshaw-Curtis weights; a tanh or custom grid with
         composite polynomial weights; :func:`build_cartesian_grid`),
         the FD matrices `$D_1$` and `$D_2$`, and all per-mode IMM
-        operators directly on the device.  Under the default pallas
+        operators directly on the device.  Under the default banded
         backend, `$L_k$` and `$H_k$` are assembled directly in banded
         storage (:func:`_build_Lk_dir_band_gpu` /
         :func:`_build_Hk_band_gpu`) and factored by the setup-checked
-        no-pivot banded LU (:func:`solvers._build_pallas_operator`),
+        no-pivot banded LU (:func:`solvers._build_banded_operator`),
         with no `$(N_y, N_y)$` array materialized.  Under the dense
         backend they are built as full `$(N_y, N_y)$` blocks via
         :func:`_build_Lk_dir_dense_gpu` / :func:`_build_Hk_dense_gpu`
@@ -492,8 +492,8 @@ class CartesianFlow:
         # need it.
         k2_s = fourier.k2[0, ..., None]
 
-        if params.solver.backend == "pallas":
-            # Pallas backend, the one-program-per-mode banded sweep
+        if params.solver.backend == "banded":
+            # banded backend, the one-program-per-mode banded sweep
             # (docstring).  Lk and the single shared Hk are each one
             # operator group; build one at a time so the setup peak
             # never holds two unfactored operators at once.
@@ -506,7 +506,7 @@ class CartesianFlow:
                 Lk_band = prim._build_Lk_band_gpu(
                     self.D1.dense, self.D2.dense, k2_s, mean_s, p
                 )
-            self.Lk_op = _build_pallas_operator([Lk_band], "Lk")
+            self.Lk_op = _build_banded_operator([Lk_band], "Lk")
             del Lk_band
 
             self.Hk_op = build_helmholtz_operator(_hk_bands, fourier, self)
@@ -717,12 +717,12 @@ def build_poisson_operator(
 
     k2_s = fourier_.k2[0, ..., None]
     mean_s = fourier_.mean_mask[0, ..., None]
-    if params.solver.backend == "pallas":
+    if params.solver.backend == "banded":
         p_band = matrix_half_bandwidth(np.asarray(flow_.D2.dense), (0, -1))
         band = prim._build_Lk_band_gpu(
             flow_.D1.dense, flow_.D2.dense, k2_s, mean_s, p_band
         )
-        return _build_pallas_operator([band], "Lp")
+        return _build_banded_operator([band], "Lp")
     return DenseJAXSolver(
         prim._build_Lk_dense_gpu(flow_.D1.dense, flow_.D2.dense, k2_s, mean_s)
     )
@@ -733,7 +733,7 @@ def _hk_bands(
     fourier_: Fourier,
     flow_: CartesianFlow,
 ) -> list[Array]:
-    r"""Assemble the banded `$H_k$` group at *dt* (pallas backend).
+    r"""Assemble the banded `$H_k$` group at *dt* (banded backend).
 
     Single-sources the band assembly for the setup-checked build, the
     adaptive ``dt_max`` stability pre-check, and the jitted ``set_dt``

@@ -108,7 +108,7 @@ from jax import numpy as jnp
 from ...fft import chunked_transform
 from ...parameters import params
 from ...sharding import register_dataclass_pytree
-from ...solvers import DenseJAXSolver, PerModeBandedPallasOperator
+from ...solvers import DenseJAXSolver, PerModeBandedOperator
 from ._base import (
     apply_y_matrix,
     extract_mean_mode,
@@ -139,7 +139,7 @@ class PoissonPressure:
     entry (why: ``sharding.register_dataclass_pytree``).
     """
 
-    op: DenseJAXSolver | PerModeBandedPallasOperator
+    op: DenseJAXSolver | PerModeBandedOperator
 
     def __init__(self, flow_: CartesianFlow, fourier_: Fourier) -> None:
         self.op = build_poisson_operator(flow_, fourier_)

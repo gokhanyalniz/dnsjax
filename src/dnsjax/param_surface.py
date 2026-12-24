@@ -30,6 +30,7 @@ error.
 
 import argparse
 import json
+import re
 import textwrap
 from copy import deepcopy
 from dataclasses import dataclass
@@ -45,7 +46,7 @@ from pydantic_settings import (
 
 from .flow_spec import UNSET, FlowSpec
 from .flows.registry import GLOBAL_FIELDS, systems_by_geometry
-from .parameters import Parameters
+from .parameters import Parameters, replacement
 
 #: Short section headers shown as ``--help`` group descriptions (the
 #: internal model docstrings are reference documentation, far too long
@@ -252,6 +253,9 @@ class _SurfaceParser(argparse.ArgumentParser):
                 f"{self.surface_system!r}; see `{self.prog} --help "
                 f"{self.surface_system}`"
             )
+            for field in re.findall(r"--(\w+)\.(\w+)", message):
+                if new := replacement(field, self.surface_system):
+                    message += f"; --{'.'.join(field)} is --{new} now"
         super().error(message)
 
 

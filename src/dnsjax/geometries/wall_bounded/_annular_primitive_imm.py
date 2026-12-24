@@ -75,7 +75,7 @@ def _build_Lk_band_gpu(
     mean_mask: Array,
     p: int,
 ) -> Array:
-    r"""Build `$L_k$` in banded storage for the Pallas backend.
+    r"""Build `$L_k$` in banded storage for the banded backend.
 
     Same operator as :func:`_build_Lk_dense_gpu`
     (`$L_k = A_{\mathrm{base}} - (m^2/r^2 + k_z^2) I$`), assembled
@@ -136,7 +136,7 @@ def _hk_bands(
     setup-checked build, the adaptive ``dt_max`` pre-check and the
     jitted ``set_dt`` rebuild (:func:`.annular._build_dt_leaves`), the
     half-width read back from the factored `$L_k$` -- for the legacy
-    group; Pallas backend only.
+    group; banded backend only.
     """
     kz2_s = fourier_.kz2[0, ..., None]
     # The (solvent) viscosity ``derived_params.nu``: 1/re unless the
