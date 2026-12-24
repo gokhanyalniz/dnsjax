@@ -29,7 +29,7 @@ single-device suite (``test_banded_solver.py``) structurally cannot:
    layouts.
 
 On CPU the solve takes the pure-JAX local sweep (the reference path);
-kernel numerics are pinned single-device by the interpret tests.  The
+the kernels' numerics are ``test_banded_kernels.py``'s.  The
 ``mpirun``-based guards for the same class are the ``*-mpi-pad``
 entries of ``test_random_smoke.py`` and ``test_laminar_smoke.py``
 ``--np`` variants.  The body's dispatch (``solvers._kernel``)
