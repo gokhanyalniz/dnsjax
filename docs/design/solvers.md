@@ -34,8 +34,7 @@ the kernel gives one mode each, so a tile holds a multiple of 128 modes,
 its mode and loads each factor entry once for both, as Triton's kernel does at
 that tile. Every row is loaded and stored under one layout, so a lane reads
 back only what it wrote, and the four barriers per row that Mosaic inserts by
-itself order nothing; they are switched off. The kernel takes whole factors
-only.
+itself order nothing; they are switched off.
 
 ## The kernel's mode tile
 
@@ -166,7 +165,7 @@ With the in-place sweep below, the trimmed factors take the estimate of
 Poiseuille flow at `1280 x 385 x 384`, and from 68.3 to 51.2 GiB for the pipe
 at 1280 axial, 192 radial and 384 azimuthal points.
 
-The kernel path stores the factors whole. The kernel reads trimmed ones too
+The kernel path stores the factors whole. Both kernels read trimmed ones too
 (`solvers._TRIM_KERNEL_FACTORS`), at the price of four loops for two, and
 `lab/scripts/performance/kernel_ab.py` measures both. Compiled for an NVIDIA
 H100, trimmed factors take 30 to 37 % off the step's arguments and leave its

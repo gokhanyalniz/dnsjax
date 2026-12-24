@@ -20,7 +20,7 @@ the others are timed against::
 An arm is a kernel (``triton``, ``mosaic``, or ``pallas``, the reference in
 ``_pallas_reference.py``, which needs JAX 0.12.1) and, colon-separated, what
 differs from its defaults: ``KZxKX``, the tile; ``wN``, Triton's warps per
-program; ``trimmed``, Triton's factors without the structural zeros
+program; ``trimmed``, the factors without the structural zeros
 (``dnsjax.solvers._TRIM_KERNEL_FACTORS``); ``barriers``, Mosaic with the
 barriers it inserts by itself (``dnsjax.banded_mosaic.AUTO_BARRIERS``).  A
 warp has 32 lanes and a Mosaic program four warps, so a program's lanes
@@ -138,7 +138,7 @@ def parse_arm(name: str) -> Arm:
         raise SystemExit(f"{name}: no kernel {kernel!r}, only {list(TILES)}")
     chosen: dict = {"tile": TILES[kernel]}
     for part in rest:
-        if part == "trimmed" and kernel == "triton":
+        if part == "trimmed" and kernel != "pallas":
             chosen["trimmed"] = True
         elif part == "barriers" and kernel == "mosaic":
             chosen["barriers"] = True

@@ -22,10 +22,16 @@ layout, whose map from lanes to elements is the same in both directions.
 So a lane reads back only what it wrote itself, which a GPU keeps in
 order without a barrier.
 
-Trimmed factors are not implemented here.
+**Trimmed factors** are Triton's (:mod:`dnsjax.banded_triton`): each loop
+over the rows is then two, one per array, and the window of `$p$` rows
+passes from one to the next.  Whole factors take the one loop.  An array
+without rows, such as the pipe's ``U_end``, is not passed to the kernel.
 """
 
 from __future__ import annotations
+
+import functools
+from collections.abc import Callable
 
 import jax
 from jax import Array, lax
@@ -44,21 +50,24 @@ def sweep(
     tile: tuple[int, int],
     transpose: bool,
 ) -> Array:
-    """As :func:`dnsjax.banded_triton.sweep`, for whole factors only.
+    """As :func:`dnsjax.banded_triton.sweep`.
 
     *tile* holds a multiple of 128 modes.
     """
-    if len(factors) != 2:
-        raise NotImplementedError("the Mosaic kernel takes whole factors only")
-    L, U = factors
-    F, N, p = L.shape[:3]
-    C = b.shape[axis]
+    L, U, *ends = factors
+    F, p = L.shape[0], (ends or factors)[0].shape[2]
+    q_l, q_u = L.shape[2], U.shape[2] - 1
+    n_l, n_u = (end.shape[1] for end in ends) if ends else (0, 0)
+    N, C = b.shape[1 - axis], b.shape[axis]
     k, nkz, nkx = b.shape[2:]
     m0, m1 = tile
     one = pg.Layout.WG_STRIDED((m0, m1), vec_size=1)
     columns = pg.Layout.WG_STRIDED((k, m0, m1), vec_size=1)
 
-    def body(l_ref, u_ref, b_ref, x_ref):
+    def body(l_ref, u_ref, *refs):
+        *end_refs, b_ref, x_ref = refs
+        l_end = end_refs.pop(0) if n_l else None
+        u_end = end_refs.pop(0) if n_u else None
         c, kz, kx = (lax.axis_index(name) for name in ("c", "kz", "kx"))
         f = c if F == C else c % F
         zeros = (jnp.zeros((k, m0, m1), b.dtype),) * p
@@ -78,43 +87,70 @@ def sweep(
         def store(i, value):
             pg.store(row(x_ref, i), value, optimized=False)
 
+        # Each factor by its arrays, ascending: the array, its rows' reach
+        # off the diagonal, the row of b that its first one is, its rows.
+        lower = ((l_ref, q_l, 0, N - n_l), (l_end, p, N - n_l, n_l))
+        upper = ((u_end, p, 0, n_u), (u_ref, q_u, n_u, N - n_u))
+
+        def loop(
+            solve_row: Callable, parts: tuple[tuple, ...], descending: bool
+        ) -> None:
+            """Solve every row, the window *w* carried from row to row."""
+
+            def step(part, t, w):
+                ref, q, first, rows = part
+                i = rows - 1 - t if descending else t
+                at = first + i if first else i
+                return solve_row(at, w, q, functools.partial(entry, ref, i))
+
+            w = zeros
+            for part in reversed(parts) if descending else parts:
+                if part[-1]:
+                    w = lax.fori_loop(
+                        0, part[-1], functools.partial(step, part), w
+                    )
+
         # L y = b, w[d] being y at row i - p + d; then U x = y, w[d] being
         # x at row i + 1 + d.
-        def down(i, w):
+        def down(i, w, q, a):
             y = load(b_ref, i)
-            for d in range(p):
-                y = y - entry(l_ref, i, d) * w[d]
+            for d in range(q):
+                y = y - a(d) * w[p - q + d]
             store(i, y)
             return (*w[1:], y)
 
-        def up(t, w):
-            i = N - 1 - t
+        def up(i, w, q, a):
             x = load(x_ref, i)
-            for d in range(p):
-                x = x - entry(u_ref, i, d + 1) * w[d]
-            x = x * entry(u_ref, i, 0)
+            for d in range(q):
+                x = x - a(d + 1) * w[d]
+            x = x * a(0)
             store(i, x)
             return (x, *w[:-1])
 
         # U^T z = b, then L^T x = z, w[t] being what the rows solved so far
         # add to the row t further on.
-        def down_t(i, w):
-            z = (load(b_ref, i) + w[0]) * entry(u_ref, i, 0)
+        def down_t(i, w, q, a):
+            z = (load(b_ref, i) + w[0]) * a(0)
             store(i, z)
             w = (*w[1:], zeros[0])
-            return tuple(w[t] - entry(u_ref, i, t + 1) * z for t in range(p))
+            return tuple(
+                w[t] - a(t + 1) * z if t < q else w[t] for t in range(p)
+            )
 
-        def up_t(t_, w):
-            i = N - 1 - t_
+        def up_t(i, w, q, a):
             x = load(x_ref, i) + w[0]
             store(i, x)
             w = (*w[1:], zeros[0])
             return tuple(
-                w[t] - entry(l_ref, i, p - 1 - t) * x for t in range(p)
+                w[t] - a(q - 1 - t) * x if t < q else w[t] for t in range(p)
             )
 
-        lax.fori_loop(0, N, down_t if transpose else down, zeros)
-        lax.fori_loop(0, N, up_t if transpose else up, zeros)
+        if transpose:
+            loop(down_t, upper, descending=False)
+            loop(up_t, lower, descending=True)
+        else:
+            loop(down, lower, descending=False)
+            loop(up, upper, descending=True)
 
     return pg.kernel(
         body,
@@ -124,4 +160,4 @@ def sweep(
         compiler_params=pg.CompilerParams(
             unsafe_no_auto_barriers=not AUTO_BARRIERS
         ),
-    )(L, U, b)
+    )(L, U, *(end for end in ends if end.size), b)

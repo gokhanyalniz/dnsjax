@@ -14,8 +14,8 @@ rates `$A'$` and `$b'$`,
     The kernel alone against the dense solve, both ways (`$A$` and `$A^T$`):
     half-bandwidths 1, 3 and 8, one and two columns, one operator, one per
     right-hand side and one per several, either component axis, whole and
-    trimmed factors; in single precision too, the type of the result
-    asserted.
+    trimmed factors, `$U$` without wide rows (the pipe's) among them; in
+    single precision too, the type of the result asserted.
 ``solve``
     :meth:`~dnsjax.solvers.PerModeBandedOperator.solve` on a mode
     plane that no tile divides, a system of its own in every mode, real and
@@ -116,9 +116,8 @@ def check_sweep(kernel: str) -> None:
         (8, 2, (6, 3), None),
         (8, 2, (3, 3), solvers._BandTrim(5, 4, 4, 5)),
         (3, 2, (4, 2), solvers._BandTrim(1, 3, 2, 2)),
+        (8, 2, (2, 2), solvers._BandTrim(5, 4, 4, 0)),
     ):
-        if trim is not None and kernel == "mosaic":
-            continue  # it takes whole factors only
         # Trimmed, the interior rows reach less far than the end ones.
         L = 0.2 * rng.normal(size=(F, n, p, z, x))
         U = 0.2 * rng.normal(size=(F, n, p + 1, z, x))
