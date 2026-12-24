@@ -111,7 +111,8 @@ def solvent_viscosity(params) -> float:
     return params.phys.beta / params.phys.re
 
 
-def _rehydrate(sections: dict) -> None:
+def rehydrate(sections: dict) -> None:
+    """``FlowSpec.rehydrate`` of both sPTT flows: the wedge and ``re``."""
     wedge_rehydrate(sections)
     phys = sections.setdefault("phys", {})
     wi, el = phys.get("wi"), phys.get("el")
@@ -147,7 +148,7 @@ SPEC = FlowSpec(
     grid_type_default=_grid_default,
     derive=_derive,
     validate=_validate,
-    rehydrate=_rehydrate,
+    rehydrate=rehydrate,
     viscosity=solvent_viscosity,
     component_parity=COMPONENT_PARITY,
     positive_stats=POSITIVE_STATS,

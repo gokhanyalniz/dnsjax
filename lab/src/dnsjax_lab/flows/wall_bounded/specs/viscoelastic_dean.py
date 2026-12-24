@@ -19,12 +19,12 @@ from dnsjax.flows.wall_bounded.specs._family import (
     DEFERRED_TILT,
     cyl_annular_fields,
     wall_fields,
-    wedge_rehydrate,
 )
 from dnsjax_lab.flows.wall_bounded.specs.viscoelastic_pipe import (
     COMPONENT_PARITY,
     COMPONENTS,
     POSITIVE_STATS,
+    rehydrate,
     solvent_viscosity,
 )
 
@@ -43,14 +43,6 @@ def _derive(params, derived, user_set) -> None:
     derived.volume_fac = (r2**2 - r1**2) / 2  # int_{r1}^{r2} r dr
     # Re := Wi/El, derived as in the viscoelastic-pipe spec.
     params.phys.re = params.phys.wi / params.phys.el
-
-
-def _rehydrate(sections: dict) -> None:
-    wedge_rehydrate(sections)
-    phys = sections.setdefault("phys", {})
-    wi, el = phys.get("wi"), phys.get("el")
-    if wi is not None and el is not None:
-        phys["re"] = wi / el
 
 
 SPEC = FlowSpec(
@@ -78,7 +70,7 @@ SPEC = FlowSpec(
     deferred=(DEFERRED_TILT, DEFERRED_MEAN_FLOW, DEFERRED_LOWRES_PRESSURE),
     grid_type_default="cgl",
     derive=_derive,
-    rehydrate=_rehydrate,
+    rehydrate=rehydrate,
     viscosity=solvent_viscosity,
     component_parity=COMPONENT_PARITY,
     positive_stats=POSITIVE_STATS,

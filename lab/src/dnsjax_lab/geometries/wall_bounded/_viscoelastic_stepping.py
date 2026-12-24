@@ -46,6 +46,7 @@ member                           what it owns
                                  profile
 ``add_mean_body_force``          the mean-mode force `$-\Pi$`
 ``zero_hc_wall_rows``            the `$\nabla^2 c = 0$` RHS rows
+``set_hc_wall_rows``             stores the narrow BC rows as leaves
 ``hc_wall_rows``                 ``((row index, narrow BC row), ...)``
 ``hc_spin_bases``                the per-spin `$A_{\mathrm{base}}$`
                                  (parity-selected, banded or dense)
@@ -74,6 +75,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+import jax
+import numpy as np
 from jax import Array, lax
 from jax import numpy as jnp
 
@@ -86,6 +89,7 @@ from dnsjax.geometries.wall_bounded._base import (
 from dnsjax.measurements import get_cfl
 from dnsjax.operators import phys_to_spec_2d, spec_to_phys_2d
 from dnsjax.parameters import params
+from dnsjax.sharding import sharding
 from dnsjax.solvers import (
     DenseJAXSolver,
     PerModeBandedPallasOperator,
@@ -97,6 +101,7 @@ from dnsjax.solvers import (
 )
 from dnsjax_lab.geometries.wall_bounded._viscoelastic_common import (
     N_VE_COMPONENTS,
+    TENSOR_SPIN,
     combined_norm,
     conformation_coupling_core,
     div_c_assemble,
@@ -197,6 +202,41 @@ def _build_Hc_band_gpu(
         shift = meff2 * inv_r2[idx] + kz2  # (Nm, Nkz, 1)
         walls.append((idx, band_w - shift * e))
     return _assemble_banded_operator(band_base, -c * kappa, diag, walls)
+
+
+def init_conformation(flow_: ViscoelasticFlow, fourier_: Fourier) -> None:
+    r"""Set a new flow's conformation leaves, once its velocity is built.
+
+    The end of each geometry's ``__post_init__``: ``tensor_spin``,
+    `$1/r$` on the padded wall-normal grid and ``Hc_op``.  At
+    `$\kappa = 0$` the conformation's transport is hyperbolic, without
+    diffusion or a wall condition, and ``Hc_op`` stays ``None``.
+    Otherwise the geometry stores its narrow Laplacian wall rows
+    (``flow.set_hc_wall_rows``) and the operator is factored at
+    ``flow.dt``.  With ``step.adaptive`` the no-pivot factorization is
+    first checked at ``dt_max``, where the Helmholtz diagonal is least
+    dominant: the rebuilds at `$\Delta t \le$` ``dt_max`` then skip the
+    check (:func:`solvers._factor_pallas_operator`), as for the velocity
+    `$H_k$`.
+    """
+    flow_.tensor_spin = jax.device_put(
+        jnp.asarray(TENSOR_SPIN, dtype=sharding.float_type),
+        sharding.no_shard,
+    )
+    ny = params.res.ny
+    inv_r = np.zeros((ny + sharding.ny_y_pad, 1, 1), sharding.float_type)
+    inv_r[:ny, 0, 0] = np.asarray(flow_.inv_r)
+    flow_.inv_r_padded = sharding.distribute(inv_r, sharding.no_shard)
+
+    flow_.Hc_op = None
+    if params.phys.kappa == 0:
+        return
+    flow_.set_hc_wall_rows()
+    if params.step.adaptive and params.solver.backend == "pallas":
+        _build_hc_operator(
+            params.step.dt_max, fourier_, flow_, label="Hc(dt_max)"
+        )
+    flow_.Hc_op = _build_hc_operator(flow_.dt, fourier_, flow_, label="Hc")
 
 
 def _build_hc_operator(

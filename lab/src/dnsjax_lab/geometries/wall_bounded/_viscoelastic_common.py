@@ -282,6 +282,21 @@ def solve_ptt_f(g: np.ndarray) -> np.ndarray:
     return f
 
 
+def sheared_equilibrium(
+    wis: np.ndarray, eps: float
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""The sPTT conformation in equilibrium with a steady shear.
+
+    *wis* is `$\mathrm{Wi}\,S$`, `$S$` the only nonzero velocity gradient.
+    Returns the shear component `$x = \mathrm{Wi}\,S/f$`
+    (:func:`solve_ptt_f`) and the normal one along the flow,
+    `$1 + 2x^2$`; the other normal components are 1 and the rest zero.
+    NumPy, build-time.
+    """
+    x = wis / solve_ptt_f(2.0 * eps * wis**2)
+    return x, 1.0 + 2.0 * x**2
+
+
 # ── Narrow (banded-storage-fitting) Laplacian BC wall row ───────────
 
 

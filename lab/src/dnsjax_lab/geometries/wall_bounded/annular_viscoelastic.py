@@ -82,11 +82,10 @@ from dnsjax_lab.geometries.wall_bounded._annular_forced import (
     annular_forced_laminar_u_theta,
 )
 from dnsjax_lab.geometries.wall_bounded._viscoelastic_common import (
-    TENSOR_SPIN,
     from_spin_basis,
     get_norm2_conformation,  # noqa: F401 -- re-exported for the flow
     narrow_abase_wall_row,
-    solve_ptt_f,
+    sheared_equilibrium,
     spin_to_phys_combos,  # noqa: F401 -- re-exported (test_cnab2)
     to_spin_basis,
 )
@@ -99,11 +98,11 @@ from dnsjax_lab.geometries.wall_bounded._viscoelastic_common import (
 from dnsjax_lab.geometries.wall_bounded._viscoelastic_stepping import (
     _build_Hc_band_gpu,  # noqa: F401
     _build_Hc_dense_gpu,  # noqa: F401
-    _build_hc_operator,
     _div_c,  # noqa: F401
     _get_rhs,  # noqa: F401
     _l_bf,  # noqa: F401
     _tensor_laplacian_spin,  # noqa: F401
+    init_conformation,
 )
 from dnsjax_lab.geometries.wall_bounded._viscoelastic_stepping import (
     build_viscoelastic_stepper as _build_stepper,
@@ -150,10 +149,7 @@ def viscoelastic_laminar_profiles(
         annular_forced_laminar_u_theta(jnp.asarray(rs_np), r1, r2, r1 + r2)
     )
     shear = np.asarray(D1) @ u_theta - u_theta / rs_np
-    wis = wi * shear
-    f = solve_ptt_f(2.0 * eps * wis**2)
-    x = wis / f  # c_r_theta
-    c_thth = 1.0 + 2.0 * x**2  # c_theta_theta
+    c_rth, c_thth = sheared_equilibrium(wi * shear, eps)
     zeros = np.zeros_like(rs_np, dtype=np.complex128)
     ones = np.ones_like(rs_np, dtype=np.complex128)
     return np.stack(
@@ -166,7 +162,7 @@ def viscoelastic_laminar_profiles(
             zeros,  # c_theta_z
             ones,  # c_rr
             c_thth,  # c_theta_theta
-            x,  # c_r_theta
+            c_rth,  # c_r_theta
         ]
     ).astype(np.complex128)
 
@@ -236,55 +232,17 @@ class ViscoelasticAnnularFlow(AnnularFlow):
     def __post_init__(self) -> None:
         # Build velocity grid / FD matrices / 2x2 IMM (nu = beta/re).
         super().__post_init__()
+        init_conformation(self, fourier)
 
-        self.tensor_spin = jax.device_put(
-            jnp.asarray(TENSOR_SPIN, dtype=sharding.float_type),
-            sharding.no_shard,
-        )
+    # ── Adapter surface (see ``_viscoelastic_stepping``) ────────────
 
-        Nr = params.res.ny
-        ny_phys = Nr + sharding.ny_y_pad
-        inv_r_pad = np.zeros(ny_phys, dtype=sharding.float_type)
-        inv_r_pad[:Nr] = np.asarray(self.inv_r)
-        self.inv_r_padded = sharding.distribute(
-            inv_r_pad.reshape(ny_phys, 1, 1), sharding.no_shard
-        )
-
-        kappa = params.phys.kappa
-        if kappa == 0:
-            # Hyperbolic conformation transport: no diffusion, no wall BC.
-            self.Hc_op = None
-            return
-
-        self._build_conformation_operator()
-
-    def _build_conformation_operator(self) -> None:
-        r"""Build the stacked 6-component `$H_c$` Crank-Nicolson operator.
-
-        Stores the narrow Laplacian BC wall rows as the ``hc_narrow0`` /
-        ``hc_narrowN`` leaves (their field comment says why), optionally
-        pre-checks the no-pivot LU at ``dt_max`` (``step.adaptive``; the
-        velocity `$H_k$` analogue), and delegates the
-        assembly/factorization to
-        :func:`._viscoelastic_stepping._build_hc_operator`.
-        """
-        # Full narrow Laplacian BC wall rows (JAX-free build).
+    def set_hc_wall_rows(self) -> None:
+        r"""Store the two narrow `$\nabla^2 c = 0$` wall rows (host build)."""
         row0_np, rowN_np = _narrow_abase_wall_rows(
             np.asarray(self.rs), np.asarray(self.D1.dense), params.res.fd_order
         )
         self.hc_narrow0 = sharding.distribute(row0_np, sharding.no_shard)
         self.hc_narrowN = sharding.distribute(rowN_np, sharding.no_shard)
-
-        if params.step.adaptive and params.solver.backend == "pallas":
-            # Verify the no-pivot LU where the Helmholtz diagonal is
-            # least dominant; adaptive rebuilds at dt <= dt_max then
-            # skip the check (solvers._factor_pallas_operator).
-            _build_hc_operator(
-                params.step.dt_max, fourier, self, label="Hc(dt_max)"
-            )
-        self.Hc_op = _build_hc_operator(self.dt, fourier, self, label="Hc")
-
-    # ── Adapter surface (see ``_viscoelastic_stepping``) ────────────
 
     def rhs_radial_derivatives(
         self,

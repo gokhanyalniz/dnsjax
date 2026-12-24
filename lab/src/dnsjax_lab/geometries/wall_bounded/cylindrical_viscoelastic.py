@@ -99,7 +99,6 @@ Measurements and rejected alternatives: ``lab/docs/design/viscoelastic.md``.
 """
 
 from dataclasses import dataclass, field
-from typing import ClassVar
 
 import jax
 import numpy as np
@@ -107,7 +106,6 @@ from jax import Array
 from jax import numpy as jnp
 
 from dnsjax.geometries.wall_bounded.cylindrical import (
-    CFL_NAMES,
     CylindricalFlow,
     Fourier,
     _imm_iteration,
@@ -134,7 +132,7 @@ from dnsjax_lab.geometries.wall_bounded._viscoelastic_common import (
     from_spin_basis,
     get_norm2_conformation,  # noqa: F401 -- re-exported for the flow
     narrow_abase_wall_row,
-    solve_ptt_f,
+    sheared_equilibrium,
     spin_to_phys_combos,  # noqa: F401 -- re-exported (test_cnab2)
     to_spin_basis,  # noqa: F401 -- re-exported (the spin map)
 )
@@ -147,11 +145,11 @@ from dnsjax_lab.geometries.wall_bounded._viscoelastic_common import (
 from dnsjax_lab.geometries.wall_bounded._viscoelastic_stepping import (
     _build_Hc_band_gpu,  # noqa: F401
     _build_Hc_dense_gpu,  # noqa: F401
-    _build_hc_operator,
     _div_c,  # noqa: F401
     _get_rhs,  # noqa: F401
     _l_bf,  # noqa: F401
     _tensor_laplacian_spin,  # noqa: F401
+    init_conformation,
 )
 from dnsjax_lab.geometries.wall_bounded._viscoelastic_stepping import (
     build_viscoelastic_stepper as _build_stepper,
@@ -235,10 +233,7 @@ def viscoelastic_laminar_profiles(
     rs_np = np.asarray(rs)
     u_z = 1.0 - rs_np**2
     shear = np.asarray(D1_even) @ u_z
-    wis = wi * shear
-    f = solve_ptt_f(2.0 * eps * wis**2)
-    x = wis / f  # c_rz
-    c_zz = 1.0 + 2.0 * x**2
+    c_rz, c_zz = sheared_equilibrium(wi * shear, eps)
     zeros = np.zeros_like(rs_np, dtype=np.complex128)
     ones = np.ones_like(rs_np, dtype=np.complex128)
     return np.stack(
@@ -247,7 +242,7 @@ def viscoelastic_laminar_profiles(
             zeros,  # u_r
             zeros,  # u_theta
             c_zz,  # c_zz
-            x,  # c_rz
+            c_rz,  # c_rz
             zeros,  # c_theta_z
             ones,  # c_rr
             ones,  # c_theta_theta
@@ -303,10 +298,6 @@ class ViscoelasticCylindricalFlow(CylindricalFlow):
     which also zeros the base flow (total-field integration).
     """
 
-    #: CFL column labels (a ``ClassVar``; why: the adapter table of
-    #: :mod:`._viscoelastic_stepping`).
-    cfl_names: ClassVar[tuple[str, str, str]] = CFL_NAMES
-
     tensor_spin: Array = field(init=False)
     inv_r_padded: Array = field(init=False)
     force_z: Array = field(init=False)
@@ -320,46 +311,22 @@ class ViscoelasticCylindricalFlow(CylindricalFlow):
     def __post_init__(self) -> None:
         # Build velocity grid / FD matrices / 1x1 IMM (nu = beta/re).
         super().__post_init__()
-
-        self.tensor_spin = jax.device_put(
-            jnp.asarray(TENSOR_SPIN, dtype=sharding.float_type),
-            sharding.no_shard,
-        )
-
         # Mean-mode axial body force; the flow subclass overwrites it.
         self.force_z = jnp.zeros(
             params.res.ny,
             dtype=sharding.float_type,
             out_sharding=sharding.no_shard,
         )
+        init_conformation(self, fourier)
 
-        Nr = params.res.ny
-        ny_phys = Nr + sharding.ny_y_pad
-        inv_r_pad = np.zeros(ny_phys, dtype=sharding.float_type)
-        inv_r_pad[:Nr] = np.asarray(self.inv_r)
-        self.inv_r_padded = sharding.distribute(
-            inv_r_pad.reshape(ny_phys, 1, 1), sharding.no_shard
-        )
+    # ── Adapter surface (see ``_viscoelastic_stepping``) ────────────
 
-        if params.phys.kappa == 0:
-            # Hyperbolic conformation transport: no diffusion, no wall BC.
-            self.Hc_op = None
-            return
+    def set_hc_wall_rows(self) -> None:
+        r"""Store the narrow `$\nabla^2 c = 0$` wall row (host build).
 
-        self._build_conformation_operator()
-
-    def _build_conformation_operator(self) -> None:
-        r"""Build the stacked 6-component `$H_c$` Crank-Nicolson operator.
-
-        Stores the narrow Laplacian BC wall row as the ``hc_narrowN``
-        leaf (its field comment says why), optionally pre-checks the
-        no-pivot LU at ``dt_max`` (``step.adaptive``; the velocity
-        `$H_k$` analogue), and delegates the assembly/factorization to
-        :func:`._viscoelastic_stepping._build_hc_operator`.
-
-        The wall row is one-sided at `$r = 1$`, so its `$D_2$` stencil
-        never reaches the axis and the row is parity-independent -- it
-        is built from the even-parity `$D_1$` and used for both bands.
+        One-sided at `$r = 1$`, its `$D_2$` stencil never reaches the
+        axis, so the row is parity-independent: it is built from the
+        even-parity `$D_1$` and used for both bands.
         """
         rs_np = np.asarray(self.rs)
         D1_even = parity_d1_even(rs_np, params.res.fd_order)
@@ -367,17 +334,6 @@ class ViscoelasticCylindricalFlow(CylindricalFlow):
             rs_np, D1_even, params.res.fd_order, inner=False
         )
         self.hc_narrowN = sharding.distribute(rowN_np, sharding.no_shard)
-
-        if params.step.adaptive and params.solver.backend == "pallas":
-            # Verify the no-pivot LU where the Helmholtz diagonal is
-            # least dominant; adaptive rebuilds at dt <= dt_max then
-            # skip the check (solvers._factor_pallas_operator).
-            _build_hc_operator(
-                params.step.dt_max, fourier, self, label="Hc(dt_max)"
-            )
-        self.Hc_op = _build_hc_operator(self.dt, fourier, self, label="Hc")
-
-    # ── Adapter surface (see ``_viscoelastic_stepping``) ────────────
 
     def rhs_radial_derivatives(
         self,
