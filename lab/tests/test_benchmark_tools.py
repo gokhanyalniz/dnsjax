@@ -20,9 +20,10 @@ runs and nothing is timed:
    and a derivative must match its central difference.
 6. **``snapshot_holes``**: an archive whose JSON members lie in a hole is
    still scanned, and says which.
-7. **``kernel_ab``**: what an arm's name sets, and each kernel's fastest
-   arm in a table, among those timed on every solve.  **``gpu_run``**: the
-   memory line, from samples, as ``node_benchmark`` reads it.
+7. **``kernel_ab``**: what an arm's name sets, each kernel's fastest
+   arm in a table, among those timed on every solve, and how far apart
+   round-off can leave two arms' steps.  **``gpu_run``**: the memory line,
+   from samples, as ``node_benchmark`` reads it.
    **``banded_solve_profile``**: a pipe pass counts both its ``Hk``
    batches; it imports JAX, hence after the others.
 8. **``banded_solve_profile --cpu-smoke``** runs to its end in a process
@@ -378,6 +379,13 @@ def test_kernel_scripts() -> None:
         best = kernel_ab.pick(path)
         assert list(best) == ["best", "slow", "other"], best
         assert best["other"] == "other:y", best
+
+    # A step is as right as its solves, but for what an iteration more or
+    # less of a corrector that stops at a tolerance changes.
+    pinned = kernel_ab.step_limit(1e-11, 1, 1e-5)
+    assert 1e-13 <= pinned < 1e-7, pinned
+    free = kernel_ab.step_limit(1e-11, 0, 1e-5)
+    assert 1e-5 < free < 1e-3, free
 
     held = iter([[1, 5 * GIB], [2, 9 * GIB], [3, 4 * GIB], None])
     sampler = gpu_run.Sampler(0.1, lambda: next(held))

@@ -7,7 +7,9 @@ the solver's kernels are timed against.
 
 :func:`sweep` has the solver's interface
 (:func:`dnsjax.banded_triton.sweep`).  The kernel's grid is the mode tiles
-alone, and ``jax.vmap`` maps it over the components.
+alone, and ``jax.vmap`` maps it over the components.  Mapping the kernel alone
+leaves the component axis where the solver has it; mapping the split into real
+columns with it would move that axis to the front and back in every solve.
 """
 
 from __future__ import annotations

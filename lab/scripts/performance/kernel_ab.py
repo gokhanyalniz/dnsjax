@@ -40,13 +40,16 @@ Per arm, for ``Lk_op`` and ``Hk_op``:
 
 and, without ``--solve-only``, for the whole step from a random
 perturbation: the time per step, the compiled program's memory, and the
-difference between the final states.
+difference between the final states.  An arm whose state is further from the
+reference's than :func:`step_limit` is wrong too.  An arm that raises, such as
+one that does not fit the card, is reported, and the next one goes on.
 
 **Timing.**  Each arm is timed against the reference in ``--pairs``
 alternating pairs whose order flips from one to the next, each sample at
-least ``--sample-ms`` long.  The ratio arm / reference is the median over
-the pairs, with its range.  Only the reference and one arm are on the card
-at a time.
+least ``--sample-ms`` long: its calls are queued, and only the last is waited
+for, so that the launches overlap the work.  The ratio arm / reference is the
+median over the pairs, with its range.  The card holds the whole factors that
+every arm is built from, the reference and one arm at a time.
 
 ``--csv FILE`` appends a row per arm and quantity.  ``--on-cpu`` executes the
 kernels' own source on the CPU instead (``tests/_gpu_kernels.py``): it checks
@@ -220,27 +223,48 @@ def operator(pairs: list[tuple], arm: Arm) -> object:
     return solvers._pack_banded_factors(pairs, trim)
 
 
+def step_limit(
+    tol: float, iterations: int, corrector_tolerance: float
+) -> float:
+    """How far apart round-off can leave two arms' states after the steps.
+
+    *tol* is the limit of one solve.  A corrector without a fixed count of
+    *iterations* (0) stops at *corrector_tolerance*: a rounding error can
+    cost it an iteration, which moves the state by about as much.
+    """
+    return 100 * tol + (0 if iterations else 10 * corrector_tolerance)
+
+
+def queued(fn: Callable[[], object], calls: int) -> float:
+    """Seconds per call of *calls* calls, the last one waited for."""
+    import jax
+
+    start = time.perf_counter()
+    for _ in range(calls):
+        last = fn()
+    jax.block_until_ready(last)
+    return (time.perf_counter() - start) / calls
+
+
 def paired(
-    reference: Callable[[], None],
-    arm: Callable[[], None],
+    reference: Callable[[], object],
+    arm: Callable[[], object],
     pairs: int,
     sample_ms: float,
 ) -> tuple[float, float, list[float]]:
-    """Median seconds of the arm and the reference, and the pairs' ratios."""
+    """Median seconds of the arm and the reference, and the pairs' ratios.
+
+    Both return the arrays that they compute, without waiting for them.
+    """
     arms = (reference, arm)
     for fn in arms * 2:
-        fn()
-    start = time.perf_counter()
-    reference()
-    once = time.perf_counter() - start
+        queued(fn, 1)
+    once = queued(reference, 1)
     inner = max(1, math.ceil(1e-3 * sample_ms / once))
     times: tuple[list[float], list[float]] = ([], [])
     for pair in range(pairs):
         for which in (0, 1) if pair % 2 else (1, 0):
-            start = time.perf_counter()
-            for _ in range(inner):
-                arms[which]()
-            times[which].append((time.perf_counter() - start) / inner)
+            times[which].append(queued(arms[which], inner))
     ratios = [a / r for r, a in zip(*times, strict=True)]
     return statistics.median(times[1]), statistics.median(times[0]), ratios
 
@@ -349,6 +373,8 @@ def main() -> int:
         name: plain_factors(getattr(flow, name), plane)
         for name in ("Lk_op", "Hk_op")
     }
+    # Every arm stores its own: these would only take room on the card.
+    flow.Lk_op = flow.Hk_op = None
     common = {
         "device": jax.devices()[0].device_kind,
         "jax": jax.__version__,
@@ -398,69 +424,81 @@ def main() -> int:
                 .compile()
             )
         size = sum(a.nbytes for a in jax.tree.leaves(op)) / 2**20
-        return lambda: jax.block_until_ready(solve(op, b)), size
+        return lambda: solve(op, b), size
 
     def difference(a: object, b: object) -> float:
         worst = float(jnp.max(jnp.abs(a - b)) / jnp.max(jnp.abs(b)))
         return worst if math.isfinite(worst) else math.inf
 
     wrong: set[Arm] = set()
+
+    def failed(quantity: str, arm: Arm, err: Exception) -> None:
+        said = f"{type(err).__name__}: {err}".splitlines()[0][:200]
+        record(quantity=quantity, arm=arm.name, status=said)
+        print(f"{quantity} {arm.name}: FAILED, {said}", flush=True)
+        wrong.add(arm)
+
+    def solved(name: str, arm: Arm, b: object, want: object) -> dict:
+        """Check and time one arm's solve; its row of the table.
+
+        An arm's factors are freed on return, the reference's excepted.
+        """
+        fn, size = solver(arm, name, b)
+        error = difference(fn(), want)
+        if args.check:
+            first = jnp.swapaxes(b, 0, 1)
+            other, _ = solver(arm, name, first, axis=0)
+            error = max(
+                error,
+                *(difference(fn(), want) for _ in range(args.check)),
+                *(
+                    difference(jnp.swapaxes(other(), 0, 1), want)
+                    for _ in range(args.check)
+                ),
+            )
+        row = {"error": error, "factor_mib": size, "status": "ok"}
+        if error > tol:
+            row["status"] = "wrong"
+            wrong.add(arm)
+            print(f"{name} {arm.name}: WRONG by {error:.1e}", flush=True)
+        elif args.check:
+            print(f"{name} {arm.name}: right to {error:.1e}", flush=True)
+        elif arm is reference:
+            run[arm] = fn
+            row["ratio"] = 1.0
+            print(f"{name} {arm.name}: right to {error:.1e}", flush=True)
+        elif reference in run:
+            ms, ref, ratios = paired(
+                run[reference], fn, args.pairs, args.sample_ms
+            )
+            row |= {
+                "ms": 1e3 * ms,
+                "reference_ms": 1e3 * ref,
+                "ratio": statistics.median(ratios),
+                "ratio_min": min(ratios),
+                "ratio_max": max(ratios),
+            }
+            print(
+                f"{name} {arm.name}: {1e3 * ms:.3f} ms against "
+                f"{1e3 * ref:.3f}, ratio {row['ratio']:.3f} "
+                f"({min(ratios):.3f} to {max(ratios):.3f}), right to "
+                f"{error:.1e}, factors {size:.1f} MiB",
+                flush=True,
+            )
+        return row
+
     for name in ("Lk_op", "Hk_op"):
         b, want = right_hand_side(name)
-        run = {}
+        run: dict[Arm, Callable] = {}
         for arm in (reference, *others):
-            row = {"quantity": name, "arm": arm.name}
             try:
-                fn, size = solver(arm, name, b)
-                row["error"] = difference(fn(), want)
-                if args.check:
-                    first = jnp.swapaxes(b, 0, 1)
-                    other, _ = solver(arm, name, first, axis=0)
-                    row["error"] = max(
-                        row["error"],
-                        *(difference(fn(), want) for _ in range(args.check)),
-                        *(
-                            difference(jnp.swapaxes(other(), 0, 1), want)
-                            for _ in range(args.check)
-                        ),
-                    )
+                row = solved(name, arm, b, want)
             except Exception as err:  # noqa: BLE001 - reported, and counted
-                said = f"{type(err).__name__}: {err}".splitlines()[0][:200]
-                record(**row, status=said)
-                print(f"{name} {arm.name}: FAILED, {said}", flush=True)
-                wrong.add(arm)
-                continue
-            row |= {"factor_mib": size, "status": "ok"}
-            if row["error"] > tol:
-                row["status"] = "wrong"
-                wrong.add(arm)
-                print(f"{name} {arm.name}: WRONG by {row['error']:.1e}")
-            elif args.check:
-                print(f"{name} {arm.name}: right to {row['error']:.1e}")
-            elif arm is reference:
-                run[arm] = fn
-                row["ratio"] = 1.0
-                print(f"{name} {arm.name}: right to {row['error']:.1e}")
-            elif reference in run:
-                ms, ref, ratios = paired(
-                    run[reference], fn, args.pairs, args.sample_ms
-                )
-                row |= {
-                    "ms": 1e3 * ms,
-                    "reference_ms": 1e3 * ref,
-                    "ratio": statistics.median(ratios),
-                    "ratio_min": min(ratios),
-                    "ratio_max": max(ratios),
-                }
-                print(
-                    f"{name} {arm.name}: {1e3 * ms:.3f} ms against "
-                    f"{1e3 * ref:.3f}, ratio {row['ratio']:.3f} "
-                    f"({min(ratios):.3f} to {max(ratios):.3f}), right to "
-                    f"{row['error']:.1e}, factors {size:.1f} MiB",
-                    flush=True,
-                )
-            record(**row)
-        del run, b, want
+                failed(name, arm, err)
+            else:
+                record(quantity=name, arm=arm.name, **row)
+        run.clear()
+        del b, want
     if args.solve_only or args.check or reference in wrong:
         return int(bool(wrong))
 
@@ -493,39 +531,42 @@ def main() -> int:
                 .compile()
             )
 
-        def advance() -> None:
+        def advance() -> list:
             for _ in range(args.steps):
                 live[:] = program(*live, fourier, own)[: len(live)]
-            jax.block_until_ready(live)
+            return live
 
         return advance, lambda: live[0], program.memory_analysis()
 
     advance_ref, state_ref, _ = stepper(reference)
     calls_ref = [0]
 
-    def run_ref() -> None:
-        advance_ref()
+    def run_ref() -> list:
         calls_ref[0] += 1
+        return advance_ref()
 
-    for arm in [a for a in others if a not in wrong]:
+    limit = step_limit(
+        tol, params.step.corrector_iterations, params.step.corrector_tolerance
+    )
+
+    def stepped(arm: Arm) -> dict:
+        """Time one arm's step; its row.  Its flow is freed on return."""
         advance, state, memory = stepper(arm)
-        # Both arms from one state, so that the final ones compare.
-        behind, calls = calls_ref[0], [0]
+        calls = [0]
 
-        def run_arm(advance: Callable = advance, calls: list = calls) -> None:
-            advance()
+        def run_arm() -> list:
             calls[0] += 1
+            return advance()
 
-        for _ in range(behind):
+        # Both arms from one state, so that the final ones compare.
+        while calls[0] < calls_ref[0]:
             run_arm()
         ms, ref, ratios = paired(run_ref, run_arm, args.pairs, args.sample_ms)
         while calls[0] < calls_ref[0]:
             run_arm()
         error = difference(state(), state_ref())
         row = {
-            "quantity": "step",
-            "arm": arm.name,
-            "status": "ok",
+            "status": "ok" if error <= limit else "wrong",
             "error": error,
             "ms": 1e3 * ms / args.steps,
             "reference_ms": 1e3 * ref / args.steps,
@@ -535,7 +576,6 @@ def main() -> int:
             "argument_mib": memory.argument_size_in_bytes / 2**20,
             "temp_mib": memory.temp_size_in_bytes / 2**20,
         }
-        record(**row)
         print(
             f"step {arm.name}: {row['ms']:.3f} ms against "
             f"{row['reference_ms']:.3f}, ratio {row['ratio']:.3f} "
@@ -545,6 +585,18 @@ def main() -> int:
             f"{args.steps * calls[0]} steps",
             flush=True,
         )
+        if error > limit:
+            wrong.add(arm)
+            print(f"step {arm.name}: WRONG, above {limit:.1e}", flush=True)
+        return row
+
+    for arm in [a for a in others if a not in wrong]:
+        try:
+            row = stepped(arm)
+        except Exception as err:  # noqa: BLE001 - reported, and counted
+            failed("step", arm, err)
+        else:
+            record(quantity="step", arm=arm.name, **row)
     return int(bool(wrong))
 
 
