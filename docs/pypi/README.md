@@ -53,12 +53,16 @@ plane by itself.</a>
   every node count from 2 to 64 ([figure](https://github.com/gokhanyalniz/dnsjax/blob/main/README.md#fig-scaling)).
 - **Machine-precision discrete incompressibility, by default** — a
   stepped state's divergence sits at round-off *at any resolution*,
-  with less operator storage than in a primitive-variable formulation
-  (also available as an option).
+  with less operator storage than in the primitive-variable scheme it
+  replaces.
 - **Five flow systems across four geometries**, all on one stepping
   core; a package of your own adds flows, parameter fields and run-loop
-  sections through entry points, without editing the solver — as the
-  repository's lab does, with five flows more ([The lab](https://github.com/gokhanyalniz/dnsjax/blob/main/README.md#the-lab)).
+  sections through entry points, without editing the solver
+  ([Extending](https://github.com/gokhanyalniz/dnsjax/blob/main/README.md#extending)).
+- **Differentiable time steps** — `jax.grad` through a step, opt-in: a
+  fixed-count corrector replaces the one construct that reverse mode
+  cannot traverse, and the banded GPU kernel carries a custom adjoint
+  ([`docs/differentiability.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/differentiability.md)).
 - **Non-modal optimal growth built on the solver itself** — linear
   transient growth about an arbitrary wall-normal profile, reusing the
   solver's own linear step mode by mode.
@@ -132,12 +136,13 @@ cp /path/to/dnsjax/examples/pipe-re2500/parameters.toml .
 ```
 
 From PyPI the install is `pip install "dnsjax[cuda13]"` or
-`uv add "dnsjax[cuda13]"`. The extras are JAX's own, one per 
-environment, as [its installation guide](https://docs.jax.dev/en/latest/installation.html) defines them: `cuda12`, `cuda13`, `cuda12-local`, `cuda13-local` 
-(the `-local` pair uses the CUDA already installed), `rocm7-local`, 
-`oneapi`, `tpu` and `cpu`. `--dist.platform` then names the backend: 
-`cuda` for an NVIDIA GPU, `rocm` for an AMD GPU, `oneapi` for an Intel 
-GPU and `tpu` for a Google Cloud TPU, with `cpu` the default.
+`uv add "dnsjax[cuda13]"`. The extras are JAX's own, one per environment, as
+[its installation guide](https://docs.jax.dev/en/latest/installation.html)
+defines them: `cuda12`, `cuda13`, `cuda12-local`, `cuda13-local` (the `-local`
+pair uses the CUDA already installed), `rocm7-local`, `oneapi`, `tpu` and
+`cpu`. `--dist.platform` then names the backend: `cuda` for an NVIDIA GPU,
+`rocm` for an AMD GPU, `oneapi` for an Intel GPU and `tpu` for a Google Cloud
+TPU, with `cpu` the default.
 
 ## Flows and geometries
 
@@ -153,40 +158,74 @@ Each flow exposes only the parameters that apply to it, under the names
 natural to its geometry: a pipe takes
 `--geo.lz`/`--res.nz`/`--res.nr`/`--res.ntheta` where a plane channel
 takes `--geo.lx`/`--res.nx`/`--res.ny`/`--res.nz` (the pipe's `nz` is
-axial, the channel's spanwise). For the various conventions involved,
-see
+axial, the channel's spanwise). The conventions of each flow:
 [Conventions](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/numerics.md#conventions).
 
 The repository's lab adds five flows on the same geometries, installed
 by the same `uv sync` and run the same way ([The lab](https://github.com/gokhanyalniz/dnsjax/blob/main/README.md#the-lab)).
 
+## Design decisions
+
+- **Influence matrix, not a projection.** One wall condition can only be
+  fixed indirectly: the wall pressure in primitive variables,
+  `(D_1 v)|_wall = 0` in velocity–vorticity form. Precomputed
+  homogeneous responses turn it into a `1×1` or `2×2` solve per
+  mode. A fractional-step projection avoids this, at the cost of a
+  splitting error in time that no spatial resolution removes.
+- **Velocity–vorticity by default, primitive variables as the legacy
+  scheme.** The legacy scheme steps velocity and pressure. Its continuity
+  argument needs `D_1 D_1 = D_2`, which finite differences do not satisfy,
+  so a truncation-level divergence remains, largest at the walls. The
+  default advances the wall-normal velocity and vorticity and reconstructs
+  the tangential pair: the divergence is at round-off at any resolution,
+  and the step is second order in time, which the legacy one does not
+  reach. The price is a truncation-level residual in the tangential
+  momentum and, in the pipe, one more solve per mode. User-facing arrays
+  are velocity components under both.
+- **Banded finite differences in the wall-normal direction, not
+  Chebyshev.** A Chebyshev basis fixes a Chebyshev–Gauss–Lobatto (CGL)
+  grid, whereas finite differences leave the grid free, which helps most
+  at large Re. CGL is still the default; stretched tanh grids are built
+  in, and any other grid can be read from a file.
+- **Wall-normal solves stay on one device.** Every device holds the full
+  wall-normal extent in spectral space, so the solves need no
+  communication. The price is one data exchange per transform for each
+  split axis. Splitting `y` in spectral space as well would remove one of
+  them, but put communication into every banded solve, and is practical
+  only while each slab is thicker than the stencil's reach.
+- **Banded LU without pivoting.** The factors keep the operator's band,
+  `O(N_y p)` numbers per mode instead of a dense `O(N_y²)`, and every
+  Fourier mode runs the same sweep, which suits a GPU kernel. In place of
+  pivoting, setup measures the residual and element growth of every mode
+  and refuses an unstable operator.
+- **JAX rather than CUDA or Fortran kernels.** One source targets CPU, GPU
+  and Google Cloud TPU, and shards across devices without a second
+  implementation. Where standard JAX is not enough, as for the banded
+  sweep on GPUs, a Pallas kernel is used under the same API.
+- **Tests as standalone scripts.** Configuration lives in module-level
+  singletons captured at import, and JAX's platform and precision are
+  process-wide, so each test owns its process and `pytest` collects them
+  through a subprocess bridge.
+
 ## Parallelization
 
 One time step: the spectral state is inverse-transformed onto the
-`3/2`-oversampled grid (which dealiases the quadratic
-nonlinearity), the rotational nonlinear term is formed pointwise, and
-the result is transformed back and truncated. Two reshards carry the
-data across the device grid each way. By default, a semi-implicit
-predictor is then corrected toward the Crank–Nicolson fixed point, each
-iteration solving a few small banded systems per Fourier mode. **Every
-device holds the full wall-normal extent in spectral space, so those
-solves need no communication at all.**
+`3/2`-oversampled grid (which dealiases the quadratic nonlinearity),
+the rotational nonlinear term is formed pointwise, and the result is
+transformed back and truncated. Two reshards carry the data across the device
+grid each way. By default, a semi-implicit predictor is then corrected toward
+the Crank–Nicolson fixed point, each iteration solving a few small banded
+systems per Fourier mode, each on one device.
 
 <img src="https://raw.githubusercontent.com/gokhanyalniz/dnsjax/main/docs/figures/step-pipeline-light.svg" width="820"
        alt="One time step: the sharded spectral state, the 3/2-dealiased pseudo-spectral nonlinear term, a per-mode banded influence-matrix solve, and the corrector loop back to the state.">
 
-The two sharded axes are **not** equivalent: the `np1` exchange moves
-`3/2` as many bytes as the `np0` one, and a second grid axis adds an
-exchange rather than subdividing the first, so the choice of device grid
-is not trivial. [`docs/scaling.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/scaling.md) has the array layout
-per geometry, a symbolic memory model linear in `n_x n_y n_z` that sizes
+The two sharded axes are **not** equivalent: the `np1` exchange moves `3/2` as
+many bytes as the `np0` one, and a second grid axis adds an exchange rather
+than subdividing the first. [`docs/scaling.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/scaling.md) has the array
+layout per geometry, a symbolic memory model linear in `n_x n_y n_z` that sizes
 a configuration before it is launched, and how to pick the device grid
 `(n_p0, n_p1)` on one node and across many.
-
-The tools behind those numbers — a layout and strong-scaling sweep
-driver, a per-rank memory budget from XLA's buffer assignment, a
-per-node memory sampler and GPU profiles of the banded solve — are the
-lab's: [performance scripts](https://github.com/gokhanyalniz/dnsjax/blob/main/lab/README.md#scripts).
 
 <a id="fig-scaling"></a>
 <img src="https://raw.githubusercontent.com/gokhanyalniz/dnsjax/main/docs/figures/archer2-scaling-light.svg" width="820"
@@ -209,62 +248,26 @@ shows it too when each of its ranks holds the same share of the problem.
 [`docs/scaling.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/scaling.md#strong-scaling-on-archer2) has the
 machine, the method, the tables and that breakdown.
 
-## Validation
+## Validation and testing
 
-The optimal-growth module reproduces published values for all four of
-its flows to about 2 % or better, and the rest of the suite pins the
-discrete divergence, the energy budget, the temporal order, the banded
-kernel against the pure-JAX sweep and a dense reference, and the
-analysis API against the solver's own operators. Every claim is mapped
-to the test that backs it in [`docs/validation.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/validation.md).
-The lab's flows and tools have a page of their own,
-[`lab/docs/validation.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/lab/docs/validation.md).
+The optimal-growth module reproduces published values for all four of its
+flows to about 2 % or better. The rest of the suite pins the discrete
+divergence, the energy budget, second-order temporal convergence, the laminar
+fixed points at machine precision, the banded kernel against the pure-JAX
+sweep and a dense reference, snapshot round-trips and resume across device
+counts, and the analysis API against the solver's own operators.
+[`docs/validation.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/validation.md) maps every claim to the test that
+backs it.
 
-## Design decisions
-
-- **Banded finite differences in the wall-normal direction, not
-  Chebyshev.** A Chebyshev basis fixes a Chebyshev–Gauss–Lobatto (CGL)
-  grid for the wall-normal direction, whereas finite differences leave
-  the grid free, which is especially helpful for large-Re studies. CGL
-  is still the default, stretched tanh grids are built in, and
-  arbitrary grids are also supported.
-- **Velocity–vorticity (internally), not primitive variables.**
-  Advancing the wall-normal velocity and vorticity and reconstructing
-  the tangential pair removes the discrete pressure entirely. Continuity
-  is then an algebraic identity, instead of a convergent truncation
-  error. User-facing arrays are always velocity components. A
-  primitive-variable-based stepping is optionally provided.
-- **Influence matrix, not a projection.** One wall condition can only be
-  fixed indirectly: the wall pressure in the primitive form, and
-  `(D_1 v)|_wall = 0` in the velocity–vorticity one. Precomputing
-  the homogeneous responses once turns that into a `1×1` or
-  `2×2` per-mode solve. Tangential no-slip is then exact as a
-  consequence rather than a separately imposed condition — which is why
-  the wall values of `u` and `w` double as a live diagnostic that the
-  influence matrix is healthy. A fractional-step projection avoids all of
-  it at the cost of a splitting error no resolution removes.
-- **Two sharded axes, deliberately asymmetric.** The linear wall-normal
-  solves stay simple and communication-free only while the wall-normal
-  data are device-local. The device mesh is built around that first;
-  keeping data transposes to a minimum comes second.
-- **Tests as standalone scripts.** Configuration lives in module-level
-  singletons captured at import, and JAX's platform and precision are
-  process-wide, so a test has to own its process: each runs as its own
-  script, and `pytest` collects them through a subprocess bridge.
-- **JAX rather than CUDA or Fortran kernels.** One source targets
-  CPU, GPU and Google Cloud TPU and shards across devices without a
-  second implementation. Where standard JAX is not enough, such as for
-  the wall-normal banded sweep, a Pallas kernel is used under the same
-  API.
+Each test runs on its own (`uv run python tests/test_cartesian.py`) or under
+`uv run pytest`. Several launch real multi-device runs under `mpirun`; none
+needs a GPU, and the GPU kernel is checked in interpret mode and by lowering it
+to CUDA. The suite's layout: [`tests/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/tests/README.md).
 
 ## What's in the box
 
 | | |
 |---|---|
-| **Banded-LU GPU kernel** | `O(N_y p)` factors instead of dense `O(N_y²)`, with a dense reference solver; checked in interpret mode *and* by lowering to CUDA on GPU-less machines |
-| **Differentiable time steps** | `jax.grad` through a step, opt-in: a fixed-count corrector replaces the one construct reverse mode cannot traverse, and the banded GPU kernel carries a custom adjoint — [docs/differentiability.md](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/differentiability.md) |
-| **Optimal-growth analysis** | linear optimal energy growth `G(t)` about an arbitrary wall-normal profile, reusing the solver's own linear step per mode — [docs/validation.md](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/validation.md#non-modal-optimal-growth-against-published-values) |
-| **Two-axis device mesh** | `(n_p0, n_p1)` with an in-FFT reshard pipeline — [docs/scaling.md](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/scaling.md#parallelization) |
 | **A memory–throughput dial** | `solver.rhs_transform_chunks` splits the batched inverse transform `k` ways, cutting its working set `k`-fold and changing results only at round-off |
 | **Snapshots and resume** | tar + zarr3, written by every device in parallel; resume across any device count, re-gridding every changed axis — [docs/snapshots.md](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/snapshots.md) |
 | **Reduced-resolution snapshots** | on a cadence of their own: Fourier axes truncated, the wall-normal axis interpolated, every field computed at full resolution first, optionally with the static pressure on the plane channels — [docs/running.md](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/running.md#reduced-resolution-snapshots) |
@@ -275,7 +278,6 @@ The lab's flows and tools have a page of their own,
 | **Crash-consistent diagnostics** | buffered streams flushed before snapshots and on termination; a NaN or inf aborts naming the quantity and writes no snapshot of the broken state |
 | **Graceful shutdown** | an ISO 8601 wall-time budget ends the run cleanly, final snapshot included, before a queue kills it |
 | **Laminarization auto-stop** | a run ends once the perturbation energy falls below a threshold |
-| **In the lab** | five further flows (a curved pipe, quasi-Keplerian Taylor–Couette, Dean, and viscoelastic pipe and Dean) and the performance and diagnostic tools — [The lab](https://github.com/gokhanyalniz/dnsjax/blob/main/README.md#the-lab) |
 
 ## Documentation
 
@@ -298,34 +300,14 @@ The lab's flows and tools have a page of their own,
 | [`lab/docs/numerics.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/lab/docs/numerics.md) | the lab flows' equations and conventions |
 | [`lab/docs/validation.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/lab/docs/validation.md) | what the lab's flows and tools are checked against |
 
-## Testing
-
-45 standalone scripts under `tests/`, run directly
-(`uv run python tests/test_cartesian.py`) or through a pytest bridge that
-shells each one out as a subprocess. They pin the solvers and operators
-against independent constructions; the physics (laminar fixed points at
-machine precision, the full nonlinear path for every distinct stepping
-machinery, second-order temporal convergence, energy-budget closure); the
-machinery (snapshot round-trips, device-count-agnostic resume, the
-JAX-free import guarantee); and the published optimal-growth values.
-Several launch real `mpirun` multi-device runs; none needs a GPU. See
-[`tests/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/tests/README.md). The lab's suite adds 39 scripts of
-its own, collected by the same `pytest`
-([`lab/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/lab/README.md#tests)).
-
 ## Extending
 
-Adding a flow system on an existing geometry is a two-file operation: a
-**`FlowSpec`** and the flow module it names — in this package, under
-`src/dnsjax/flows/<family>/specs/`, or in a package of your own that
-registers its specs through the `dnsjax.flows` entry point — and
-nothing else is edited: the surfaces, the dispatch and the analysis
-geometry sets all derive from the registry. A flow with a metric of its
-own adds a geometry module as well, and parameter fields and run-loop
-sections plug in the same way:
-[`docs/extending.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/extending.md). The lab's five flows are the
-worked example: one has a metric of its own, and they bring parameter
-fields of their own ([`lab/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/lab/README.md#flows)).
+A flow system on an existing geometry takes two files, a **`FlowSpec`** and the
+flow module it names, in this package or in one of your own that registers its
+specs through the `dnsjax.flows` entry point. Nothing else is edited: the
+command line, the dispatch and the analysis derive from the registry. A metric
+of its own, new parameter fields and new run-loop sections plug in the same
+way: [`docs/extending.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/docs/extending.md).
 
 ## Limitations
 
@@ -392,7 +374,7 @@ through the same entry points a package of your own would use, and
   sizing, the scaling figure) and functionality checks
   (differentiability, GPU kernel and storage diagnostics) —
   [`lab/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/lab/README.md#scripts).
-- **Tests**: 39 scripts of its own, collected by the same `pytest` —
+- **Tests** of its own, collected by the same `pytest` —
   [`lab/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/lab/README.md#tests).
 
 Its own limitations: [`lab/README.md`](https://github.com/gokhanyalniz/dnsjax/blob/main/lab/README.md#limitations).
