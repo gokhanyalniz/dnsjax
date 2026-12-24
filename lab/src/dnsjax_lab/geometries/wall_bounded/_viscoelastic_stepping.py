@@ -74,7 +74,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from jax import Array
+from jax import Array, lax
 from jax import numpy as jnp
 
 from dnsjax.fft import chunked_transform
@@ -631,6 +631,10 @@ def _l_bf(state: Array, fourier_: Fourier, flow_: ViscoelasticFlow) -> Array:
     (velocity *and* the large mean conformation profile) is the
     dominant stiffness, exactly as the mean-flow coupling is for
     Newtonian Dean.
+
+    The result passes one :func:`jax.lax.optimization_barrier`, so that
+    its consumers read one array (Design notes: "One array out of the
+    linear coupling").
     """
     vel_lbf = flow_.velocity_l_bf(state[:3], fourier_)
 
@@ -651,7 +655,7 @@ def _l_bf(state: Array, fourier_: Fourier, flow_: ViscoelasticFlow) -> Array:
         fourier_,
         flow_,
     )
-    return jnp.concatenate([vel_lbf, conf_lbf])
+    return lax.optimization_barrier(jnp.concatenate([vel_lbf, conf_lbf]))
 
 
 # ── Conformation Crank-Nicolson update ──────────────────────────────

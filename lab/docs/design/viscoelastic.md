@@ -39,6 +39,19 @@ freeing relies on XLA's liveness analysis rather than on construction. The
 9-output forward transform stays fused for the related reason that all outputs
 exist before it starts, so chunking it could cut only its own minor transient.
 
+### One array out of the linear coupling
+
+`_l_bf` passes its nine components through one optimization barrier. Without
+it each consumer in the cnab2 coupling loop fuses the terms of the sum anew.
+Step times over the step without it, on one thread of an Arm laptop CPU at 40
+points per axis, medians of 40 interleaved pairs: 0.98 on viscoelastic Dean
+flow (quartiles 0.97 to 0.99) and 1.00 on the viscoelastic pipe (0.99 to 1.01),
+against 1.00 (0.99 to 1.02) for a rebuilt copy of the same step. The
+temporaries do not move (243.9 and 254.3 fields), and the states agree to
+$10^{-22}$. The barrier that `linear_coupling` puts on the velocity's coupling
+of every flow is not enough here: alone it gives 1.01 on viscoelastic Dean
+flow.
+
 ## `geometries.wall_bounded.cylindrical_viscoelastic`
 
 ### Fusing $A_{\mathrm{base}}$ on the tensor slots

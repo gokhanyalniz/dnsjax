@@ -35,7 +35,7 @@ uv run python lab/tests/test_transient_growth.py
 | On the toroidal pipe, where the metric makes the constraint iterative, the discrete divergence tracks the corrector tolerance | `lab/tests/test_curved_pipe.py` |
 | The azimuthal grid of `phys.curvature_padding` leaves no aliasing of the curved pipe's metric terms, and its random initial condition meets the toroidal continuity, both to round-off | `lab/tests/test_curved_pipe.py` |
 | Curvature produces Dean vortices: the streamwise maximum moves to the outer wall and the flux drops under a fixed pressure gradient | `lab/tests/test_curved_pipe.py` |
-| On the annulus, the base-flow coupling adds at most one field to an iterative-CN step's temporaries over those of a total-field flow on the same steppers, and leaves a cnab2 step's at least two and a half fields below them | `lab/tests/test_base_coupling_memory.py` |
+| On the annulus, the base-flow coupling leaves the step's temporaries within one field of those of a total-field flow on the same steppers, under both schemes | `lab/tests/test_base_coupling_memory.py` |
 | Laminar states step at machine precision, every lab flow with a closed-form laminar state (all but the curved pipe; the sPTT rows at $\epsilon = \kappa = 0$, where that state is exact) | `lab/tests/test_laminar_smoke.py` |
 | The whole time step of Dean flow, the curved pipe and the two viscoelastic flows lowers for CUDA with its Triton kernels, under every scheme the flow takes, on one device and on a `(2, 2)` mesh | `lab/tests/test_cuda_lowering.py` |
 | The laminar conformation is in equilibrium with the laminar shear at $\epsilon > 0$, and the conformation's norm is the tensor's Frobenius norm | `lab/tests/test_viscoelastic.py` |

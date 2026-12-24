@@ -355,9 +355,14 @@ Rejected for the right-hand side ($F$ over the placement above):
 
 In `_l_bf` the barrier moves no row of the table; without it an iteration of
 the cnab2 coupling loop reads 9 $F$ (the plane flows) or 30 $F$ (the pipe)
-more. Rejected there: the base-flow and mean-flow couplings formed as two
-arrays and added, which writes 5 $F$ and reads 16 $F$ more per cnab2 step on
-the pipe and takes 1.02 to 1.03 times the rotational coupling's time.
+more. A total-field flow, which has the mean-flow coupling alone, passes the
+same barrier: on Dean flow it takes 2.0 $F$ off the cnab2 step (`64x65x64`:
+50.4 to 48.4 $F$), and the step takes 0.99 times as long (median of 40
+interleaved pairs on one thread, quartiles 0.98 to 1.01, against 1.00 for a
+rebuilt copy of the same step). Rejected there: the base-flow and mean-flow
+couplings formed as two arrays and added, which writes 5 $F$ and reads 16 $F$
+more per cnab2 step on the pipe and takes 1.02 to 1.03 times the rotational
+coupling's time.
 
 ## `geometries.wall_bounded.cartesian`
 

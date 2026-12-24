@@ -509,8 +509,9 @@ def linear_coupling(
     They are formed as the right-hand side forms them, the pointwise part
     in the products and the advection after the basis change
     (:func:`add_base_advection`), so one pass over the fields makes all
-    three, and its barrier hands the consumers one array (module
-    docstring, Design notes: "The base-flow coupling's cost").
+    three.  With a profile or without, one barrier hands the consumers
+    one array (module docstring, Design notes: "The base-flow coupling's
+    cost").
 
     Parameters
     ----------
@@ -566,7 +567,7 @@ def linear_coupling(
         return add_base_advection(out, state, base_flow, k0, k2, frame)
     if frame is not None:
         out = frame if out is None else out + frame
-    return zero_coupling() if out is None else out
+    return zero_coupling() if out is None else lax.optimization_barrier(out)
 
 
 # ── Decoupled u± solver basis (cylindrical / annular) ───────────
