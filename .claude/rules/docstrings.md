@@ -25,8 +25,9 @@ paths:
   choice, its reason and the number that decides it, not the sweep
   behind it: a result of the discretization, a memory figure or an
   operation count, with its conditions and the script that reproduces
-  it. A timing comes from ARCHER2 or a GPU and names it, never from a
-  laptop: a choice timed on a laptop alone rests on its operation count.
+  it. A timing comes from a cluster or a GPU and names the hardware,
+  never from a laptop: a choice timed on a laptop alone rests on its
+  operation count.
   Where the reason is mathematical, a superseded alternative needs no
   measured failure. Keep a date only where a reader needs it to tell
   whether their data predates a change.
