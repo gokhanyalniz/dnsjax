@@ -13,4 +13,5 @@ docstrings.
 | [`viscoelastic.md`](viscoelastic.md) | the sPTT flows: `geometries.wall_bounded._viscoelastic_stepping`, `annular_viscoelastic`, `cylindrical_viscoelastic`, `flows.wall_bounded.viscoelastic_dean`, `viscoelastic_pipe` |
 | [`twin.md`](twin.md) | the twin runs: `twin.driver`, `twin.diagnostics` |
 
-The modules outside this table (the analysis packages, the scripts) keep their Design notes in their own docstrings.
+The modules outside this table (the analysis packages, the scripts) keep their
+Design notes in their own docstrings.

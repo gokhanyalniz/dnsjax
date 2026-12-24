@@ -124,8 +124,8 @@ Initial conditions:
 Snapshots, resume, analysis:
 - `test_snapshot.py`, `test_resume.py` (the core half's
   `--unit-only`), `test_snapshot_export.py` (re-run after changing a
-  primitive), `test_transient_growth.py` (`--fast`, `--published`), all both suites;
-  `test_snapshot_import.py`, `test_wedge.py` (`geo.m0`),
+  primitive), `test_transient_growth.py` (`--fast`, `--published`), all
+  both suites; `test_snapshot_import.py`, `test_wedge.py` (`geo.m0`),
   `test_snapshot_info.py` (`dnsjax-info`, no JAX).
 - `test_lowres.py` (both suites: `[lowres]` files, the static
   pressure, the cube container); multi-process `[lowres]` writes: the

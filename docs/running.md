@@ -300,8 +300,8 @@ full-resolution field consistently with the discrete dynamics, in the
 gauge where its mean profile is zero at the upper wall (re-pinned there
 after the reduction); the mean pressure gradient is the driving, which
 `stats.dat` records. At the walls it satisfies the wall-normal momentum
-equation, so it is the flow's pressure at the very start of a run too, from
-a random or a perturbed field (the
+equation, so it is the flow's pressure from the start of a run on, also
+for a random or a perturbed field (the
 [pressure module](../src/dnsjax/geometries/wall_bounded/_cartesian_pressure.py)
 docstring). The file's metadata name the condition (`wall_condition` under
 `pressure`); a file without that entry was solved with another one, whose
