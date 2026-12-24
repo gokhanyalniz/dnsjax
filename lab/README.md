@@ -50,7 +50,7 @@ of them changes how a simulation runs:
 | `solver_benchmark.py` | the banded backend against the dense reference solver on the flows its `SIZES` and `EXTRA_ENTRIES` tables list: validation and timing |
 | `node_benchmark.py` | a layout and strong-scaling sweep of one production problem — CPU ranks under `mpirun` or `srun`, or one process over a node's GPUs — each row's `stats.dat`, when recorded, checked against a reference; JAX-free driver |
 | `banded_solve_profile.py` | GPU profile of the banded solve and its share of a step |
-| `kernel_ab.py` | the GPU kernels of the banded solve, and variants of one (tile, warps, trimmed factors, barriers), against each other on one GPU: solutions, solve and step time, memory; picks the fastest of a sweep; `--on-cpu` checks the solutions on a CPU |
+| `kernel_ab.py` | the GPU kernels of the banded solve, and variants of one (tile, warps, trimmed factors, barriers, stencil derivatives), against each other on one GPU: solutions, solve and step time, memory; picks the fastest of a sweep; `--on-cpu` checks the solutions on a CPU |
 | `gpu_run.py` | the solver with a variant of the GPU kernel, for a set time of stepping, its device memory sampled; `node_benchmark.py` launches it as an arm |
 | `gpu_tables.py` | the docs' tables of GPU runs (time, memory, scaling over GPUs) from a CSV with a row per run |
 | `memory_budget.py` | per-rank memory of the step as run, or of its measured variant, on any layout, from XLA's buffer assignment, offline; `--gpu` compiles it for an NVIDIA GPU, without one, and reads the device memory; keeps the XLA dump on request |

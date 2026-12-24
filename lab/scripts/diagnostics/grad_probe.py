@@ -44,6 +44,10 @@ configuration with a fixed corrector count: the time of the energy alone
 and, as multiples of it, of one forward and of one reverse derivative
 (the fastest of five calls), and the temporaries of each compiled program.
 
+``--solver.wall_normal_matvec banded`` (or ``dense``) steps the
+wall-bounded configurations with the wall-normal derivatives applied that
+way, and leaves the triply-periodic ones out.
+
 ``--mesh 2 2`` steps on four devices, in this process: four GPUs, or on a
 CPU ``XLA_FLAGS=--xla_force_host_platform_device_count=4``.
 """
@@ -176,6 +180,8 @@ def run_child(a: argparse.Namespace) -> None:
         solver["backend"] = a.backend
     if a.gpu_kernel:
         solver["gpu_kernel"] = a.gpu_kernel
+    if a.matvec:
+        solver["wall_normal_matvec"] = a.matvec
     update_parameters(
         Parameters(
             dist={"np0": a.mesh[0], "np1": a.mesh[1]},
@@ -326,6 +332,7 @@ def spawn(
     timeout: int,
     mesh: list[int],
     cost: list[int] | None = None,
+    matvec: str | None = None,
 ) -> dict:
     """Run one configuration in its own process; parse its result."""
     system, scheme, n, backend, kern = row
@@ -343,6 +350,8 @@ def spawn(
         cmd += ["--backend", backend]
     if cost:
         cmd += ["--cost", *map(str, cost)]
+    if matvec:
+        cmd += ["--solver.wall_normal_matvec", matvec]
     try:
         proc = subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout, cwd=REPO
@@ -443,6 +452,12 @@ def main() -> None:
         help="JAX backend the children run on (default cpu).",
     )
     ap.add_argument(
+        "--solver.wall_normal_matvec",
+        dest="matvec",
+        choices=("dense", "banded"),
+        help="How wall-normal derivatives are applied; wall-bounded only.",
+    )
+    ap.add_argument(
         "--full",
         action="store_true",
         help="Sweep the whole cross product instead of the 12 curated rows.",
@@ -469,11 +484,15 @@ def main() -> None:
     rows = full_rows(a.platform) if a.full else ROWS
     if a.cost:
         rows = tuple(row for row in rows if row[2] > 0)
+    if a.matvec:
+        rows = tuple(row for row in rows if row[0] != "kolmogorov")
     print(f"grad_probe: {len(rows)} configurations on {a.platform}\n")
     results = []
     for i, row in enumerate(rows, 1):
         print(f"  [{i}/{len(rows)}] {label(row)}", flush=True)
-        results.append(spawn(row, a.platform, a.timeout, a.mesh, a.cost))
+        results.append(
+            spawn(row, a.platform, a.timeout, a.mesh, a.cost, a.matvec)
+        )
 
     if a.cost:
         print("\n" + render_cost(rows, results) + "\n")

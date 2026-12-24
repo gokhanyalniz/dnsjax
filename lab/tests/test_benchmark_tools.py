@@ -341,6 +341,8 @@ def test_kernel_scripts() -> None:
     arm = kernel_ab.parse_arm("triton:4x64:w8:trimmed")
     assert (arm.tile, arm.warps, arm.trimmed) == ((4, 64), 8, True)
     assert arm.per_lane == 2 and kernel_ab.parse_arm("triton").per_lane == 1
+    arm = kernel_ab.parse_arm("triton:trimmed:stencil")
+    assert arm.trimmed and arm.stencil
     assert kernel_ab.parse_arm("mosaic:trimmed").trimmed
     arm = kernel_ab.parse_arm("mosaic:barriers")
     assert (arm.tile, arm.barriers, arm.runs) == ((4, 32), True, True)

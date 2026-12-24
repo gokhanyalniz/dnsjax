@@ -22,12 +22,15 @@ An arm is a kernel (``triton``, ``mosaic``, or ``pallas``, the reference in
 differs from its defaults: ``KZxKX``, the tile; ``wN``, Triton's warps per
 program; ``trimmed``, the factors without the structural zeros
 (``dnsjax.solvers._TRIM_KERNEL_FACTORS``); ``barriers``, Mosaic with the
-barriers it inserts by itself (``dnsjax.banded_mosaic.AUTO_BARRIERS``).  A
-warp has 32 lanes and a Mosaic program four warps, so a program's lanes
-carry `$2 m_z m_x / 32 w$` numbers each.  Arms outside 1 to 4 are left out
-with a note, since at 8 the window of solved rows alone fills half of a
-thread's registers, and so is a Mosaic tile that is no multiple of 128
-modes, which its layouts cannot hold.
+barriers it inserts by itself (``dnsjax.banded_mosaic.AUTO_BARRIERS``);
+``stencil``, the wall-normal derivatives as stencils instead of matrix
+products (``solver.wall_normal_matvec = "banded"``), which changes the step
+and not the solves.  (On a CPU every arm has stencils, unless the run sets
+that option to ``dense``.)  A warp has 32 lanes and a Mosaic program four
+warps, so a program's lanes carry `$2 m_z m_x / 32 w$` numbers each.  Arms
+outside 1 to 4 are left out with a note, since at 8 the window of solved
+rows alone fills half of a thread's registers, and so is a Mosaic tile that
+is no multiple of 128 modes, which its layouts cannot hold.
 
 Per arm, for ``Lk_op`` and ``Hk_op``:
 
@@ -114,6 +117,7 @@ class Arm:
     warps: int = 4
     trimmed: bool = False
     barriers: bool = False
+    stencil: bool = False
 
     @property
     def per_lane(self) -> float:
@@ -142,6 +146,8 @@ def parse_arm(name: str) -> Arm:
             chosen["trimmed"] = True
         elif part == "barriers" and kernel == "mosaic":
             chosen["barriers"] = True
+        elif part == "stencil":
+            chosen["stencil"] = True
         elif part[0] == "w" and part[1:].isdigit() and kernel == "triton":
             chosen["warps"] = int(part[1:])
         elif len(sizes := part.split("x")) == 2 and all(
@@ -177,6 +183,8 @@ def chosen(arm: Arm, on_cpu: bool) -> Iterator[None]:
         put(solvers, "_TRIM_KERNEL_FACTORS", arm.trimmed)
         put(params.solver, "tile_kz", arm.tile[0])
         put(params.solver, "tile_kx", arm.tile[1])
+        if arm.stencil:
+            put(params.solver, "wall_normal_matvec", "banded")
         if arm.kernel == "pallas":
             import _pallas_reference as module
 
