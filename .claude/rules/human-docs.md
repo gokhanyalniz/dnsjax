@@ -29,8 +29,10 @@ paths:
 - GitHub's Markdown parser runs before the math renderer. In inline
   math `\,` and `\{` lose their backslash, `<` arrives double-escaped
   and `[a](b)` becomes a link: write `\ `, `\lbrace` / `\rbrace` and
-  `\lt`, or use a math block. A `$` directly after a hyphen or an
-  en-dash does not open math.
+  `\lt`, or use a math block. A `*`, or an `_` right after a prime or
+  a closing bracket, can pair up as emphasis: write `\ast`, and the
+  subscript before the prime (`\tau_s'`). A `$` directly after a
+  hyphen or an en-dash does not open math.
 - Em-dashes stay: a spaced hyphen ` - ` used as a dash becomes ` — `.
 - `docs/pypi/README.md`, the README as PyPI shows it, is generated:
   never edit it, and after any change to `README.md` rerun

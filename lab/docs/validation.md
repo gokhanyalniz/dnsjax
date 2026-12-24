@@ -38,7 +38,7 @@ uv run python lab/tests/test_transient_growth.py
 | On the annulus, the base-flow coupling leaves the step's temporaries within one field of those of a total-field flow on the same steppers, under both schemes | `lab/tests/test_base_coupling_memory.py` |
 | Laminar states step at machine precision, every lab flow with a closed-form laminar state (all but the curved pipe; the sPTT rows at $\epsilon = \kappa = 0$, where that state is exact) | `lab/tests/test_laminar_smoke.py` |
 | The whole time step of Dean flow, the curved pipe and the two viscoelastic flows lowers for CUDA with its Triton kernels, under every scheme the flow takes, on one device and on a `(2, 2)` mesh | `lab/tests/test_cuda_lowering.py` |
-| The laminar conformation is in equilibrium with the laminar shear at $\epsilon > 0$, and the conformation's norm is the tensor's Frobenius norm | `lab/tests/test_viscoelastic.py` |
+| The laminar conformation is in equilibrium with the laminar shear at $\epsilon \gt 0$, and the conformation's norm is the tensor's Frobenius norm | `lab/tests/test_viscoelastic.py` |
 | Host-built arrays reach the devices without JAX's cross-process gather, at every forcing kick and in the twin driver | `lab/tests/test_host_placement.py` |
 | A zero-energy twin perturbation reproduces the reference bit-for-bit, every stream included | `lab/tests/test_twin_driver.py` |
 | Each member of a twin pair is the solver's own run from its first snapshot, bit for bit | `lab/tests/test_twin_driver.py` |

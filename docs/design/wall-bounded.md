@@ -99,12 +99,12 @@ $(0, \delta, 0)$, with
 
 the finite-difference product-rule defect, $O(h^p)$ on a smooth field; the
 cylindrical $\delta_r$ takes $(U_z, U_\theta)$ and $(u_z, u_\theta)$ for the
-two pairs, with $U_\theta' = (\nabla\times\mathbf{U})_z - U_\theta/r$ (the
-identity in all three geometries: `tests/_cnab2.py`). The pressure elimination
-removes the discrete gradient and nothing more (the $v$-$\omega_y$ sources
-annihilate $(i k_x q, D_1 q, i k_z q)$ for any $q$), so with the rotational
-coupling $\delta$ would stay in the dynamics as a $u' \to v'$ coupling: the
-default step's $\varphi$ source would carry $-k^2 \delta$.
+two pairs, with $U_\theta' = \hat{z}\cdot(\nabla\times\mathbf{U}) - U_\theta/r$
+(the identity in all three geometries: `tests/_cnab2.py`). The pressure
+elimination removes the discrete gradient and nothing more (the sources of
+$(v, \omega_y)$ annihilate $(i k_x q, D_1 q, i k_z q)$ for any $q$), so with
+the rotational coupling $\delta$ would stay in the dynamics as a $u' \to v'$
+coupling: the default step's $\varphi$ source would carry $-k^2 \delta$.
 
 *Spectrum.* For a straight profile (the plane flows and the pipe), at a
 streamwise-independent mode the continuum operator is block-triangular, the
@@ -152,7 +152,7 @@ of Maretzke et al. 2014, table 3, row 1):
 | 591, -2588, 0.881 | (10, 1.997) | 64 / 8 | 1.6e-5 | 3.0e-6 |
 
 *Energy.* Per mode, with
-$\langle f, g\rangle = \sum_j W_j\  \mathrm{Re}(f_j^* g_j)$, the rotational
+$\langle f, g\rangle = \sum_j W_j\  \mathrm{Re}(f_j^\ast g_j)$, the rotational
 coupling's work on $\mathbf{u}'$ is $P_{RO} + D_q + D_\delta$: the Reynolds-Orr
 production $P_{RO} = -\langle u', U' v'\rangle$, the work $D_q$ of the gradient
 $G q$ the pressure elimination removes and the work $D_\delta$ of the defect.
@@ -209,8 +209,8 @@ convectively it keeps its sign and grows from $1.4\times10^{-3}$ at $t = 5$ to
 $4.0\times10^{-2}$ at $t = 30$. That growth accompanies the failure without
 causing it: with $b$ removed at every evaluation each seed still fails, within
 3.5 time units of when it did. With the force formed instead as
-$W^{-1} D_1^T W \tau_i$,
-$\tau_i = \sum_{\mathbf{k}\neq 0} \mathrm{Re}(v_{\mathbf{k}}^* u_{i,\mathbf{k}})$,
+$W^{-1} D_1^T W \tau_i$, where $\tau_i$ is the sum of
+$\mathrm{Re}(v_{\mathbf{k}}^\ast u_{i,\mathbf{k}})$ over $\mathbf{k}\neq 0$,
 whose bulk vanishes identically and whose work on the mean is minus the mean
 shear's production, every seed completes. On the annulus that force alone is
 not enough. Seeds completed (or the times of failure) and the mean dissipation
@@ -416,7 +416,7 @@ Each is a plausible repair of the primitive scheme's discrete continuity
    scheme's $i k_z u - i k_x w$ matches $H_k^{-1}[i k_z r_u - i k_x r_w]$ to
    $2\times10^{-16}$. Applying it per accepted step rather than per corrector
    pass differs by $O(\Delta t^2)$ and cannot rescue a gain of 5-10 per step.
-5. **$v$-$\omega_y$** (`_imm_iteration_vw`) works, because $v$ itself is
+5. **$(v, \omega_y)$** (`_imm_iteration_vw`) works, because $v$ itself is
    advanced by the pressure-eliminated fourth-order dynamics: the
    $\chi$-momentum is never solved, and nothing is discarded.
 
@@ -614,17 +614,17 @@ avoids. The exactly decoupled alternatives are all worse:
 - $(\omega_+, \omega_-)$ degenerates at $k_z = 0$ to functions of $u_z$ alone,
   leaving $u_r$ undetermined on the streak plane, and needs a wide composed
   $u_z$ problem and a $4 \times 4$ influence matrix;
-- $((\Delta u)_+, (\Delta u)_-)$ has eight boundary conditions along its chain
-  against six physical ones;
+- the spin components of $\Delta\mathbf{u}$ have eight boundary conditions
+  along their chain against six physical ones;
 - the mixed pairs $(\Phi_+, \omega_-)$ are chirality-asymmetric, so the two
   modes of a Hermitian pair would evolve under different schemes and a real
   field would stop being real.
 
 ### The lagged spin partners, measured
 
-On `taylor-couette` ($\mathrm{re}_1 = 1$, $\mathrm{re}_2 = -0.5$,
-$n_r = n_\theta = 64$, $\Delta t = 0.01$, corrector tolerance $10^{-12}$ so the
-count is not floored), corrector passes per step against $\eta$:
+On `taylor-couette` (`re1 = 1`, `re2 = -0.5`, $n_r = n_\theta = 64$,
+$\Delta t = 0.01$, corrector tolerance $10^{-12}$ so the count is not floored),
+corrector passes per step against $\eta$:
 
 | $\eta$ | default | legacy |
 |---|---|---|

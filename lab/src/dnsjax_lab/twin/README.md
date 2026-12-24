@@ -13,17 +13,15 @@ Mech.* **1036**, A52 (2026)
 ([doi:10.1017/jfm.2026.11608](https://doi.org/10.1017/jfm.2026.11608));
 the wall-normal-resolved spectra and budget refine them.
 
-Both states share every singleton — grid, operators, jitted steppers,
-`dt` — so their difference is purely dynamical (the `twin/driver.py`
-and `twin/diagnostics.py` module docstrings).
+Both states share the grid, the operators and the time step, so their
+difference is purely dynamical. The details are in the module docstrings
+of `twin/driver.py` and `twin/diagnostics.py`.
 
 ## Scope
 
-**Cartesian wall-bounded flows only** (plane-Couette,
-plane-Poiseuille) at a **fixed time step**. `step.adaptive` and the
-`[force]` section are rejected: the streams assume uniform sampling,
-and a kick would have to be applied identically to both states. The
-per-state solver streams are recorded for **both** states (below);
+**Cartesian wall-bounded flows only** (plane-Couette, plane-Poiseuille) at a
+**fixed time step**: `step.adaptive` and the `[force]` section are rejected.
+The per-state solver streams are recorded for **both** states (below);
 `[probes]` records the reference alone; the corrector-convergence and
 non-finite guards watch both.
 
@@ -130,8 +128,8 @@ energy $E'(\delta) = \tfrac{1}{2}\lVert \delta \rVert^2$ of *exactly*
 re-perturb (`twin/driver.py`, "Initial perturbation").
 
 Its scale is `twin.smoothness`, $s$: the premultiplied spectra peak at
-$\lambda^* = 4\pi |\ln(1 - s)| h$ (`dnsjax.ic.random_field` derives
-it), and the default puts that peak at $\lambda^{*+} = 50$, half the
+$\lambda^\ast = 4\pi |\ln(1 - s)| h$ (`dnsjax.ic.random_field` derives
+it), and the default puts that peak at $\lambda^{\ast+} = 50$, half the
 span of the minimal flow unit, so the seed sits mostly below the
 smallest perturbation of the laminar state that would trigger
 turbulence and cannot carry a self-sustaining structure of its own.
@@ -145,10 +143,10 @@ which is 0.022 for plane Poiseuille at $Re = 4200$ in the
 $4\pi \times 2 \times 2\pi$ box ($Re_\tau = 178.6$) and 0.0079 at
 $Re_\tau = 500$ (`twin/driver.py`, Design notes, "The smoothness
 default"). A fresh start prints the peak it draws and records it in
-`twin.json`: $\lambda^*$ in units of $h$, and $\lambda^{*+}$ when
+`twin.json`: $\lambda^\ast$ in units of $h$, and $\lambda^{\ast+}$ when
 `twin.re_tau` supplies the reference flow's $Re_\tau$, which the
 driver takes as given rather than measuring it from the parent
-snapshot. At the default $s$ it notes a $\lambda^{*+}$ more than 10 %
+snapshot. At the default $s$ it notes a $\lambda^{\ast+}$ more than 10 %
 from 50, with the $s$ that places it there. A minimal flow unit has
 no room below itself, so a run in one (the plane-Couette box of
 Hamilton, Kim & Waleffe, *J. Fluid Mech.* **287**, 317–348, 1995)

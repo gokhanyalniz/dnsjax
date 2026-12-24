@@ -72,9 +72,9 @@ whose derivatives are exact. The work the nonlinear term does over a run to
 $t = 9$, relative to the dissipation, averages -3.6e-4 with the rotational form
 and +5.4e-3 with the divergence form at `ny = 33`, a spurious source (the
 energy ends 5 % higher); at `ny = 49` (-7.0e-4 and -6.5e-4) and `ny = 65`
-(-1.5e-4 and -1.9e-4) the two agree. A form that is exact on every grid is worth
-more here than the tenth of a step, and one form for both families keeps them
-comparable.
+(-1.5e-4 and -1.9e-4) the two agree. A form that is exact on every grid is
+worth more here than the tenth of a step, and one form for both families keeps
+them comparable.
 
 ## `fd`
 
@@ -82,9 +82,9 @@ comparable.
 
 A global barycentric Lagrange fit in $r$ is spectrally optimal only on a
 true CGL grid and blows up on the lopsided half-CGL point set (Lebesgue
-constant `1e9`--`1e15`), so it is not used. The safe global formulation on
-these grids is the parity-constrained fit in $u = 2 r^2 - 1$ (where the radial
-CGL points are Chebyshev-distributed), solved in the Chebyshev basis:
+constant $10^9$ to $10^{15}$), so it is not used. The safe global formulation
+on these grids is the parity-constrained fit in $u = 2 r^2 - 1$ (where the
+radial CGL points are Chebyshev-distributed), solved in the Chebyshev basis:
 `_spectral_even_axis_weights`, which is also the *interpolation* completion's
 axis-node reconstruction. The *quadrature* completion keeps the local rule,
 because the fully exact one gives the wall node weight zero at an even $N_r$

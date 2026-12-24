@@ -10,7 +10,7 @@ mean-mode profile of peak `0.05`. Both profiles are **odd** in $y$, so both
 have zero bulk and equal wall shears and leave the two held-bulk rows inert;
 they differ only in $\partial_y^2\delta(\pm 1)$, which is $0$ for
 $\sin(\pi y)$ and $\mp 6$ (scaled) for $y(1-y^2)$. The change
-$\tau'_{s,b}(t) - \tau'_{s,b}(0)$:
+$\tau_{s,b}'(t) - \tau_{s,b}'(0)$:
 
 | $t$ | 0.0002 | 0.001 | 0.005 | 0.02 | |
 |---|---|---|---|---|---|
@@ -37,7 +37,7 @@ base flow, never as a perturbation.
 ### Projection along a fixed complement
 
 Projecting a candidate along a *fixed* complement is a poor generator: the
-natural complement $\mathrm{span}\lbrace (1-y^2),\  y(1-y^2)\rbrace $ is
+natural complement $\mathrm{span}\lbrace (1-y^2),\  y(1-y^2)\rbrace$ is
 exactly where a windowed random draw puts its near-wall curvature, so the
 "correction" comes out an order of magnitude larger than the input and the
 profile degenerates into a fixed polynomial shape.
@@ -100,8 +100,8 @@ shape is not a growth predictor: at the minimal plane-Couette box of Hamilton,
 Kim & Waleffe (*J. Fluid Mech.* **287**, 317, 1995; $Re_\tau \approx 34$) the
 score peaks at $s \approx 0.15$, while over 60 advective units the difference
 energy gains 2.07 decades at $s = 0.4$, 1.15 at 0.15 and 0.09 at 0.04 (two
-seeds, both) — a seed placed at $\lambda^{*+} = 218, 69, 17$ in a box whose own
-span is 128 wall units. An attractor's small-scale content is sustained by
+seeds, both) — a seed placed at $\lambda^{\ast+} = 218, 69, 17$ in a box whose
+own span is 128 wall units. An attractor's small-scale content is sustained by
 transfer from larger scales, and energy seeded well below the scales the box
 can sustain goes to $k^2/Re$ first. Hence a turbulent partner's $s$ keeps a
 margin above the grid scale as well as below the minimal unit.

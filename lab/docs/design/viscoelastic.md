@@ -79,7 +79,7 @@ step, is untested and does not follow from the above.
 
 ### The laminar defect
 
-At $\epsilon > 0$ the closed-form laminar pair neglects the polymer's shear
+At $\epsilon \gt 0$ the closed-form laminar pair neglects the polymer's shear
 thinning and is not a steady state. One step from it (`nr = 65`,
 `dt = 1e-3`, the other parameters at each flow's defaults), the drift
 $\max\lvert\Delta u\rvert / \Delta t$ and the share by which
@@ -107,7 +107,7 @@ rheology of each flow with `dt = 0.02` unless given.
 
 **The stretch of the conformation** (`init.random_conformation_amplitude`,
 default 0) is
-$[\mathbf{c} + (I + \mathbf{n})\,\mathbf{c}\,(I + \mathbf{n})]/2$
+$[\mathbf{c} + (I + \mathbf{n})\ \mathbf{c}\ (I + \mathbf{n})]/2$
 for a random symmetric $\mathbf{n}$ on the lower half of the stored modes,
 which therefore hold the product without truncation. No eigenvalue falls below
 half of the laminar tensor's smallest at that radius. In `viscoelastic-dean`
@@ -125,7 +125,7 @@ Adding the noise instead, $\mathbf{c} + \mathbf{n}$ (rejected), leaves a
 negative eigenvalue wherever the noise exceeds the laminar tensor's smallest
 eigenvalue, which is below 1. Clipping the negative eigenvalues repairs that
 on the grid points alone, and makes the tensor singular wherever it acts (grid
-32 x 24 x 24, between the points: a 72 x 72 sampling in $(\theta, z)$):
+32 x 24 x 24, between the points: a 72 x 72 sampling in $\theta$ and $z$):
 
 | flow | amplitude | points clipped | smallest eigenvalue, added | clipped, between the points |
 |---|---|---|---|---|
@@ -159,7 +159,7 @@ conformation (`c_eig_min` every 5 steps):
 
 The loss is truncation error. The equations preserve positive definiteness:
 where an eigenvalue reaches zero, stretching leaves it there, diffusion does
-not lower it, and the relaxation raises it at the rate $f/Wi > 0$. From one
+not lower it, and the relaxation raises it at the rate $f/Wi \gt 0$. From one
 smooth start (`init.localized_rolls` of amplitude 0.3 and width 0.8, `dt =
 0.006`), the smallest eigenvalue over the pipe:
 
@@ -169,7 +169,7 @@ smooth start (`init.localized_rolls` of amplitude 0.3 and width 0.8, `dt =
 | 40 x 24 x 24 | 0.163 | -0.014 | -2.1 | 1.92 |
 | 64 x 40 x 32 | 0.163 | 0.101 | -0.056 | 2.4 |
 
-$\mathrm{tr}\,\mathbf{c}$ has the same maximum on the three to 1 %. The
+$\mathrm{tr}\ \mathbf{c}$ has the same maximum on the three to 1 %. The
 gradients sharpen until the diffusion balances the strain $\gamma$, at a length
 of about $\sqrt{\kappa/\gamma}$: 0.007 for the default $\kappa$ and
 $\gamma = 1$, an estimate well below the default grid's axial spacing of 0.03.

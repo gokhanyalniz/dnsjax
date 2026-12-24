@@ -14,7 +14,7 @@ right-hand side, normalized after each pass, geometric mean of passes 40-80;
 |---|---|---|---|---|---|---|---|
 | factor per pass | 0.080 | 0.222 | 0.465 | 0.729 | 0.869 | 1.014 | 1.320 |
 
-About $2.2\,\kappa$ at small $\kappa$, rising to $2.5\,\kappa$ at 0.4, where it
+About $2.2\kappa$ at small $\kappa$, rising to $2.5\kappa$ at 0.4, where it
 reaches 1. It hardly depends on the rest: at $\kappa = 0.3$ it stays within
 0.66-0.75 over `nr`, `ntheta`, `dt`, $Re$ and the streamwise length.
 
@@ -110,7 +110,7 @@ closely still. So the gap in $D$ is a usable sign of radial under-resolution.
 
 The constant-flux driving inference of `_applied_driving` reads the wall shear
 of the carried $w_s$. Read off the physical $u_s$ instead, it would drop the
-$(\kappa/2)\,\partial_r(u_{s,1} + u_{s,-1})$ that the $\cos\theta$ harmonic
+$(\kappa/2)\ \partial_r(u_{s,1} + u_{s,-1})$ that the $\cos\theta$ harmonic
 contributes, and run low by a share that grows with $\kappa$ and with the
 secondary flow. On steady Dean states (`nr = 24`, `ntheta = 16`), against the
 force the corrector applied:

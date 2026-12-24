@@ -251,7 +251,7 @@ curves and variances are the same in both frames. Each route saves both,
 `eigvals` in the frame of the run and `eigvals_lab` in the laboratory's,
 with `u_grid`, and refuses to pool runs of different frames.
 
-The fit needs $|\mathrm{Im}\,\lambda|\,\tau < \pi$ at every lag $\tau$,
+The fit needs $|\mathrm{Im}\ \lambda|\ \tau \lt \pi$ at every lag $\tau$,
 with $\lambda$ in the frame of the run. Past that it returns a wrong
 frequency, and the residuals need not show it: lags that are multiples
 of the shortest one can all fit the same wrong frequency. The exported
