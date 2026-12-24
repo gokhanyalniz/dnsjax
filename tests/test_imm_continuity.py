@@ -86,7 +86,7 @@ PIPE_STEPS = 10
 # content out of the boundary term's `$D_1[1,0] \sim N_y^2$`
 # amplification (without it they are 2-3 orders larger and *grow* as
 # `$N_y^2$`).  The :mod:`dnsjax.parameters` Design notes ("Consistent
-# influence matrix") record this table.
+# influence matrix") quote the range of this table.
 
 # (label, system, consistent_imm, max relative divergence allowed).
 # Both formulations are named explicitly, so the pair stays a contrast
@@ -263,7 +263,7 @@ def _worker(system: str, consistent_imm: bool, ny: int) -> None:
         #   `$\max|\tilde H \delta| / \max|\tilde H u|$` with
         #   `$\delta = (i k_x, i k_z)\,Q/k^2$`, i.e. this step's own
         #   divergence residual expressed in momentum units
-        #   (1.6e-2 at ny = 25 -> 3.3e-4 at ny = 97).  It is only a
+        #   (1.4e-2 at ny = 25 -> 2.6e-4 at ny = 97).  It is only a
         #   bound because it assumes all of Q lands in the tangential
         #   pair at fixed v.  Why the residual is harmless
         #   (truncation-level, refining, read back by no solve): the

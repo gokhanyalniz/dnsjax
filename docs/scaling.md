@@ -191,9 +191,9 @@ synchronization point of its own. The rules that follow, whatever the device
 
 **On CPU** the mode plane carries no tile round-up, since the Pallas kernel
 never runs, so `np1` may be taken as far as the mode count allows, and one
-device per process makes $n_{p0} \cdot n_{p1}$ the rank count. At four and
-eight ranks the count of exchanges matters more than their volume, which is
-why the one-dimensional rule is the firm one. Collectives through MPI
+device per process makes $n_{p0} \cdot n_{p1}$ the rank count. On one ARCHER2
+node a second exchange costs more than it saves, which is why the
+one-dimensional rule is the firm one. Collectives through MPI
 ([CPU collectives](cpu-collectives.md)) speed up every exchange and shift the
 weight back toward volume.
 
