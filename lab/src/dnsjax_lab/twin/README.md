@@ -409,7 +409,8 @@ and the final snapshot pair. It also reports whether every band and
 wall-distance range has decorrelated by the last sample, against a
 saturation level pooled over the members `--pool` names. Exit status 2
 means the run was too short: resume the member from its final pair for
-longer. Its module docstring is the manual:
+longer. `--no-states` checks a copy whose snapshot pairs stayed where
+the member ran. Its module docstring is the manual:
 
 ```bash
 uv run python lab/scripts/twin_member_check.py twins/m0002 \

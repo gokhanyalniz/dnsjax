@@ -47,7 +47,8 @@ compares:
 9. ``twin_member_check.py``'s consistency section passes on the live
    members in both precisions, each to its own tolerance, and fails on
    one altered spectrum value; a stream without a record is a failed
-   check of its name.
+   check of its name; missing snapshot pairs fail the member, and are a
+   note under ``--no-states``.
 10. A member without ``twin.json`` rebuilds with its provenance (seed,
    ``e0``, the perturbation shape) recorded ``null``.
 
@@ -628,6 +629,37 @@ def test_member_check_empty_streams() -> None:
             assert tmc.main([str(member), "--re-tau", "60"]) == 1, name
         assert re.search(rf"FAIL {name}: no ", out.getvalue()), name
         shutil.rmtree(member)
+
+
+def test_member_check_without_states() -> None:
+    """Missing pairs fail a member, unless its caller expects none."""
+    import twin_member_check as tmc
+
+    member = _SESSION / "stateless"
+    shutil.copytree(
+        _MEMBERS["plain"],
+        member,
+        ignore=shutil.ignore_patterns("recon*", "np2", "*_twin.tar"),
+    )
+    for directory, options, failed in (
+        (_MEMBERS["plain"], [], False),
+        (member, [], True),
+        (member, ["--no-states"], False),
+    ):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = tmc.main([str(directory), "--re-tau", "60", *options])
+        said = out.getvalue()
+        assert ("FAIL final pair" in said) == failed, said
+        assert ("not judged" in said) == bool(options), said
+        # The balance fails on these grids; nothing else does.
+        others = [
+            line
+            for line in said.splitlines()
+            if line.startswith("  FAIL") and "balance" not in line
+        ]
+        assert len(others) == int(failed), said
+        assert (code == 1) == ("FAIL" in said), (code, said)
 
 
 def test_mpi_np2_matches_single_process() -> None:

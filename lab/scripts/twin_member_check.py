@@ -26,9 +26,11 @@ five sections:
   against ``step.corrector_tolerance`` when the corrector converges
   rather than runs a fixed count, and each state's largest CFL number.
 - **Snapshots.**  The ``state*.tar`` pairs, and a final pair at the
-  last step: the resume point and the next parents.  The status file
-  and how much of the ``stop.max_sim_time`` horizon the run covered
-  are reported.
+  last step: the resume point and the next parents.  ``--no-states``
+  leaves the pairs out of the verdict, for a copy of a member whose
+  states stayed where it ran: what is missing is reported.  The status
+  file and how much of the ``stop.max_sim_time`` horizon the run
+  covered are reported.
 - **Run length.**  The first time the difference reaches
   `$R = E_\Delta / E_\mathrm{sat} =` :data:`LEVEL` in each band
   (:data:`N_SINGLE` single harmonics per axis, then octaves) and each
@@ -47,7 +49,8 @@ five sections:
 Usage::
 
     uv run python lab/scripts/twin_member_check.py MEMBER \
-        --re-tau 510 [--pool OTHER_MEMBER ...] [--read-cap MB/s]
+        --re-tau 510 [--pool OTHER_MEMBER ...] [--no-states] \
+        [--read-cap MB/s]
 
 ``--read-cap`` reads the ``(y, k)`` streams by ``pread`` at most that
 many MB/s on average, each read's pages released, and charges every
@@ -648,8 +651,21 @@ def check_solver(report: Report, member: Member, dat: dict) -> None:
             report.note(f"{name}: largest CFL {dat[name][1]['CFL'].max():.3f}")
 
 
-def check_snapshots(report: Report, member: Member, last: int) -> None:
-    """The status file, the horizon covered, and the snapshot pairs."""
+def check_snapshots(
+    report: Report, member: Member, last: int, states: bool = True
+) -> None:
+    """The status file, the horizon covered, and the snapshot pairs.
+
+    Without *states* (``--no-states``) the pairs are reported and
+    nothing about them fails.
+    """
+
+    def judge(ok: bool, text: str) -> None:
+        if states:
+            report.check(ok, text)
+        else:
+            report.note(f"{text} -- {'yes' if ok else 'no'}, not judged")
+
     for status in (FINISHED, STOPPED, TERMINATED, RUNNING):
         path = member.path / status
         if path.is_file():
@@ -676,13 +692,13 @@ def check_snapshots(report: Report, member: Member, last: int) -> None:
             report.note(f"{ref.name}: no partner, not a pair")
             continue
         its = {int(read_meta(f)["it"]) for f in (ref, partner)}
-        report.check(len(its) == 1, f"{ref.name} pair: one step, {its}")
-        pairs.append((its.pop() - member.parent_it, ref.name))
+        judge(len(its) == 1, f"{ref.name} pair: one step, {its}")
+        pairs.append((min(its) - member.parent_it, ref.name))
     if pairs:
         report.note(
             "pairs at steps " + ", ".join(f"{s} ({n})" for s, n in pairs)
         )
-    report.check(
+    judge(
         bool(pairs) and max(pairs)[0] == last,
         f"final pair at the last step, {last}"
         + ("" if pairs else ": no state*.tar pair in the directory"),
@@ -708,6 +724,12 @@ def main(argv: list[str] | None = None) -> int:
         nargs="+",
         default=[],
         help="other members whose reference spectra join the saturation level",
+    )
+    parser.add_argument(
+        "--no-states",
+        action="store_true",
+        help="report the state*.tar pairs and leave them out of the "
+        "verdict (a copy of a member without its states)",
     )
     parser.add_argument(
         "--read-cap",
@@ -757,7 +779,7 @@ def _check(args: argparse.Namespace) -> int:
     check_solver(report, member, dat)
 
     report.section("Snapshots")
-    check_snapshots(report, member, last)
+    check_snapshots(report, member, last, states=not args.no_states)
 
     report.section("Run length")
     empty = [
