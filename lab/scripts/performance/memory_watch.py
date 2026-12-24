@@ -268,7 +268,8 @@ def _load(path: Path) -> list[dict]:
     the pages not yet sent) leaves a run of them where its line was,
     run into the start of the next one.
     """
-    text = path.read_text(newline="")
+    with path.open(newline="") as fh:
+        text = fh.read()
     if (zeros := text.count("\0")) > 0:
         print(
             f"{path}: dropped {zeros} zero bytes (a sample the "
