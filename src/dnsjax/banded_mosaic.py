@@ -12,10 +12,15 @@ warps, and the kernels give every lane one mode: a tile holds a multiple
 of 128 modes.  A lane loads the real and the imaginary column of its
 mode, so each factor entry is read once for both.
 
-**Barriers.**  Every row and column is loaded and stored under one layout,
-so a lane only ever reads back what it wrote itself, and the barriers
-that Mosaic puts between memory accesses, four per wall-normal row,
-order nothing.  They are switched off (:data:`AUTO_BARRIERS`).
+**Barriers.**  The barriers that Mosaic puts between memory accesses, four
+per wall-normal row, are switched off (:data:`AUTO_BARRIERS`).  JAX asks of
+a kernel without them that no thread both reads and writes a region of
+memory, since a layout may give an element to one lane on the way out and
+to another on the way back.  The second sweep here does read the rows that
+the first one wrote, but every load and store of a row has the one strided
+layout, whose map from lanes to elements is the same in both directions.
+So a lane reads back only what it wrote itself, which a GPU keeps in
+order without a barrier.
 
 Trimmed factors are not implemented here.
 """
