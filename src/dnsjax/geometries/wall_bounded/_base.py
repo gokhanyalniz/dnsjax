@@ -11,7 +11,7 @@ Measurements and rejected alternatives: ``docs/design/wall-bounded.md``.
 """
 
 import copy
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import partial
 
@@ -1156,7 +1156,7 @@ def cfl_inverse_spacing(
 
 
 def build_helmholtz_operator(
-    bands: Callable[[float, object, object], list[Array]],
+    bands: Callable[[float, object, object], Iterable[Array]],
     fourier: object,
     flow: object,
 ) -> object:
@@ -1178,7 +1178,7 @@ def rebuild_dt_leaves(
     dt: Array,
     fourier: object,
     flow: object,
-    bands: Callable[[Array, object, object], list[Array]],
+    bands: Callable[[Array, object, object], Iterable[Array]],
     dense: Callable[[Array, object, object], object],
     imm_leaves: Callable[[object, object], dict[str, object]],
 ) -> dict[str, object]:

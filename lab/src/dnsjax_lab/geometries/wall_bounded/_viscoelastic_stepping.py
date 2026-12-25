@@ -290,7 +290,8 @@ def _build_hc_operator(
                 f"H_c band half-width {p} cannot hold the "
                 f"{params.res.fd_order}-offset Laplacian BC wall row"
             )
-        bands = [
+        # Lazy, so that each band is freed before the next one is built.
+        bands = (
             _build_Hc_band_gpu(
                 base,
                 walls,
@@ -307,7 +308,7 @@ def _build_hc_operator(
                 flow_.hc_spin_bases(fourier_, _SPIN_ORDER, banded=True, p=p),
                 strict=True,
             )
-        ]
+        )
         if label is not None:
             return _build_banded_operator(bands, label)
         return _factor_banded_operator(bands, like=flow_.Hc_op)

@@ -32,6 +32,8 @@ step itself (:func:`_imm_iteration_vp`).  The terms it has in common
 with the annulus's legacy pass: :mod:`._curvilinear_primitive_imm`.
 """
 
+from collections.abc import Iterator
+
 from jax import Array
 from jax import numpy as jnp
 
@@ -174,7 +176,7 @@ def _hk_bands(
     dt: float | Array,
     fourier_: Fourier,
     flow_: CylindricalFlow,
-) -> list[Array]:
+) -> Iterator[Array]:
     r"""Assemble the banded `$H_k$` group (+, -, z) at *dt*.
 
     As :func:`.cartesian._hk_bands` -- single-sourced for the
@@ -190,7 +192,7 @@ def _hk_bands(
     kz2_s = fourier_.kz2[0, ..., None]
     band_even = _banded_from_dense(flow_.A_base_even, p_band)
     band_odd = _banded_from_dense(flow_.A_base_odd, p_band)
-    return [
+    return (
         _build_Hk_band_gpu(
             band_even,
             band_odd,
@@ -204,7 +206,7 @@ def _hk_bands(
             p_band,
         )
         for parity, meff2 in _hk_groups(fourier_)
-    ]
+    )
 
 
 def _hk_dense_op(

@@ -156,6 +156,13 @@ would be a few hundred separately compiled operations; jitted, it reads the
 band in place in both loops, with 45 MB of temporaries at the per-rank block
 above against 0.9 GB for a version that transposes the band first.
 
+A group's bands come from a generator, each freed once it is factored, and the
+whole factors are freed as the stored ones are made. With every band of the
+group in one list and every factor held to the end, the setup of the pipe would
+hold 77 arrays of the size of one complex scalar field on the kernel path, as
+many as a step; it holds 36 (whole factors at `fd_order` 8;
+`memory_budget.py`, the `setup` column).
+
 ## The structural zeros of the factors
 
 A finite-difference row reaches the full half-bandwidth $p$ only next to a

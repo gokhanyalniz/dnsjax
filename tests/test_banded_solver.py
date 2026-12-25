@@ -27,7 +27,8 @@ solve and its derivatives through them included, are
    each mode's operator, and the growth and residual it reports are
    NumPy's (the residual on perturbed factors, where it is far above
    round-off).  Where growth can occur at all: a scan of the operators'
-   one shift, over the CGL and tanh grids.
+   one shift, over the CGL and tanh grids.  The build holds no more than it
+   must (``test_build_frees_its_arrays``).
 
 Multi-device solve coverage (per-shard factor padding on a
 (2, 2) mesh) lives in ``test_banded_solver_sharded.py``.
@@ -311,7 +312,7 @@ def test_stacked_operators() -> None:
     bs = [rng.standard_normal(Ny) for _ in range(3)]
     cols = [jnp.tile(jnp.asarray(b)[:, None, None], (1, Nkz, Nkx)) for b in bs]
     stk = _stack_banded_operators(
-        *[_banded_op_from_dense(A, p, Nkz, Nkx) for A in As]
+        [_banded_op_from_dense(A, p, Nkz, Nkx) for A in As]
     )
     for ca in (0, 1):
         X = np.asarray(stk.solve(jnp.stack(cols, axis=ca), component_axis=ca))
@@ -435,7 +436,7 @@ def test_trimmed_factors() -> None:
         assert got == shape, (got, shape)
         assert op.half_bandwidth == p
         whole = _stack_banded_operators(
-            *[
+            [
                 PerModeBandedOperator.from_mode_inner_factors(
                     *_banded_factor_mode_inner(band)
                 )
@@ -468,6 +469,45 @@ def test_trimmed_factors() -> None:
             jax.tree.leaves(again), jax.tree.leaves(op), strict=True
         ):
             assert_allclose(np.asarray(a), np.asarray(r), rtol=1e-14)
+
+
+def test_build_frees_its_arrays() -> None:
+    """The build of a group drops each band, and then the whole factors.
+
+    A band is gone once the generator is asked for the next one, and when
+    the stored parts are stacked no whole factor is left, so that the
+    setup needs less memory than a step.
+    """
+    import weakref
+
+    import dnsjax.solvers as solvers
+
+    Nkz, Nkx = params.res.nz - 1, params.res.nx // 2
+    p, Ny, C = 4, 37, 3  # an Ny of its own, to know its arrays by shape
+    seen = []
+
+    def bands():
+        for c in range(C):
+            A = _tile_modes(_make_random_banded(Ny, p, seed=80 + c), Nkz, Nkx)
+            held = [_banded_from_dense(A, p)]
+            seen.append(weakref.ref(held[0]))
+            yield held.pop()
+            assert seen[-1]() is None, f"band {c} is still held"
+
+    stack, whole = solvers._stack_arrays, {(Ny, q, Nkz, Nkx) for q in (4, 5)}
+    left = []
+
+    def stacking(parts, axis):
+        left.append(whole & {a.shape for a in jax.live_arrays()})
+        return stack(parts, axis)
+
+    solvers._stack_arrays = stacking
+    try:
+        op = _build_banded_operator(bands(), "freed")
+    finally:
+        solvers._stack_arrays = stack
+    assert len(seen) == C and op.L.shape[1] == C
+    assert len(left) == len(jax.tree.leaves(op)) and not any(left), left
 
 
 def test_build_banded_operator_checks() -> None:

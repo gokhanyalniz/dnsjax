@@ -15,7 +15,7 @@ Measurements and rejected alternatives: ``docs/design/wall-bounded.md``.
 """
 
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 import jax
@@ -732,7 +732,7 @@ def _hk_bands(
     dt: float | Array,
     fourier_: Fourier,
     flow_: CartesianFlow,
-) -> list[Array]:
+) -> Iterator[Array]:
     r"""Assemble the banded `$H_k$` group at *dt* (banded backend).
 
     Single-sources the band assembly for the setup-checked build, the
@@ -743,18 +743,18 @@ def _hk_bands(
     ``dt``-independent) `$L_k$`, a static shape, so this works inside
     ``jit`` where a host-side ``matrix_half_bandwidth`` on the traced
     ``D2`` could not.
+
+    A generator, in every geometry: a band is built when the
+    factorization asks for it, which frees it before the next one.
     """
-    k2_s = fourier_.k2[0, ..., None]
-    return [
-        _build_Hk_band_gpu(
-            flow_.D2.dense,
-            k2_s,
-            dt,
-            params.step.implicitness,
-            1.0 / params.phys.re,
-            flow_.Lk_op.half_bandwidth,
-        )
-    ]
+    yield _build_Hk_band_gpu(
+        flow_.D2.dense,
+        fourier_.k2[0, ..., None],
+        dt,
+        params.step.implicitness,
+        1.0 / params.phys.re,
+        flow_.Lk_op.half_bandwidth,
+    )
 
 
 def _hk_dense_op(

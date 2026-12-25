@@ -32,6 +32,8 @@ step itself (:func:`_imm_iteration_vp`).  The terms it has in common
 with the pipe's legacy pass: :mod:`._curvilinear_primitive_imm`.
 """
 
+from collections.abc import Iterator
+
 from jax import Array
 from jax import numpy as jnp
 
@@ -129,7 +131,7 @@ def _hk_bands(
     dt: float | Array,
     fourier_: Fourier,
     flow_: AnnularFlow,
-) -> list[Array]:
+) -> Iterator[Array]:
     r"""Assemble the banded `$H_k$` group (+, -, z) at *dt*.
 
     As :func:`.cartesian._hk_bands` -- single-sourced for the
@@ -141,7 +143,7 @@ def _hk_bands(
     kz2_s = fourier_.kz2[0, ..., None]
     # The (solvent) viscosity ``derived_params.nu``: 1/re unless the
     # flow's spec derives another (``FlowSpec.viscosity``).
-    return [
+    return (
         _build_Hk_band_gpu(
             flow_.A_base.dense,
             meff2,
@@ -153,7 +155,7 @@ def _hk_bands(
             flow_.Lk_op.half_bandwidth,
         )
         for meff2 in spin_meff2(fourier_.m[0, ..., None])
-    ]
+    )
 
 
 def _hk_dense_op(

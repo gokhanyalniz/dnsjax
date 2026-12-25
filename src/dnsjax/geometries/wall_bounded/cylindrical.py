@@ -103,7 +103,7 @@ Measurements and rejected alternatives: ``docs/design/wall-bounded.md``.
 """
 
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import ClassVar
 
@@ -1538,7 +1538,7 @@ def _hk_vw_bands(
     dt: float | Array,
     fourier_: Fourier,
     flow_: CylindricalFlow,
-) -> list[Array]:
+) -> Iterator[Array]:
     r"""Assemble the banded spin-pair Helmholtz group at *dt*.
 
     `$(L_{s+}, L_{s-})$`, default scheme, banded backend.
@@ -1578,11 +1578,11 @@ def _hk_vw_bands(
         )
 
     (par_p, meff2_p), (par_m, meff2_m) = _vw_spin_groups(fourier_)
-    band_plus = _band(par_p, meff2_p)
-    band_minus = jnp.where(
+    # Named, a band would stay alive while the next one is built.
+    yield _band(par_p, meff2_p)
+    yield jnp.where(
         mean_s[..., None], _band(m_is_even_s, m_s**2), _band(par_m, meff2_m)
     )
-    return [band_plus, band_minus]
 
 
 def _hk_vw_dense_mats(

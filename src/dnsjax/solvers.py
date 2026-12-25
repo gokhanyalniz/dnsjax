@@ -79,7 +79,7 @@ from __future__ import annotations
 
 import importlib
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import partial
 from types import ModuleType
@@ -1290,20 +1290,45 @@ def _kernel_storage(
     )(*factors)
 
 
+def _released[T](items: list[T]) -> Iterator[T]:
+    """Hand out the *items* in order, emptying their list on the way.
+
+    A loop over arrays that nothing else holds frees each one when it
+    moves on to the next, so that a setup step need not hold its whole
+    input beside its whole output.
+    """
+    while items:
+        yield items.pop(0)
+
+
 def _stack_banded_operators(
-    *ops: PerModeBandedOperator,
+    ops: Iterable[PerModeBandedOperator],
 ) -> PerModeBandedOperator:
     """Stack banded operators along the family axis.
 
     One band family per operator, on :func:`_family_axis`: leading on
-    the kernel path, right after the wall-normal axis on CPU.
+    the kernel path, right after the wall-normal axis on CPU.  The
+    factors are stacked array by array, each part freed before the next
+    array, where the caller holds no reference (:func:`_released`).
     """
     axis = _family_axis()
-    return jax.tree.map(lambda *parts: jnp.stack(parts, axis=axis), *ops)
+    flat = [jax.tree.flatten(op) for op in ops]
+    tree = flat[0][1]
+    parts = list(zip(*(leaves for leaves, _ in flat), strict=True))
+    del flat
+    return jax.tree.unflatten(
+        tree, [_stack_arrays(part, axis) for part in _released(parts)]
+    )
+
+
+@partial(jax.jit, static_argnums=1)
+def _stack_arrays(parts: tuple[Array, ...], axis: int) -> Array:
+    """``jnp.stack``, by a name that ``memory_budget.py`` can follow."""
+    return jnp.stack(parts, axis=axis)
 
 
 def _pack_banded_factors(
-    factors: list[tuple[Array, Array]], trim: _BandTrim | None
+    factors: Iterable[tuple[Array, Array]], trim: _BandTrim | None
 ) -> PerModeBandedOperator:
     """Assemble factored band pairs into one banded operator.
 
@@ -1318,11 +1343,13 @@ def _pack_banded_factors(
         PerModeBandedOperator.from_mode_inner_factors(L, U, trim)
         for (L, U) in factors
     ]
-    return ops[0] if len(ops) == 1 else _stack_banded_operators(*ops)
+    if len(ops) == 1:
+        return ops[0]
+    return _stack_banded_operators(_released(ops))
 
 
 def _factor_banded_operator(
-    a_bands: list[Array], like: PerModeBandedOperator
+    a_bands: Iterable[Array], like: PerModeBandedOperator
 ) -> PerModeBandedOperator:
     r"""Factor one operator group for the banded backend, unchecked.
 
@@ -1432,12 +1459,12 @@ _NO_PIVOT_GROWTH_TOL: float = 1e3
 
 
 def _build_banded_operator(
-    a_bands: list[Array],
+    a_bands: Iterable[Array],
     label: str,
 ) -> PerModeBandedOperator:
     r"""Factor one operator group for the banded backend, with checks.
 
-    For one operator group (``a_bands`` has one banded operator, or
+    For one operator group (``a_bands`` yields one banded operator, or
     several that are stacked into one homogeneous operator): factor
     each with the no-pivot banded LU, then verify the group once at
     setup:
@@ -1458,6 +1485,13 @@ def _build_banded_operator(
     program per band (:func:`_factor_checked`), their cross-device
     maxima two small ones; only the two scalars cross to the host.
 
+    **Memory.**  A band is as large as its whole factors, and larger than
+    the trimmed ones that a run may keep.  Bands from a generator are
+    built one at a time, each freed once factored, and the whole factors
+    are freed as the stored ones are made
+    (``lab/scripts/performance/memory_budget.py`` compares the setup's
+    peak with the step's).
+
     Parameters
     ----------
     a_bands:
@@ -1465,7 +1499,10 @@ def _build_banded_operator(
     label:
         Operator-group name for the diagnostic (e.g. ``"Hk"``).
     """
-    checked = [_factor_checked(A) for A in a_bands]
+    checked = []
+    for a_band in a_bands:
+        checked.append(_factor_checked(a_band))
+        del a_band  # before the loop asks for the next one
     # The cross-device maxima run here, outside the looping program
     # (Design notes: "The setup check's programs").
     resids = [float(jnp.max(r)) for _, _, r, _, _ in checked]
@@ -1504,10 +1541,10 @@ def _build_banded_operator(
             f"(residual {resid:.2e}, growth {growth:.1e})"
         )
     factors = [(L, U) for L, U, *_ in checked]
-    if _kernel() and not _TRIM_KERNEL_FACTORS:
-        return _pack_banded_factors(factors, None)
-    # The group shares one trim: the widest reach of any member, row by row.
-    reach = np.max([_row_reach(L, U) for L, U in factors], axis=0)
-    return _pack_banded_factors(
-        factors, _least_trim(*reach, factors[0][0].shape[1])
-    )
+    del checked
+    trim = None
+    if not _kernel() or _TRIM_KERNEL_FACTORS:
+        # One trim for the group: the widest reach of any member's rows.
+        reach = np.max([_row_reach(L, U) for L, U in factors], axis=0)
+        trim = _least_trim(*reach, factors[0][0].shape[1])
+    return _pack_banded_factors(_released(factors), trim)

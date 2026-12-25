@@ -107,7 +107,7 @@ Measurements and rejected alternatives: ``docs/design/wall-bounded.md``.
 """
 
 import copy
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import ClassVar
 
@@ -931,7 +931,7 @@ def _hk_vw_bands(
     dt: float | Array,
     fourier_: Fourier,
     flow_: AnnularFlow,
-) -> list[Array]:
+) -> Iterator[Array]:
     r"""Assemble the banded `$(\Phi, \omega_r)$` Helmholtz pair at *dt*.
 
     Default scheme, banded backend.
@@ -946,7 +946,7 @@ def _hk_vw_bands(
     influence matrix corrects.
     """
     kz2_s = fourier_.kz2[0, ..., None]
-    return [
+    return (
         _build_Hk_band_gpu(
             flow_.A_base.dense,
             meff2,
@@ -958,7 +958,7 @@ def _hk_vw_bands(
             flow_.Lk_op.half_bandwidth,
         )
         for meff2 in _vw_meff2(fourier_)
-    ]
+    )
 
 
 def _hk_vw_dense_op(

@@ -66,6 +66,13 @@ rank's exchange partners, ``np0 + np1 - 2`` (the ``dnsjax.parameters``
 Design notes, "Memory per exchange partner"), so measure it on the grid
 in question, or scale it by that law.
 
+**The setup.**  A run allocates its operators before its state, and
+building them takes more than keeping them: a band is assembled, factored
+whole, then cut, padded and stacked.  The ``setup`` column is the peak of
+that: before each of the setup's programs (:data:`SETUP`), the arrays that
+are alive, plus the program's own temporaries and outputs.  A node's total
+takes whichever of setup and step is larger.
+
 **The step on an NVIDIA GPU, without one.**  ``--gpu SPEC`` compiles
 the same program for the GPU that *SPEC* describes and reads its
 device-memory assignment: XLA's CUDA compiler runs in full (fusion,
@@ -111,12 +118,14 @@ each forces ``np0 * np1`` CPU devices.  Expect a minute or two per row.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
 import os
 import shlex
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -126,7 +135,16 @@ GIB = 2**30
 NY_MIN = 33
 
 #: The reported quantities, as ``memory_analysis`` fields.
-FIELDS = ("argument", "temp", "output", "alias")
+FIELDS = ("argument", "temp", "output", "alias", "setup")
+
+#: The programs of :mod:`dnsjax.solvers` that build the banded operators.
+SETUP = (
+    "_assemble_banded_jit",
+    "_factor_checked",
+    "_trim_factors",
+    "_kernel_storage",
+    "_stack_arrays",
+)
 
 #: The step programs ``--dump`` keeps (an XLA module-name pattern).
 STEP_MODULES = ".*(predict_and_fully_correct|step_cnab2).*"
@@ -277,6 +295,50 @@ def _lower_on(mesh, step, args: tuple):
             return traced.lower()
 
 
+@contextlib.contextmanager
+def _setup_peak() -> Iterator[list[int]]:
+    """Follow one device's memory while a flow is built.
+
+    Yields a list whose one entry is the peak in bytes, as the module
+    docstring's "The setup" defines it; every program runs as usual.
+    """
+    import jax
+
+    import dnsjax.solvers as solvers
+
+    def alive() -> int:
+        """Bytes of one device's part of every live array."""
+        return sum(
+            math.prod(a.sharding.shard_shape(a.shape)) * a.itemsize
+            for a in jax.live_arrays()
+        )
+
+    peak = [0]
+
+    def followed(program):
+        def call(*args, **kwargs):
+            if not any(
+                isinstance(leaf, jax.core.Tracer)
+                for leaf in jax.tree.leaves((args, kwargs))
+            ):
+                m = program.lower(*args, **kwargs).compile().memory_analysis()
+                own = m.temp_size_in_bytes + m.output_size_in_bytes
+                peak[0] = max(peak[0], alive() + own - m.alias_size_in_bytes)
+            return program(*args, **kwargs)
+
+        return call
+
+    held = {name: getattr(solvers, name) for name in SETUP}
+    for name, program in held.items():
+        setattr(solvers, name, followed(program))
+    try:
+        yield peak
+    finally:
+        peak[0] = max(peak[0], alive())
+        for name, program in held.items():
+            setattr(solvers, name, program)
+
+
 def _card_args(args: argparse.Namespace) -> list[str]:
     """What makes the parameters those of a run on the card of ``--gpu``."""
     return ["--dist.platform", "cuda"] if args.gpu else []
@@ -337,7 +399,8 @@ def _child(args: argparse.Namespace) -> int:
         if params.solver.wall_normal_matvec == "auto":
             params.solver.wall_normal_matvec = "dense"
     spec = spec_for(params.phys.system)
-    mod = importlib.import_module(spec.flow_module)
+    with _setup_peak() as setup:
+        mod = importlib.import_module(spec.flow_module)
     state = mod.init_state()
     to_solver = getattr(mod, "to_solver_basis", None)
     if to_solver is not None:
@@ -389,6 +452,7 @@ def _child(args: argparse.Namespace) -> int:
                 "output": m.output_size_in_bytes,
                 "alias": m.alias_size_in_bytes,
                 "temp": m.temp_size_in_bytes,
+                "setup": setup[0],
             }
         ),
         flush=True,
@@ -563,13 +627,14 @@ def main() -> int:
     print(
         "\nGiB per rank at production size: args = state + operators "
         "(resident),\ntemp = the step's peak transient, out = outputs "
-        "not aliased to inputs,\nfixed = the part independent of nx "
-        "(already in the others); y = the\nreduced wall-normal size when "
-        "it is not the production one.\n"
+        "not aliased to inputs,\nrank = their sum, fixed = the part of it "
+        "independent of nx; setup = the peak\nwhile the operators are "
+        "built, before the state exists; y = the reduced\nwall-normal size "
+        "when it is not the production one.\n"
     )
     head = (
         f"{'layout':>8} {'chunks':>6} {'args':>7} {'temp':>7} {'out':>6} "
-        f"{'rank':>7} {'fixed':>6} {'node':>7}  {'y':>4}"
+        f"{'rank':>7} {'fixed':>6} {'setup':>7} {'node':>7}  {'y':>4}"
     )
     print(head)
     worst = 0
@@ -609,17 +674,19 @@ def main() -> int:
                     fixed += c * ys / GIB
             out = pred["output"] - pred["alias"]
             rank = pred["argument"] + pred["temp"] + out
-            node = per_node * (rank + args.overhead_gib)
+            node = per_node * (max(rank, pred["setup"]) + args.overhead_gib)
             line = (
                 f"{text:>8} {chunk:>6} {pred['argument']:7.3f} "
                 f"{pred['temp']:7.3f} {out:6.3f} {rank:7.3f} {fixed:6.3f} "
+                f"{pred['setup']:7.3f} "
                 f"{node:7.1f}  {ny_red if ny_red != ny else '':>4}"
             )
             if args.node_gib is not None:
                 line += "  fits" if node <= args.node_gib else "  OVER"
             print(line + pads, flush=True)
     note = (
-        f"\nnode = {args.ranks_per_node or 'all'} ranks x (rank + "
+        f"\nnode = {args.ranks_per_node or 'all'} ranks x (the larger of "
+        "rank and setup + "
         f"{args.overhead_gib:.2f} GiB per-process overhead)"
     )
     if args.node_gib is not None:
