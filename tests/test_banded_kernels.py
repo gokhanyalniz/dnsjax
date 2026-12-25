@@ -35,6 +35,10 @@ rates `$A'$` and `$b'$`,
     under an abstract mesh do not compare equal, so reverse mode is
     lowered on a GPU only (``lab/scripts/diagnostics/grad_probe.py``).
 
+``solve``, ``derivatives``, ``batches`` and ``lowering`` run on whole
+factors and on trimmed ones (:data:`TRIM`), from bands whose interior rows
+reach half as far as the end ones, as a finite-difference operator's do.
+
 All but ``sweep`` run on one device and on a ``(2, 2)`` mesh, a process
 each.  What a CPU cannot show is that the compiled program is right on a
 card.  ``--dist.platform cuda`` runs the compiled kernels, all but
@@ -59,6 +63,13 @@ from _live import report
 
 CHECKS = ("sweep", "solve", "derivatives", "batches", "lowering")
 N, P = 14, 4
+
+#: The trimmed factors, as ``dnsjax.solvers._BandTrim``'s fields, of a band
+#: whose rows reach :data:`REACH` from the diagonal but for its ``WIDE``
+#: first and last.  Elimination carries the reach of the last wide row at
+#: the top one row further, so the upper factor keeps a full row more.
+REACH, WIDE = 2, 3
+TRIM = (REACH, WIDE, REACH, WIDE + 1)
 
 
 def _dense_from_factors(L, U):
@@ -160,10 +171,11 @@ class _Case:
     """Operators over the mode plane, a band and a dense matrix each.
 
     Every mode and component has a system of its own, so that a mode or a
-    component solved with another's factors fails.
+    component solved with another's factors fails.  With *trimmed*, the
+    bands and the operator's storage are those of :data:`TRIM`.
     """
 
-    def __init__(self, families: int, seed: int):
+    def __init__(self, families: int, seed: int, trimmed: bool):
         import jax
         import numpy as np
         from jax.sharding import NamedSharding, PartitionSpec
@@ -172,6 +184,7 @@ class _Case:
 
         self.rng = np.random.default_rng(seed)
         self.families = families
+        self.trimmed = trimmed
         # No tile divides a device's plane, on either mesh.
         self.plane = (3 * sharding.np0, 5 * sharding.np1)
 
@@ -190,6 +203,12 @@ class _Case:
 
         i, j = np.indices((N, N))
         inside = np.abs(i - j) <= P
+        if self.trimmed:
+            inside &= (
+                (np.abs(i - j) <= REACH)
+                | ((i < WIDE) & (j > i))
+                | ((i >= N - WIDE) & (j < i))
+            )
         dense = np.where(
             inside,
             scale * self.rng.normal(size=(self.families, *self.plane, N, N)),
@@ -210,13 +229,13 @@ class _Case:
             b = b + 1j * self.rng.normal(size=shape)
         return self.place_field(b), np.asarray(b)
 
+    def operator(self, bands):
+        """The operator the solver stores for *bands*, differentiable."""
+        import dnsjax.solvers as solvers
 
-def _operator(bands):
-    """The operator the solver stores for *bands*, differentiable."""
-    import dnsjax.solvers as solvers
-
-    factors = [solvers._banded_factor_mode_inner(a) for a in bands]
-    return solvers._pack_banded_factors(factors, None)
+        factors = [solvers._banded_factor_mode_inner(a) for a in bands]
+        trim = solvers._BandTrim(*TRIM) if self.trimmed else None
+        return solvers._pack_banded_factors(factors, trim)
 
 
 #: Families, and the right-hand side's leading axes with its component axis.
@@ -226,21 +245,21 @@ SHAPES = ((1, (N,), 0), (1, (3, N), 0), (1, (N, 3), 1)) + (
 )
 
 
-def check_solve(kernel: str) -> None:
+def check_solve(kernel: str, trimmed: bool) -> None:
     import _gpu_kernels
     import jax
     import numpy as np
 
     for families, lead, axis in SHAPES:
-        case = _Case(families, seed=families)
+        case = _Case(families, families, trimmed)
         bands, A = case.bands(0.3, 3.0)
         for dtype in (float, complex):
             b, b_np = case.field(*lead, dtype=dtype)
             with _gpu_kernels.executing(kernel):
                 x = jax.jit(
-                    lambda bands, b, axis=axis: _operator(bands).solve(
-                        b, component_axis=axis
-                    )
+                    lambda bands, b, axis=axis, case=case: case.operator(
+                        bands
+                    ).solve(b, component_axis=axis)
                 )(bands, b)
             assert x.dtype == b_np.dtype, x.dtype
             assert x.sharding.spec == b.sharding.spec, x.sharding
@@ -252,14 +271,14 @@ def check_solve(kernel: str) -> None:
     print(f"solve: {2 * len(SHAPES)} operators match the dense ones")
 
 
-def check_derivatives(kernel: str) -> None:
+def check_derivatives(kernel: str, trimmed: bool) -> None:
     import _gpu_kernels
     import jax
     import jax.numpy as jnp
     import numpy as np
 
     for families, lead, axis in SHAPES[2:4]:
-        case = _Case(families, seed=10 + families)
+        case = _Case(families, 10 + families, trimmed)
         bands, A = case.bands(0.3, 3.0)
         dbands, dA = case.bands(0.2, 0.5)
         (b, b_np), (db, db_np) = case.field(*lead), case.field(*lead)
@@ -275,8 +294,8 @@ def check_derivatives(kernel: str) -> None:
         slope = np.sum((x.conj() * dx).real)
         curvature = np.sum(np.abs(dx) ** 2 + (x.conj() * ddx).real)
 
-        def solve(bands, b, axis=axis):
-            return _operator(bands).solve(b, component_axis=axis)
+        def solve(bands, b, axis=axis, case=case):
+            return case.operator(bands).solve(b, component_axis=axis)
 
         def energy(bands, b, solve=solve):
             return jnp.sum(jnp.abs(solve(bands, b)) ** 2) / 2
@@ -316,7 +335,7 @@ def check_derivatives(kernel: str) -> None:
     print("derivatives: forward, reverse and second match the dense ones")
 
 
-def check_batches(kernel: str) -> None:
+def check_batches(kernel: str, trimmed: bool) -> None:
     import _gpu_kernels
     import jax
     import jax.numpy as jnp
@@ -324,12 +343,12 @@ def check_batches(kernel: str) -> None:
 
     size = 2
     for families, lead, axis in SHAPES[1:4]:
-        case = _Case(families, seed=20 + families)
+        case = _Case(families, 20 + families, trimmed)
         made = [case.bands(0.3, 3.0) for _ in range(size)]
         fields = [case.field(*lead) for _ in range(size)]
 
-        def solve(bands, b, axis=axis):
-            return _operator(bands).solve(b, component_axis=axis)
+        def solve(bands, b, axis=axis, case=case):
+            return case.operator(bands).solve(b, component_axis=axis)
 
         def want(i, j, made=made, fields=fields, axis=axis):
             b = np.moveaxis(fields[j][1], axis, 0)
@@ -367,7 +386,7 @@ def check_batches(kernel: str) -> None:
     print("batches: every one matches the dense solves")
 
 
-def check_lowering(kernel: str) -> None:
+def check_lowering(kernel: str, trimmed: bool) -> None:
     import _gpu_kernels
     import _triton_on_numpy
     import jax
@@ -387,10 +406,10 @@ def check_lowering(kernel: str) -> None:
 
     compiled = kernel == "triton" and _triton_on_numpy.real_lowering()
     for families, lead, axis in SHAPES[2:4]:
-        case = _Case(families, seed=30)
+        case = _Case(families, 30, trimmed)
         b = case.field(*lead)[0]
         with _gpu_kernels.executing(kernel):
-            op = _operator(case.bands(0.3, 3.0)[0])
+            op = case.operator(case.bands(0.3, 3.0)[0])
 
         def solve(op, b, axis=axis):
             return op.solve(b, component_axis=axis)
@@ -440,7 +459,13 @@ def _worker(check: str, kernel: str, np0: int, np1: int) -> None:
     )
     padded_res.set_padded_resolution(params)
     configure_jax_platform(platform_from_argv(), double_precision=True)
-    globals()[f"check_{check}"](kernel)
+    run = globals()[f"check_{check}"]
+    if check == "sweep":  # its rows name their factors
+        run(kernel)
+        return
+    for trimmed in (False, True):
+        print("trimmed" if trimmed else "whole", end=" ")
+        run(kernel, trimmed)
 
 
 def _main(
