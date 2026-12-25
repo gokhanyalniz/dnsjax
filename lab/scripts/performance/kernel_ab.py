@@ -5,9 +5,9 @@ One process, on one GPU, on the flow and grid that the solver's own flags
 describe.  ``--arms`` names the variants; the first is the reference that
 the others are timed against::
 
-    # is the kernel as fast as the reference one?  (JAX 0.12.1 only)
+    # how do the variants compare on this flow?
     .venv/bin/python lab/scripts/performance/kernel_ab.py \
-        --arms pallas triton triton:4x32 triton:trimmed mosaic \
+        --arms triton triton:4x32 triton:trimmed triton:stencil mosaic \
         --dist.platform cuda --phys.system plane-couette \
         --res.nx 256 --res.ny 129 --res.nz 256
     # which tile and warp count?  the solves alone
@@ -17,8 +17,7 @@ the others are timed against::
     # the fastest of such a table, per kernel
     .venv/bin/python lab/scripts/performance/kernel_ab.py --pick sweep.csv
 
-An arm is a kernel (``triton``, ``mosaic``, or ``pallas``, the reference in
-``_pallas_reference.py``, which needs JAX 0.12.1) and, colon-separated, what
+An arm is a kernel (``triton`` or ``mosaic``) and, colon-separated, what
 differs from its defaults: ``KZxKX``, the tile; ``wN``, Triton's warps per
 program; ``trimmed``, the factors without the structural zeros
 (``dnsjax.solvers._TRIM_KERNEL_FACTORS``); ``barriers``, Mosaic with the
@@ -65,7 +64,6 @@ import argparse
 import contextlib
 import copy
 import csv
-import functools
 import importlib
 import math
 import statistics
@@ -131,18 +129,16 @@ class Arm:
         return whole and 1 <= self.per_lane <= 4
 
 
-#: Each kernel's own tile.
-TILES = {**KERNEL_TILES, "pallas": (2, 32)}
-
-
 def parse_arm(name: str) -> Arm:
     """The arm that *name* describes (module docstring)."""
     kernel, *rest = name.split(":")
-    if kernel not in TILES:
-        raise SystemExit(f"{name}: no kernel {kernel!r}, only {list(TILES)}")
-    chosen: dict = {"tile": TILES[kernel]}
+    if kernel not in KERNEL_TILES:
+        raise SystemExit(
+            f"{name}: no kernel {kernel!r}, only {list(KERNEL_TILES)}"
+        )
+    chosen: dict = {"tile": KERNEL_TILES[kernel]}
     for part in rest:
-        if part == "trimmed" and kernel != "pallas":
+        if part == "trimmed":
             chosen["trimmed"] = True
         elif part == "barriers" and kernel == "mosaic":
             chosen["barriers"] = True
@@ -175,33 +171,21 @@ def chosen(arm: Arm, on_cpu: bool) -> Iterator[None]:
             stack.callback(setattr, owner, name, getattr(owner, name))
             setattr(owner, name, value)
 
-        put(
-            solvers,
-            "_force_kernel",
-            "triton" if arm.kernel == "pallas" else arm.kernel,
-        )
+        put(solvers, "_force_kernel", arm.kernel)
         put(solvers, "_TRIM_KERNEL_FACTORS", arm.trimmed)
         put(params.solver, "tile_kz", arm.tile[0])
         put(params.solver, "tile_kx", arm.tile[1])
         if arm.stencil:
             put(params.solver, "wall_normal_matvec", "banded")
-        if arm.kernel == "pallas":
-            import _pallas_reference as module
+        if on_cpu:
+            import _gpu_kernels
 
-            module.INTERPRET = on_cpu
-            # ``pallas_call`` leaves out the mesh axes a result varies over.
-            unchecked = functools.partial(solvers.shard_map, check_vma=False)
-            put(solvers, "shard_map", unchecked)
+            stack.enter_context(_gpu_kernels.executing(arm.kernel))
+        module = solvers._kernel_module()
+        if arm.kernel == "mosaic":
+            put(module, "AUTO_BARRIERS", arm.barriers)
         else:
-            if on_cpu:
-                import _gpu_kernels
-
-                stack.enter_context(_gpu_kernels.executing(arm.kernel))
-            module = solvers._kernel_module()
-            if arm.kernel == "mosaic":
-                put(module, "AUTO_BARRIERS", arm.barriers)
-            else:
-                put(module, "NUM_WARPS", arm.warps)
+            put(module, "NUM_WARPS", arm.warps)
         put(solvers, "_kernel_module", lambda: module)
         yield
 
@@ -339,7 +323,7 @@ def main() -> int:
     for arm in [a for a in others if not a.runs]:
         print(f"left out: {arm.name}, {arm.per_lane:g} numbers per lane")
         others.remove(arm)
-    sys.path[:0] = [str(HERE), str(REPO / "tests")]
+    sys.path.insert(0, str(REPO / "tests"))
 
     from dnsjax.bootstrap import (
         configure_jax_platform,

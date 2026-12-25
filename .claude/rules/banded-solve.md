@@ -5,7 +5,7 @@ paths:
   - "tests/test_banded_*.py"
   - "tests/{_gpu_kernels,_triton_on_numpy}.py"
   - "lab/scripts/performance/{banded_solve_profile,solver_benchmark}.py"
-  - "lab/scripts/performance/{kernel_ab,_pallas_reference}.py"
+  - "lab/scripts/performance/kernel_ab.py"
   - "lab/scripts/diagnostics/{triton_targets,grad_probe}.py"
 ---
 
