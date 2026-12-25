@@ -66,6 +66,18 @@ whole-tile padding (`_tiled_solve`), which leaves the kernels no mask to hold.
 The read-back of the first pass through the output array was coherent without
 the `debug_barrier` between the passes, which stays as a cheap guard.
 
+## No pipelined loads
+
+Triton can prefetch the loads of a loop over several iterations
+(`num_stages`), but only where they feed a matrix product: with Triton 3.9.0
+both sweeps compile to the same program for an H100 under one stage and under
+three. A loop can ask for the stages itself
+(`tl.range(..., num_stages=3)`). That leaves the forward sweep's program as it
+is too, the only one that a time step runs, and sends the transposed sweep's
+loads through shared memory. Prefetching hides the latency of a program's
+loads, which counts only while a card runs too few programs at once to fill
+its memory bandwidth.
+
 ## No input-output aliasing in the kernel
 
 Writing the solution over the right-hand side would be correct, since the first
@@ -146,9 +158,12 @@ above against 0.9 GB for a version that transposes the band first.
 
 ## The structural zeros of the factors
 
-Elimination without pivoting fills nothing outside a row's own reach, and a
-finite-difference row reaches the full half-bandwidth $p$ only next to a wall,
-where its stencil is one-sided. An interior row of the factors reaches
+A finite-difference row reaches the full half-bandwidth $p$ only next to a
+wall, where its stencil is one-sided, and elimination without pivoting keeps a
+row within the columns that it spans or that an earlier row reached. The last
+column of such a band never moves back from one row to the next, so only the
+rows right after the one-sided ones gain entries, and the rest keep their own
+reach. An interior row of the factors reaches
 $\lfloor p/2 \rfloor + 1$ entries below the diagonal and $\lceil p/2 \rceil$
 above it: 5 and 4 of 8 at `fd_order` 8, 4 and 4 at order 7, 4 and 3 at order 6,
 3 and 2 at order 4. Hence 37 to 43 % of the whole factors are zeros, on CGL and

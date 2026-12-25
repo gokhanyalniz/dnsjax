@@ -34,6 +34,8 @@ Usage::
     uv run python lab/scripts/diagnostics/grad_probe.py --full
     uv run python lab/scripts/diagnostics/grad_probe.py \
         --dist.platform cuda
+    uv run python lab/scripts/diagnostics/grad_probe.py --full \
+        --dist.platform cuda --kernels triton mosaic
 
 The default is CPU in double precision.  ``--dist.platform cuda`` needs
 a GPU: there the banded solve and its transpose are compiled for the
@@ -47,6 +49,10 @@ and, as multiples of it, of one forward and of one reverse derivative
 ``--solver.wall_normal_matvec banded`` (or ``dense``) steps the
 wall-bounded configurations with the wall-normal derivatives applied that
 way, and leaves the triply-periodic ones out.
+
+``--full`` takes every kernel of the platform by its name, ``none`` (the
+portable sweep) among them, and ``--kernels`` keeps the configurations that
+solve through the named ones.
 
 ``--mesh 2 2`` steps on four devices, in this process: four GPUs, or on a
 CPU ``XLA_FLAGS=--xla_force_host_platform_device_count=4``.
@@ -125,10 +131,10 @@ SEED = 1
 
 
 def full_rows(platform: str) -> tuple[_Row, ...]:
-    """The cross product behind ``--full``."""
+    """The cross product behind ``--full``, each kernel by its name."""
     from dnsjax.parameters import GPU_KERNELS
 
-    kernels: tuple[str | None, ...] = (None, "none")
+    kernels = ("none",)
     kernels += tuple(k for k, on in GPU_KERNELS.items() if platform in on)
     rows: list[_Row] = []
     for system in SYSTEMS:
@@ -141,6 +147,11 @@ def full_rows(platform: str) -> tuple[_Row, ...]:
                     for kern in kernels if backend == "banded" else (None,):
                         rows.append((system, scheme, n, backend, kern))
     return tuple(rows)
+
+
+def of_kernels(rows: tuple[_Row, ...], kernels: list[str]) -> tuple[_Row, ...]:
+    """The *rows* that name one of *kernels*."""
+    return tuple(row for row in rows if row[4] in kernels)
 
 
 def label(row: _Row) -> str:
@@ -463,6 +474,12 @@ def main() -> None:
         help="Sweep the whole cross product instead of the 12 curated rows.",
     )
     ap.add_argument(
+        "--kernels",
+        nargs="+",
+        metavar="K",
+        help="Keep the rows that name one of these GPU kernels.",
+    )
+    ap.add_argument(
         "--mesh",
         type=int,
         nargs=2,
@@ -486,6 +503,10 @@ def main() -> None:
         rows = tuple(row for row in rows if row[2] > 0)
     if a.matvec:
         rows = tuple(row for row in rows if row[0] != "kolmogorov")
+    if a.kernels:
+        rows = of_kernels(rows, a.kernels)
+        if not rows:
+            ap.error(f"no configuration names a kernel of {a.kernels}")
     print(f"grad_probe: {len(rows)} configurations on {a.platform}\n")
     results = []
     for i, row in enumerate(rows, 1):

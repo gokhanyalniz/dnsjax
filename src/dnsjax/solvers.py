@@ -1060,13 +1060,15 @@ class PerModeBandedOperator:
 
     **Trimmed factors.**  A finite-difference row reaches about half as
     far from the diagonal in the interior as next to a wall, where the
-    stencil is one-sided, and elimination without pivoting fills nothing
-    outside a row's own reach.  At ``fd_order`` 8 an interior row of the
-    factors has 5 sub- and 4 super-diagonals, against 8 and 8 at the
-    walls, so 40 % of the whole factors are zeros (Design notes: "The
-    structural zeros of the factors").  The rows that need the full
-    half-bandwidth are the last ones each sweep reaches, and they go
-    into arrays of their own, ``L_end`` and ``U_end``.
+    stencil is one-sided.  Elimination without pivoting keeps that shape,
+    because the last column of such a band never moves back from one row
+    to the next: a row is filled only as far as an earlier one reached.
+    At ``fd_order`` 8 an interior row of the factors has 5 sub- and 4
+    super-diagonals, against 8 and 8 at the walls, so 40 % of the whole
+    factors are zeros (Design notes: "The structural zeros of the
+    factors").  The rows that need the full half-bandwidth are the last
+    ones each sweep reaches, and they go into arrays of their own,
+    ``L_end`` and ``U_end``.
 
     Attributes
     ----------

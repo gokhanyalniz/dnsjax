@@ -123,7 +123,7 @@ def _is_mean_mode(fourier_: Fourier) -> Array:
     Also true at the divisibility-padding slots of that row and column,
     whose wavenumbers are zero here and whose fields are zero already.
     A mask, not an indexed write: ``.at[:1].set`` on a sharded axis
-    raises under JAX 0.12.1, whose update keeps the axis' partition at
+    raises under JAX 0.12.2, whose update keeps the axis' partition at
     length one.
     """
     return (fourier_.kx == 0) & (fourier_.ky == 0) & (fourier_.kz == 0)

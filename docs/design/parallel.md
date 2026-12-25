@@ -94,7 +94,7 @@ by rank because `jax.devices()` is the global list.
 
 Onto a sharding that spans several processes, `jax.device_put` checks a host
 value first by gathering every process's copy onto each
-(`jax.experimental.multihost_utils.assert_equal`, unconditional in JAX 0.12.1),
+(`jax.experimental.multihost_utils.assert_equal`, unconditional in JAX 0.12.2),
 then concatenating the local copy as often to compare. Each process's peak
 rises by $2.125\ W$ times the array (float64), $W$ being the process count, and
 each call compiles and runs that gather. On ARCHER2, at 128 processes a node,

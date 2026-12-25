@@ -45,6 +45,10 @@ the interior keep only their own reach, ``q_l`` entries of `$L$` and
 `$U$` have arrays of their own.  Each loop over the rows is then two,
 one per array; with whole factors ``n_l = n_u = 0`` and the second is
 not compiled.
+
+Design notes
+------------
+Measurements and rejected alternatives: ``docs/design/solvers.md``.
 """
 
 from __future__ import annotations
@@ -323,7 +327,8 @@ def sweep(
         out_type=jax.ShapeDtypeStruct(b.shape, b.dtype),
         grid=(C, nkz // tile[0], nkx // tile[1]),
         num_warps=NUM_WARPS,
-        # Every row needs the one before it: there is no loop to pipeline.
+        # Pipelining stages act on loads that feed a matrix product, and
+        # there is none here (Design notes: "No pipelined loads").
         num_stages=1,
         compute_capability=COMPUTE_CAPABILITY,
         backend_options=BACKEND_OPTIONS,

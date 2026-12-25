@@ -1172,7 +1172,7 @@ class CylindricalFlow:
         m_sq = m_s**2
 
         if params.solver.backend == "banded":
-            # banded backend: one-program-per-mode banded sweep.
+            # Banded backend: one-program-per-mode banded sweep.
             # Operators are assembled directly in banded storage (no
             # (Nr, Nr) per mode) and factored by the setup-checked
             # no-pivot banded LU (_build_banded_operator).

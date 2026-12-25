@@ -279,6 +279,19 @@ def test_grad_probe() -> None:
             got, said = _main(grad_probe, "--cost", "8", "9", "8")
         assert got == code and row in said, said
         assert "dynamic" not in said, said
+    # Each kernel once: unset stands for one of the named ones.
+    for platform, names in (
+        ("cuda", {"none", "triton", "mosaic"}),
+        ("cpu", {"none"}),
+    ):
+        rows = grad_probe.full_rows(platform)
+        assert len(set(rows)) == len(rows), platform
+        banded = [row for row in rows if row[3] == "banded"]
+        assert {row[4] for row in banded} == names, platform
+        kept = grad_probe.of_kernels(rows, ["triton", "mosaic"])
+        assert kept == tuple(r for r in banded if r[4] != "none"), platform
+    code, said = _main(grad_probe, "--kernels", "triton")
+    assert code == 2 and "no configuration names" in said, (code, said)
     print("grad_probe: OK")
 
 
@@ -436,18 +449,22 @@ def test_gpu_tables() -> None:
     problem |= {"n_spanwise": 64, "card": "x"}
     problem |= {"precision": "double", "scheme": "cnab2"}
 
-    def run(arm: str, ms: float | None, mesh=(1, 1), purpose="time") -> dict:
+    def run(
+        arm: str, ms: float | None, mesh=(1, 1), purpose="time", nodes=1
+    ) -> dict:
         got = {"status": "too big"}
         if ms is not None:
             got = {"status": "ok", "s_per_step": ms / 1e3, "s_per_rhs": 1.0}
             got |= {"peak_gib": 3.0, "stepping_typical_gib": 2.0}
         np0, np1 = mesh
         got |= {"arm": arm, "purpose": purpose, "np0": np0, "np1": np1}
+        got |= {"nodes": nodes}
         return dict.fromkeys(gpu_tables.COLUMNS, "") | problem | got
 
     rows = [run("a", 10), run("a", 10.2), run("b", 5), run("b", 6)]
     rows += [run("a", 99, purpose="memory"), run("c", None)]
     rows += [run("a", 4, (2, 2)), run("d", 7) | {"status": "FAILED"}]
+    rows += [run("a", 8, (2, 1)), run("a", 9, (2, 1), nodes=2)]
     with tempfile.TemporaryDirectory() as scratch:
         path = Path(scratch) / "records.csv"
         with path.open("w", newline="") as f:
@@ -469,6 +486,15 @@ def test_gpu_tables() -> None:
     assert not any("| d |" in x for x in lines), said
     # Four GPUs against the mean of one: 10.1 / 4, over 4.
     assert any(x.endswith("| 4 | 2.52 | 0.63 |") for x in lines), said
+    # Two GPUs of one node are not two nodes with one each.
+    for mesh, ms, up in (("2 x 1", 8, 1.26), ("2 x 1 on 2 nodes", 9, 1.12)):
+        want = f"| 2 | {mesh} | {ms} | {up} | {up / 2:.2f} |"
+        assert any(x.endswith(want) for x in lines), (want, said)
+    # A peak while stepping needs a run that sampled; the run's own does not.
+    held = said[said.index("Memory, x:") : said.index("Memory, x, 2 x 1")]
+    assert "| a | 3.0 | - | 2.0 |" in held, held
+    assert "| b | 3.0 | - | - |" in held, held
+    assert held.count("| a |") == 1 and "| c | too big |" in held, held
     # A table's rows have the cells of its head.
     for i, x in enumerate(lines):
         if x.startswith("|---"):

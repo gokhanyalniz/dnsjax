@@ -493,7 +493,7 @@ class CartesianFlow:
         k2_s = fourier.k2[0, ..., None]
 
         if params.solver.backend == "banded":
-            # banded backend, the one-program-per-mode banded sweep
+            # Banded backend, the one-program-per-mode banded sweep
             # (docstring).  Lk and the single shared Hk are each one
             # operator group; build one at a time so the setup peak
             # never holds two unfactored operators at once.

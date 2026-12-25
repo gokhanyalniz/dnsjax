@@ -715,7 +715,7 @@ class AnnularFlow:
         m_sq = m_s**2
 
         if params.solver.backend == "banded":
-            # banded backend: banded assembly and the setup-checked
+            # Banded backend: banded assembly and the setup-checked
             # no-pivot LU, as in ``CylindricalFlow.__post_init__``.
             if params.res.consistent_imm:
                 # vw scheme: the dt-free Dirichlet u_r recovery
