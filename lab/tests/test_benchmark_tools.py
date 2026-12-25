@@ -359,7 +359,14 @@ def test_kernel_scripts() -> None:
     assert kernel_ab.parse_arm("mosaic:trimmed").trimmed
     arm = kernel_ab.parse_arm("mosaic:barriers")
     assert (arm.tile, arm.barriers, arm.runs) == ((4, 32), True, True)
+    arm = kernel_ab.parse_arm("mosaic:shared")
+    assert (arm.tile, arm.shared, arm.per_lane) == ((2, 128), True, 4)
+    assert kernel_ab.parse_arm("triton:trimmed:shared").tile == (2, 32)
     for name, runs in (
+        ("mosaic:shared", True),
+        ("triton:2x64:shared", True),
+        ("triton:4x32:shared", False),  # more than +k and -k
+        ("mosaic:2x64:shared", False),  # a row fills half of its lanes
         ("mosaic:2x32", False),  # half of a warpgroup
         ("mosaic:16x32", False),  # eight numbers a lane
         ("triton:1x16:w4", False),  # half of the lanes idle

@@ -14,8 +14,8 @@ rates `$A'$` and `$b'$`,
     The kernel alone against the dense solve, both ways (`$A$` and `$A^T$`):
     half-bandwidths 1, 3 and 8, one and two columns, one operator, one per
     right-hand side and one per several, either component axis, whole and
-    trimmed factors, `$U$` without wide rows (the pipe's) among them; in
-    single precision too, the type of the result asserted.
+    trimmed factors, `$U$` without wide rows (the pipe's) among them, and
+    shared ones; in single precision too, the type of the result asserted.
 ``solve``
     :meth:`~dnsjax.solvers.PerModeBandedOperator.solve` on a mode
     plane that no tile divides, a system of its own in every mode, real and
@@ -38,11 +38,16 @@ rates `$A'$` and `$b'$`,
 ``solve``, ``derivatives``, ``batches`` and ``lowering`` run on whole
 factors and on trimmed ones (:data:`TRIM`), from bands whose interior rows
 reach half as far as the end ones, as a finite-difference operator's do.
+Where a device holds every spanwise mode, they run again on factors stored
+for ``k >= 0`` alone, from bands of which one family is its own mirror image
+and two are each other's (:data:`PARTNERS`).  ``images`` checks that the
+build finds that map, and refuses to share where one entry differs.
 
-All but ``sweep`` run on one device and on a ``(2, 2)`` mesh, a process
-each.  What a CPU cannot show is that the compiled program is right on a
-card.  ``--dist.platform cuda`` runs the compiled kernels, all but
-``lowering``, and ``--meshes 1x1`` leaves out what takes four GPUs.
+All but ``sweep`` and ``images`` run on one device and on a ``(1, 2)`` and a
+``(2, 2)`` mesh, a process each.  What a CPU cannot show is that the
+compiled program is right on a card.  ``--dist.platform cuda`` runs the
+compiled kernels, all but ``lowering``, and ``--meshes 1x1`` leaves out what
+takes several GPUs.
 
 Usage::
 
@@ -61,7 +66,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from _live import report
 
-CHECKS = ("sweep", "solve", "derivatives", "batches", "lowering")
+CHECKS = ("sweep", "images", "solve", "derivatives", "batches", "lowering")
 N, P = 14, 4
 
 #: The trimmed factors, as ``dnsjax.solvers._BandTrim``'s fields, of a band
@@ -70,6 +75,12 @@ N, P = 14, 4
 #: the top one row further, so the upper factor keeps a full row more.
 REACH, WIDE = 2, 3
 TRIM = (REACH, WIDE, REACH, WIDE + 1)
+
+#: The checks that choose their factors themselves, on one device.
+ALONE = ("sweep", "images")
+
+#: The mirrored families, by the number of them.
+PARTNERS = {1: (0,), 3: (1, 0, 2)}
 
 
 def _dense_from_factors(L, U):
@@ -116,19 +127,28 @@ def check_sweep(kernel: str) -> None:
 
     rng = np.random.default_rng(1)
     tile = kernel_tile(kernel)
-    z, x = 2 * tile[0], tile[1]
-    n = 21
+    n, rows_kz = 21, 3  # of the shared factors
     rows = 0
-    for p, k, (C, F), trim in (
-        (1, 2, (1, 1), None),
-        (3, 1, (3, 3), None),
-        (3, 2, (3, 1), None),
-        (8, 2, (3, 3), None),
-        (8, 2, (6, 3), None),
-        (8, 2, (3, 3), solvers._BandTrim(5, 4, 4, 5)),
-        (3, 2, (4, 2), solvers._BandTrim(1, 3, 2, 2)),
-        (8, 2, (2, 2), solvers._BandTrim(5, 4, 4, 0)),
+    for p, k, (C, F), trim, partners in (
+        (1, 2, (1, 1), None, None),
+        (3, 1, (3, 3), None, None),
+        (3, 2, (3, 1), None, None),
+        (8, 2, (3, 3), None, None),
+        (8, 2, (6, 3), None, None),
+        (8, 2, (3, 3), solvers._BandTrim(5, 4, 4, 5), None),
+        (3, 2, (4, 2), solvers._BandTrim(1, 3, 2, 2), None),
+        (8, 2, (2, 2), solvers._BandTrim(5, 4, 4, 0), None),
+        (3, 1, (3, 1), None, (0,)),
+        (8, 2, (6, 3), None, (1, 0, 2)),
+        (3, 2, (4, 4), solvers._BandTrim(1, 3, 2, 2), (1, 0)),
     ):
+        mirror = partners and solvers._Mirror(partners)
+        if mirror:
+            z = 2 * rows_kz
+            with _gpu_kernels.executing(kernel):
+                x = solvers._kernel_tile(True)[1]
+        else:
+            z, x = 2 * tile[0], tile[1]
         # Trimmed, the interior rows reach less far than the end ones.
         L = 0.2 * rng.normal(size=(F, n, p, z, x))
         U = 0.2 * rng.normal(size=(F, n, p + 1, z, x))
@@ -137,6 +157,11 @@ def check_sweep(kernel: str) -> None:
         if not whole:
             L[:, : n - trim.lower_rows, : p - trim.lower] = 0
             U[:, trim.upper_rows :, trim.upper + 1 :] = 0
+        if mirror:  # the rows of family f from the end: its partner's
+            of = np.arange(F)
+            of += np.array(partners)[of % len(partners)] - of % len(partners)
+            for a in (L, U):
+                a[..., rows_kz:, :] = a[of][..., rows_kz - 1 :: -1, :]
         A = _dense_from_factors(L, U)[np.arange(C) % F]
         b = rng.normal(size=(C, n, k, z, x))
         for dtype, tol in ((np.float64, 1e-13), (np.float32, 1e-5)):
@@ -147,6 +172,8 @@ def check_sweep(kernel: str) -> None:
                     for pair in zip(L, U, strict=True)
                 ]
                 factors = tuple(map(np.stack, zip(*cut, strict=True)))
+            if mirror:
+                factors = tuple(f[..., :rows_kz, :] for f in factors)
             factors = tuple(jnp.asarray(f, dtype) for f in factors)
             for transpose in (False, True):
                 At = A.swapaxes(-1, -2) if transpose else A
@@ -156,10 +183,13 @@ def check_sweep(kernel: str) -> None:
                 for axis in (0, 1):
                     rhs = jnp.asarray(np.moveaxis(b, 0, axis), dtype)
                     with _gpu_kernels.executing(kernel):
-                        got = solvers._sweep(factors, rhs, axis, transpose)
+                        got = solvers._sweep(
+                            factors, rhs, axis, transpose, mirror
+                        )
                     assert got.dtype == dtype, got.dtype
                     label = (
-                        f"p={p} k={k} C={C} F={F} trim={trim} axis={axis} "
+                        f"p={p} k={k} C={C} F={F} trim={trim} "
+                        f"partners={partners} axis={axis} "
                         f"transpose={transpose} {dtype.__name__}"
                     )
                     _close(np.moveaxis(got, axis, 0), want, label, tol)
@@ -172,10 +202,12 @@ class _Case:
 
     Every mode and component has a system of its own, so that a mode or a
     component solved with another's factors fails.  With *trimmed*, the
-    bands and the operator's storage are those of :data:`TRIM`.
+    bands and the operator's storage are those of :data:`TRIM`; *shared*,
+    the modes ``-k`` repeat the ``+k`` of :data:`PARTNERS`, and the
+    operator stores ``k >= 0`` alone.
     """
 
-    def __init__(self, families: int, seed: int, trimmed: bool):
+    def __init__(self, families: int, seed: int, trimmed: bool, shared: bool):
         import jax
         import numpy as np
         from jax.sharding import NamedSharding, PartitionSpec
@@ -184,9 +216,9 @@ class _Case:
 
         self.rng = np.random.default_rng(seed)
         self.families = families
-        self.trimmed = trimmed
-        # No tile divides a device's plane, on either mesh.
-        self.plane = (3 * sharding.np0, 5 * sharding.np1)
+        self.trimmed, self.shared = trimmed, shared
+        # No tile divides a device's plane, on any mesh.
+        self.plane = (5 if shared else 3 * sharding.np0, 5 * sharding.np1)
 
         def place(a, *spec):
             on = NamedSharding(sharding.mesh, PartitionSpec(*spec))
@@ -214,6 +246,9 @@ class _Case:
             scale * self.rng.normal(size=(self.families, *self.plane, N, N)),
             0.0,
         ) + diagonal * np.eye(N)
+        if self.shared:
+            behind = dense[list(PARTNERS[self.families])]
+            dense[:, 3:] = behind[:, 2:0:-1]
         band = np.zeros((*dense.shape[:-1], 2 * P + 1))
         for d in range(2 * P + 1):
             at = np.arange(max(0, P - d), min(N, N + P - d))
@@ -235,7 +270,10 @@ class _Case:
 
         factors = [solvers._banded_factor_mode_inner(a) for a in bands]
         trim = solvers._BandTrim(*TRIM) if self.trimmed else None
-        return solvers._pack_banded_factors(factors, trim)
+        mirror = None
+        if self.shared:
+            mirror = solvers._Mirror(PARTNERS[self.families])
+        return solvers._pack_banded_factors(factors, trim, mirror)
 
 
 #: Families, and the right-hand side's leading axes with its component axis.
@@ -245,13 +283,53 @@ SHAPES = ((1, (N,), 0), (1, (3, N), 0), (1, (N, 3), 1)) + (
 )
 
 
-def check_solve(kernel: str, trimmed: bool) -> None:
+def check_images(kernel: str) -> None:
+    """The build shares what it may, and one odd entry stops it."""
+    import _gpu_kernels
+    import jax
+    import jax.numpy as jnp
+    import numpy as np
+
+    import dnsjax.solvers as solvers
+
+    solvers._SHARE_KERNEL_FACTORS = True
+    with _gpu_kernels.executing(kernel):
+        for families, want in PARTNERS.items():
+            case = _Case(families, 40, trimmed=True, shared=True)
+            bands, A = case.bands(0.3, 3.0)
+            b, b_np = case.field(families, N)
+            op = solvers._build_banded_operator(bands, "shared")
+            assert op.mirror == solvers._Mirror(want), op.mirror
+            assert op.L.shape[-2] == 3, op.L.shape
+            whole = op.solve(b)
+            _close(whole, _dense_solve(A, b_np), f"{families} shared")
+            # The rebuild of an adaptive run keeps the storage.
+            bands_dt, A_dt = case.bands(0.5, 2.5)
+            again = jax.jit(solvers._factor_banded_operator)(bands_dt, op)
+            assert jax.tree.structure(again) == jax.tree.structure(op)
+            _close(again.solve(b), _dense_solve(A_dt, b_np), "rebuilt")
+            # A mode of -k that differs by one rounding.
+            bands[-1] = bands[-1].at[4, 0, N // 2, P].multiply(1 + 2**-52)
+            odd = solvers._build_banded_operator(bands, "odd")
+            assert odd.mirror is None and odd.L.shape[-2] > 3, odd.L.shape
+            _close(odd.solve(b), np.asarray(whole), f"{families} odd")
+        # Two families alike at every k but not mirrored: nothing to share.
+        uneven = _Case(1, 41, trimmed=False, shared=False)
+        bands = uneven.bands(0.3, 3.0)[0] * 2
+        op = solvers._build_banded_operator(
+            [jnp.concatenate([a, a[:2]]) for a in bands], "uneven"
+        )
+        assert op.mirror is None, op.mirror
+    print("images: found where they are, refused where one entry differs")
+
+
+def check_solve(kernel: str, **storage: bool) -> None:
     import _gpu_kernels
     import jax
     import numpy as np
 
     for families, lead, axis in SHAPES:
-        case = _Case(families, families, trimmed)
+        case = _Case(families, families, **storage)
         bands, A = case.bands(0.3, 3.0)
         for dtype in (float, complex):
             b, b_np = case.field(*lead, dtype=dtype)
@@ -271,14 +349,14 @@ def check_solve(kernel: str, trimmed: bool) -> None:
     print(f"solve: {2 * len(SHAPES)} operators match the dense ones")
 
 
-def check_derivatives(kernel: str, trimmed: bool) -> None:
+def check_derivatives(kernel: str, **storage: bool) -> None:
     import _gpu_kernels
     import jax
     import jax.numpy as jnp
     import numpy as np
 
     for families, lead, axis in SHAPES[2:4]:
-        case = _Case(families, 10 + families, trimmed)
+        case = _Case(families, 10 + families, **storage)
         bands, A = case.bands(0.3, 3.0)
         dbands, dA = case.bands(0.2, 0.5)
         (b, b_np), (db, db_np) = case.field(*lead), case.field(*lead)
@@ -335,7 +413,7 @@ def check_derivatives(kernel: str, trimmed: bool) -> None:
     print("derivatives: forward, reverse and second match the dense ones")
 
 
-def check_batches(kernel: str, trimmed: bool) -> None:
+def check_batches(kernel: str, **storage: bool) -> None:
     import _gpu_kernels
     import jax
     import jax.numpy as jnp
@@ -343,7 +421,7 @@ def check_batches(kernel: str, trimmed: bool) -> None:
 
     size = 2
     for families, lead, axis in SHAPES[1:4]:
-        case = _Case(families, 20 + families, trimmed)
+        case = _Case(families, 20 + families, **storage)
         made = [case.bands(0.3, 3.0) for _ in range(size)]
         fields = [case.field(*lead) for _ in range(size)]
 
@@ -386,7 +464,7 @@ def check_batches(kernel: str, trimmed: bool) -> None:
     print("batches: every one matches the dense solves")
 
 
-def check_lowering(kernel: str, trimmed: bool) -> None:
+def check_lowering(kernel: str, **storage: bool) -> None:
     import _gpu_kernels
     import _triton_on_numpy
     import jax
@@ -406,7 +484,7 @@ def check_lowering(kernel: str, trimmed: bool) -> None:
 
     compiled = kernel == "triton" and _triton_on_numpy.real_lowering()
     for families, lead, axis in SHAPES[2:4]:
-        case = _Case(families, 30, trimmed)
+        case = _Case(families, 30, **storage)
         b = case.field(*lead)[0]
         with _gpu_kernels.executing(kernel):
             op = case.operator(case.bands(0.3, 3.0)[0])
@@ -460,12 +538,16 @@ def _worker(check: str, kernel: str, np0: int, np1: int) -> None:
     padded_res.set_padded_resolution(params)
     configure_jax_platform(platform_from_argv(), double_precision=True)
     run = globals()[f"check_{check}"]
-    if check == "sweep":  # its rows name their factors
+    if check in ALONE:
         run(kernel)
         return
-    for trimmed in (False, True):
-        print("trimmed" if trimmed else "whole", end=" ")
-        run(kernel, trimmed)
+    # Shared factors need a device with every spanwise mode, and the other
+    # meshes show nothing new of the rest.
+    kinds = {(1, 1): (False, True), (1, 2): (True,)}
+    for shared in kinds.get((np0, np1), (False,)):
+        for trimmed in (False, True):
+            print("shared" if shared else "", "trimmed" * trimmed, end=" ")
+            run(kernel, trimmed=trimmed, shared=shared)
 
 
 def _main(
@@ -480,7 +562,7 @@ def _main(
         for kernel in kernels
         for check in only
         for mesh in meshes
-        if check != "sweep" or mesh == (1, 1)
+        if check not in ALONE or mesh == (1, 1)
     ]
 
     def run(row) -> tuple[str, str]:
@@ -521,7 +603,7 @@ def main() -> None:
         "--kernels", nargs="+", choices=list(KERNELS), default=list(KERNELS)
     )
     ap.add_argument("--jobs", type=int, default=4, help="processes at once")
-    ap.add_argument("--meshes", nargs="+", default=["1x1", "2x2"])
+    ap.add_argument("--meshes", nargs="+", default=["1x1", "1x2", "2x2"])
     ap.add_argument("--dist.platform", dest="platform", default="cpu")
     args = ap.parse_args()
     if args.worker:

@@ -46,6 +46,14 @@ the interior keep only their own reach, ``q_l`` entries of `$L$` and
 one per array; with whole factors ``n_l = n_u = 0`` and the second is
 not compiled.
 
+**Shared factors.**  With *partners* the factors hold the spanwise rows
+``k >= 0`` alone (``dnsjax.solvers._Mirror``).  The two spanwise rows of a
+program are then row ``k`` of the plane and its mirror image, row
+``nkz - 1 - k``, which may belong to another component; each factor entry is
+loaded once and serves both (:func:`_offsets`).  The plane ends in one row
+of padding, the image of ``k = 0``: two lanes on one element would be a
+race, since the second sweep overwrites what it reads.
+
 Design notes
 ------------
 Measurements and rejected alternatives: ``docs/design/solvers.md``.
@@ -72,6 +80,43 @@ COMPUTE_CAPABILITY: int | None = None
 
 
 @triton.jit
+def _offsets(
+    c,
+    plane,
+    nkz,
+    nkx,
+    span,
+    k: tl.constexpr,
+    partners: tl.constexpr,
+    families: tl.constexpr,
+    tile_kz: tl.constexpr,
+    tile_kx: tl.constexpr,
+):
+    # Where a program's modes lie: in a row of the stored factors, and in a
+    # row of b, with its k columns, for right-hand side c.  Two right-hand
+    # sides are *span* elements apart.
+    kx = tl.program_id(2) * tile_kx + tl.arange(0, tile_kx)
+    column = tl.arange(0, k)[:, None, None] * plane
+    if families > 0:
+        # Row kz and its image, counted from the plane's end.  The image of
+        # family f is the f-th group of three bits of *partners*.
+        kz = tl.program_id(1)
+        f = c % families
+        image = ((partners >> (3 * f)) & 7) - f
+        side = tl.arange(0, 2)
+        rows = kz + side * (nkz - 1 - 2 * kz)
+        factors = kz * nkx + kx[None, :]
+        mode = rows[:, None] * nkx + kx[None, :]
+        column = column + (c + side * image)[None, :, None] * span
+    else:
+        rows = tl.program_id(1) * tile_kz + tl.arange(0, tile_kz)
+        factors = rows[:, None] * nkx + kx[None, :]
+        mode = factors
+        column = column + c * span
+    return factors, column + mode[None]
+
+
+@triton.jit
 def forward(
     L,
     U,
@@ -81,6 +126,8 @@ def forward(
     out,
     N,
     plane,
+    stored,
+    nkz,
     nkx,
     C: tl.constexpr,
     F: tl.constexpr,
@@ -91,22 +138,24 @@ def forward(
     q_u: tl.constexpr,
     n_l: tl.constexpr,
     n_u: tl.constexpr,
+    partners: tl.constexpr,
+    families: tl.constexpr,
     tile_kz: tl.constexpr,
     tile_kx: tl.constexpr,
 ):
     # Solves L y = b, then U out = y.
     plane = tl.cast(plane, tl.int64)
+    stored = tl.cast(stored, tl.int64)
     c = tl.program_id(0)
-    kz = tl.program_id(1) * tile_kz + tl.arange(0, tile_kz)
-    kx = tl.program_id(2) * tile_kx + tl.arange(0, tile_kx)
-    mode = kz[:, None] * nkx + kx[None, :]
+    span = k * plane * (1 if axis else N)
+    mode, column = _offsets(
+        c, plane, nkz, nkx, span, k, partners, families, tile_kz, tile_kx
+    )
     f = c % F
-    L = L + f * ((N - n_l) * q_l * plane) + mode
-    U = U + f * ((N - n_u) * (q_u + 1) * plane) + mode
-    L_end = L_end + f * (n_l * p * plane) + mode
-    U_end = U_end + f * (n_u * (p + 1) * plane) + mode
-    column = tl.arange(0, k)[:, None, None] * plane + mode[None]
-    column = column + c * (k * plane * (1 if axis else N))
+    L = L + f * ((N - n_l) * q_l * stored) + mode
+    U = U + f * ((N - n_u) * (q_u + 1) * stored) + mode
+    L_end = L_end + f * (n_l * p * stored) + mode
+    U_end = U_end + f * (n_u * (p + 1) * stored) + mode
     row = k * plane * (C if axis else 1)
     b = b + column
     out = out + column
@@ -117,7 +166,7 @@ def forward(
     for i in range(N - n_l):
         y = tl.load(b + i * row)
         for d in tl.static_range(q_l):
-            entry = tl.load(L + (i * q_l + d) * plane)
+            entry = tl.load(L + (i * q_l + d) * stored)
             y = y - entry[None] * w[p - q_l + d]
         tl.store(out + i * row, y)
         w = w[1:] + (y,)
@@ -126,7 +175,7 @@ def forward(
             at = (N - n_l + i) * row
             y = tl.load(b + at)
             for d in tl.static_range(p):
-                entry = tl.load(L_end + (i * p + d) * plane)
+                entry = tl.load(L_end + (i * p + d) * stored)
                 y = y - entry[None] * w[d]
             tl.store(out + at, y)
             w = w[1:] + (y,)
@@ -140,18 +189,18 @@ def forward(
         at = (n_u + i) * row
         y = tl.load(out + at)
         for d in tl.static_range(q_u):
-            entry = tl.load(U + (i * (q_u + 1) + d + 1) * plane)
+            entry = tl.load(U + (i * (q_u + 1) + d + 1) * stored)
             y = y - entry[None] * w[d]
-        y = y * tl.load(U + i * (q_u + 1) * plane)[None]
+        y = y * tl.load(U + i * (q_u + 1) * stored)[None]
         tl.store(out + at, y)
         w = (y,) + w[:-1]
     if n_u > 0:
         for i in range(n_u - 1, -1, -1):
             y = tl.load(out + i * row)
             for d in tl.static_range(p):
-                entry = tl.load(U_end + (i * (p + 1) + d + 1) * plane)
+                entry = tl.load(U_end + (i * (p + 1) + d + 1) * stored)
                 y = y - entry[None] * w[d]
-            y = y * tl.load(U_end + i * (p + 1) * plane)[None]
+            y = y * tl.load(U_end + i * (p + 1) * stored)[None]
             tl.store(out + i * row, y)
             w = (y,) + w[:-1]
 
@@ -166,6 +215,8 @@ def transposed(
     out,
     N,
     plane,
+    stored,
+    nkz,
     nkx,
     C: tl.constexpr,
     F: tl.constexpr,
@@ -176,22 +227,24 @@ def transposed(
     q_u: tl.constexpr,
     n_l: tl.constexpr,
     n_u: tl.constexpr,
+    partners: tl.constexpr,
+    families: tl.constexpr,
     tile_kz: tl.constexpr,
     tile_kx: tl.constexpr,
 ):
     # Solves U^T z = b, then L^T out = z (the derivation: ``sweep``).
     plane = tl.cast(plane, tl.int64)
+    stored = tl.cast(stored, tl.int64)
     c = tl.program_id(0)
-    kz = tl.program_id(1) * tile_kz + tl.arange(0, tile_kz)
-    kx = tl.program_id(2) * tile_kx + tl.arange(0, tile_kx)
-    mode = kz[:, None] * nkx + kx[None, :]
+    span = k * plane * (1 if axis else N)
+    mode, column = _offsets(
+        c, plane, nkz, nkx, span, k, partners, families, tile_kz, tile_kx
+    )
     f = c % F
-    L = L + f * ((N - n_l) * q_l * plane) + mode
-    U = U + f * ((N - n_u) * (q_u + 1) * plane) + mode
-    L_end = L_end + f * (n_l * p * plane) + mode
-    U_end = U_end + f * (n_u * (p + 1) * plane) + mode
-    column = tl.arange(0, k)[:, None, None] * plane + mode[None]
-    column = column + c * (k * plane * (1 if axis else N))
+    L = L + f * ((N - n_l) * q_l * stored) + mode
+    U = U + f * ((N - n_u) * (q_u + 1) * stored) + mode
+    L_end = L_end + f * (n_l * p * stored) + mode
+    U_end = U_end + f * (n_u * (p + 1) * stored) + mode
     row = k * plane * (C if axis else 1)
     b = b + column
     out = out + column
@@ -203,24 +256,24 @@ def transposed(
     if n_u > 0:
         for i in range(n_u):
             z = tl.load(b + i * row) + w[0]
-            z = z * tl.load(U_end + i * (p + 1) * plane)[None]
+            z = z * tl.load(U_end + i * (p + 1) * stored)[None]
             tl.store(out + i * row, z)
             new = ()
             for t in tl.static_range(p):
                 add = w[t + 1] if t + 1 < p else zero
-                entry = tl.load(U_end + (i * (p + 1) + t + 1) * plane)
+                entry = tl.load(U_end + (i * (p + 1) + t + 1) * stored)
                 new = new + (add - entry[None] * z,)
             w = new
     for i in range(N - n_u):
         at = (n_u + i) * row
         z = tl.load(b + at) + w[0]
-        z = z * tl.load(U + i * (q_u + 1) * plane)[None]
+        z = z * tl.load(U + i * (q_u + 1) * stored)[None]
         tl.store(out + at, z)
         new = ()
         for t in tl.static_range(p):
             add = w[t + 1] if t + 1 < p else zero
             if t < q_u:
-                entry = tl.load(U + (i * (q_u + 1) + t + 1) * plane)
+                entry = tl.load(U + (i * (q_u + 1) + t + 1) * stored)
                 add = add - entry[None] * z
             new = new + (add,)
         w = new
@@ -238,7 +291,7 @@ def transposed(
             new = ()
             for t in tl.static_range(p):
                 add = w[t + 1] if t + 1 < p else zero
-                entry = tl.load(L_end + (i * p + p - 1 - t) * plane)
+                entry = tl.load(L_end + (i * p + p - 1 - t) * stored)
                 new = new + (add - entry[None] * z,)
             w = new
     for i in range(N - n_l - 1, -1, -1):
@@ -248,7 +301,7 @@ def transposed(
         for t in tl.static_range(p):
             add = w[t + 1] if t + 1 < p else zero
             if t < q_l:
-                entry = tl.load(L + (i * q_l + q_l - 1 - t) * plane)
+                entry = tl.load(L + (i * q_l + q_l - 1 - t) * stored)
                 add = add - entry[None] * z
             new = new + (add,)
         w = new
@@ -260,6 +313,7 @@ def sweep(
     axis: int,
     tile: tuple[int, int],
     transpose: bool,
+    partners: tuple[int, ...] | None = None,
 ) -> Array:
     r"""Solve `$LUx = b$` for every mode, or `$(LU)^T x = b$`.
 
@@ -306,6 +360,11 @@ def sweep(
         divide the plane.
     transpose:
         Solve with `$(LU)^T$`.
+    partners:
+        Set, the factors hold the first ``Nkz / 2`` spanwise rows, and row
+        ``k`` of family ``partners[f]`` serves row ``Nkz - 1 - k`` of
+        family ``f``, the operators being groups of ``len(partners)``, at
+        most 8.  *tile* then takes two spanwise rows, one and its image.
 
     Returns
     -------
@@ -316,6 +375,7 @@ def sweep(
     N, C = b.shape[1 - axis], b.shape[axis]
     k, nkz, nkx = b.shape[2:]
     L_end, U_end = ends or (L, U)
+    rows = L.shape[3]
     return jt.triton_call(
         L,
         U,
@@ -325,7 +385,7 @@ def sweep(
         kernel=transposed if transpose else forward,
         name="banded_transposed" if transpose else "banded_forward",
         out_type=jax.ShapeDtypeStruct(b.shape, b.dtype),
-        grid=(C, nkz // tile[0], nkx // tile[1]),
+        grid=(C, rows if partners else nkz // tile[0], nkx // tile[1]),
         num_warps=NUM_WARPS,
         # Pipelining stages act on loads that feed a matrix product, and
         # there is none here (Design notes: "No pipelined loads").
@@ -334,6 +394,8 @@ def sweep(
         backend_options=BACKEND_OPTIONS,
         N=N,
         plane=nkz * nkx,
+        stored=rows * nkx,
+        nkz=nkz,
         nkx=nkx,
         C=C,
         F=L.shape[0],
@@ -344,6 +406,8 @@ def sweep(
         q_u=U.shape[2] - 1,
         n_l=L_end.shape[1] if ends else 0,
         n_u=U_end.shape[1] if ends else 0,
+        partners=sum(g << (3 * f) for f, g in enumerate(partners or ())),
+        families=len(partners or ()),
         tile_kz=tile[0],
         tile_kx=tile[1],
     )

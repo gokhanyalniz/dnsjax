@@ -4,8 +4,9 @@ r"""Compile the Triton banded kernels for GPUs that are not at hand.
 :mod:`dnsjax.banded_triton` runs on whatever card a job gets, and an AMD
 card may never be among them.  Triton compiles for a card by its name
 alone, so this compiles both sweeps for each target, on whole and on
-trimmed factors, in both precisions, down to what the card loads (PTX
-for NVIDIA, a code object for AMD), and prints per kernel:
+trimmed factors, stored for every mode and shared between ``+k`` and ``-k``
+(tiles of two spanwise rows), in both precisions, down to what the card
+loads (PTX for NVIDIA, a code object for AMD), and prints per kernel:
 
 - the global loads and stores in the loop bodies, and the fused
   multiply-adds, as emitted (Triton may unroll nothing: they are counts
@@ -144,16 +145,19 @@ def main() -> int:
     ap.add_argument("--dtypes", nargs="+", default=["fp64", "fp32"])
     a = ap.parse_args()
     failed = 0
-    for target, tile, warps, p, dtype, trim, name in itertools.product(
+    for target, tile, warps, p, dtype, trim, shared, name in itertools.product(
         a.targets,
         a.tiles,
         a.warps,
         a.bandwidths,
         a.dtypes,
         (False, True),
+        (False, True),
         ("forward", "transposed"),
     ):
         kz, kx = map(int, tile.split(","))
+        if shared and kz != 2:
+            continue
         q_l, q_u = (p // 2 + 1, (p + 1) // 2) if trim else (p, p)
         const = {
             "C": 3,
@@ -165,13 +169,15 @@ def main() -> int:
             "q_u": q_u,
             "n_l": 4 if trim else 0,
             "n_u": 5 if trim else 0,
+            "partners": 0o201 if shared else 0,
+            "families": 3 if shared else 0,
             "tile_kz": kz,
             "tile_kx": kx,
         }
         label = (
             f"{TARGETS[target]} ({target}) {name} {dtype} p={p} "
             f"tile {kz}x{kx} warps {warps} "
-            f"{'trimmed' if trim else 'whole'}"
+            f"{'trimmed' if trim else 'whole'}{' shared' if shared else ''}"
         )
         try:
             text, ops = compile_kernel(name, target, dtype, warps, const)

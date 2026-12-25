@@ -20,7 +20,10 @@ the others are timed against::
 An arm is a kernel (``triton`` or ``mosaic``) and, colon-separated, what
 differs from its defaults: ``KZxKX``, the tile; ``wN``, Triton's warps per
 program; ``trimmed``, the factors without the structural zeros
-(``dnsjax.solvers._TRIM_KERNEL_FACTORS``); ``barriers``, Mosaic with the
+(``dnsjax.solvers._TRIM_KERNEL_FACTORS``); ``shared``, one set of factors
+for the spanwise modes ``+k`` and ``-k`` (``_SHARE_KERNEL_FACTORS``), the two
+rows of a program's tile, whose other side is then 32 modes long with Triton
+and 128 with Mosaic; ``barriers``, Mosaic with the
 barriers it inserts by itself (``dnsjax.banded_mosaic.AUTO_BARRIERS``);
 ``stencil``, the wall-normal derivatives as stencils instead of matrix
 products (``solver.wall_normal_matvec = "banded"``), which changes the step
@@ -28,8 +31,9 @@ and not the solves.  (On a CPU every arm has stencils, unless the run sets
 that option to ``dense``.)  A warp has 32 lanes and a Mosaic program four
 warps, so a program's lanes carry `$2 m_z m_x / 32 w$` numbers each.  Arms
 outside 1 to 4 are left out with a note, since at 8 the window of solved
-rows alone fills half of a thread's registers, and so is a Mosaic tile that
-is no multiple of 128 modes, which its layouts cannot hold.
+rows alone fills half of a thread's registers.  So is a Mosaic tile (with
+shared factors, each of its rows) that is no multiple of 128 modes, which its
+layouts cannot hold, and a tile for shared factors that has not two rows.
 
 Per arm, for ``Lk_op`` and ``Hk_op``:
 
@@ -116,6 +120,7 @@ class Arm:
     trimmed: bool = False
     barriers: bool = False
     stencil: bool = False
+    shared: bool = False
 
     @property
     def per_lane(self) -> float:
@@ -125,8 +130,16 @@ class Arm:
     @property
     def runs(self) -> bool:
         """Whether the kernel holds its tile (module docstring)."""
-        whole = self.kernel != "mosaic" or math.prod(self.tile) % 128 == 0
+        kz, kx = self.tile
+        if self.shared and kz != 2:
+            return False
+        lanes = kx if self.shared else kz * kx
+        whole = self.kernel != "mosaic" or lanes % 128 == 0
         return whole and 1 <= self.per_lane <= 4
+
+
+#: The tiles on shared factors.
+SHARED_TILES = {"triton": (2, 32), "mosaic": (2, 128)}
 
 
 def parse_arm(name: str) -> Arm:
@@ -136,14 +149,15 @@ def parse_arm(name: str) -> Arm:
         raise SystemExit(
             f"{name}: no kernel {kernel!r}, only {list(KERNEL_TILES)}"
         )
-    chosen: dict = {"tile": KERNEL_TILES[kernel]}
+    tiles = SHARED_TILES if "shared" in rest else KERNEL_TILES
+    chosen: dict = {"tile": tiles[kernel]}
     for part in rest:
         if part == "trimmed":
             chosen["trimmed"] = True
         elif part == "barriers" and kernel == "mosaic":
             chosen["barriers"] = True
-        elif part == "stencil":
-            chosen["stencil"] = True
+        elif part in ("stencil", "shared"):
+            chosen[part] = True
         elif part[0] == "w" and part[1:].isdigit() and kernel == "triton":
             chosen["warps"] = int(part[1:])
         elif len(sizes := part.split("x")) == 2 and all(
@@ -173,6 +187,7 @@ def chosen(arm: Arm, on_cpu: bool) -> Iterator[None]:
 
         put(solvers, "_force_kernel", arm.kernel)
         put(solvers, "_TRIM_KERNEL_FACTORS", arm.trimmed)
+        put(solvers, "_SHARE_KERNEL_FACTORS", arm.shared)
         put(params.solver, "tile_kz", arm.tile[0])
         put(params.solver, "tile_kx", arm.tile[1])
         if arm.stencil:
@@ -212,7 +227,10 @@ def operator(pairs: list[tuple], arm: Arm) -> object:
     if arm.trimmed:
         reach = np.max([solvers._row_reach(*pair) for pair in pairs], axis=0)
         trim = solvers._least_trim(*reach, pairs[0][0].shape[1])
-    return solvers._pack_banded_factors(pairs, trim)
+    mirror = solvers._find_mirror(pairs) if arm.shared else None
+    if arm.shared and mirror is None:
+        raise ValueError("the factors at +k and -k differ")
+    return solvers._pack_banded_factors(pairs, trim, mirror)
 
 
 def step_limit(

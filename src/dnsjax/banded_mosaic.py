@@ -26,6 +26,11 @@ order without a barrier.
 over the rows is then two, one per array, and the window of `$p$` rows
 passes from one to the next.  Whole factors take the one loop.  An array
 without rows, such as the pipe's ``U_end``, is not passed to the kernel.
+
+**Shared factors** are Triton's too.  A Mosaic load takes contiguous rows,
+and row ``k`` is not next to its image, so a program loads and stores its two
+spanwise rows one after the other, each filling the 128 lanes, and applies
+every factor entry to both.
 """
 
 from __future__ import annotations
@@ -49,10 +54,12 @@ def sweep(
     axis: int,
     tile: tuple[int, int],
     transpose: bool,
+    partners: tuple[int, ...] | None = None,
 ) -> Array:
     """As :func:`dnsjax.banded_triton.sweep`.
 
-    *tile* holds a multiple of 128 modes.
+    *tile* holds a multiple of 128 modes, and with *partners* each of its
+    two spanwise rows does.
     """
     L, U, *ends = factors
     F, p = L.shape[0], (ends or factors)[0].shape[2]
@@ -60,7 +67,7 @@ def sweep(
     n_l, n_u = (end.shape[1] for end in ends) if ends else (0, 0)
     N, C = b.shape[1 - axis], b.shape[axis]
     k, nkz, nkx = b.shape[2:]
-    m0, m1 = tile
+    m0, m1 = (1, tile[1]) if partners else tile
     one = pg.Layout.WG_STRIDED((m0, m1), vec_size=1)
     columns = pg.Layout.WG_STRIDED((k, m0, m1), vec_size=1)
 
@@ -70,22 +77,45 @@ def sweep(
         u_end = end_refs.pop(0) if n_u else None
         c, kz, kx = (lax.axis_index(name) for name in ("c", "kz", "kx"))
         f = c if F == C else c % F
-        zeros = (jnp.zeros((k, m0, m1), b.dtype),) * p
         modes = pl.ds(kz * m0, m0), pl.ds(kx * m1, m1)
+        # The parts of b that this program solves: one tile of modes, or a
+        # spanwise row and its image, counted from the plane's end.
+        parts = [(c, modes)]
+        if partners:
+            family = c % len(partners)
+            code = sum(g << (3 * f) for f, g in enumerate(partners))
+            image = ((code >> (3 * family)) & 7) - family
+            parts.append((c + image, (pl.ds(nkz - 1 - kz, 1), modes[1])))
+        zeros = (([jnp.zeros((k, m0, m1), b.dtype)] * len(parts)),) * p
 
         def entry(ref, i, d):
             at = ref.at[(f, i, d, *modes)]
             return pg.load(at, layout=one, optimized=False)[None]
 
-        def row(ref, i):
+        def row(ref, i, part):
+            c, modes = part
             at = (i, c) if axis else (c, i)
             return ref.at[(*at, slice(None), *modes)]
 
         def load(ref, i):
-            return pg.load(row(ref, i), layout=columns, optimized=False)
+            return [
+                pg.load(row(ref, i, part), layout=columns, optimized=False)
+                for part in parts
+            ]
 
-        def store(i, value):
-            pg.store(row(x_ref, i), value, optimized=False)
+        def store(i, values):
+            for part, value in zip(parts, values, strict=True):
+                pg.store(row(x_ref, i, part), value, optimized=False)
+
+        # The arithmetic on a row, part by part.
+        def less(x, a, y):
+            return [xs - a * ys for xs, ys in zip(x, y, strict=True)]
+
+        def plus(x, y):
+            return [xs + ys for xs, ys in zip(x, y, strict=True)]
+
+        def times(x, a):
+            return [xs * a for xs in x]
 
         # Each factor by its arrays, ascending: the array, its rows' reach
         # off the diagonal, the row of b that its first one is, its rows.
@@ -115,34 +145,35 @@ def sweep(
         def down(i, w, q, a):
             y = load(b_ref, i)
             for d in range(q):
-                y = y - a(d) * w[p - q + d]
+                y = less(y, a(d), w[p - q + d])
             store(i, y)
             return (*w[1:], y)
 
         def up(i, w, q, a):
             x = load(x_ref, i)
             for d in range(q):
-                x = x - a(d + 1) * w[d]
-            x = x * a(0)
+                x = less(x, a(d + 1), w[d])
+            x = times(x, a(0))
             store(i, x)
             return (x, *w[:-1])
 
         # U^T z = b, then L^T x = z, w[t] being what the rows solved so far
         # add to the row t further on.
         def down_t(i, w, q, a):
-            z = (load(b_ref, i) + w[0]) * a(0)
+            z = times(plus(load(b_ref, i), w[0]), a(0))
             store(i, z)
             w = (*w[1:], zeros[0])
             return tuple(
-                w[t] - a(t + 1) * z if t < q else w[t] for t in range(p)
+                less(w[t], a(t + 1), z) if t < q else w[t] for t in range(p)
             )
 
         def up_t(i, w, q, a):
-            x = load(x_ref, i) + w[0]
+            x = plus(load(x_ref, i), w[0])
             store(i, x)
             w = (*w[1:], zeros[0])
             return tuple(
-                w[t] - a(q - 1 - t) * x if t < q else w[t] for t in range(p)
+                less(w[t], a(q - 1 - t), x) if t < q else w[t]
+                for t in range(p)
             )
 
         if transpose:
@@ -155,7 +186,7 @@ def sweep(
     return pg.kernel(
         body,
         out_type=jax.ShapeDtypeStruct(b.shape, b.dtype),
-        grid=(C, nkz // m0, nkx // m1),
+        grid=(C, L.shape[3] // m0, nkx // m1),
         grid_names=("c", "kz", "kx"),
         compiler_params=pg.CompilerParams(
             unsafe_no_auto_barriers=not AUTO_BARRIERS

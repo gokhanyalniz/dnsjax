@@ -193,6 +193,36 @@ The kernel path stores the factors whole. Both kernels read trimmed ones too
 H100, trimmed factors take 30 to 37 % off the step's arguments and leave its
 temporaries as they are, which says nothing about its speed.
 
+## One set of factors for both spanwise signs
+
+An operator depends on the spanwise wavenumber `k` through $k^2$, so its
+factors at `-k` repeat those at `+k`. In the pipe's spin pair the dependence is
+$(m \pm 1)^2$, and the factors of one spin at `-m` are those of the other at
+`+m`, except at $m = 0$, where one slot of the pair holds the operator of the
+mean axial velocity; every family keeps that row for itself. Computed from the
+same numbers in the same order, the factors are equal bit for bit, which the
+build checks before it shares them (`_find_mirror`).
+
+With the rows `k >= 0` alone stored (`solvers._SHARE_KERNEL_FACTORS`), a kernel
+program takes the rows `+k` and `-k` and loads each entry once for both. At
+`k = 0`, which has no second sign, its other row is one of padding. Taking row
+0 twice instead (rejected) would give two warps the same elements: the second
+sweep overwrites what it reads, so one warp could read what the other has
+already replaced.
+
+A solve then moves 16.5 numbers per mode and row at `fd_order` 8 where whole
+factors for every mode take 25 (17 of the factors, and the complex value read
+and written in each of the two sweeps), and 13 with trimmed factors, which
+alone take 18. Compiled for an NVIDIA H100 (`384 x 129 x 384`, `iterative-cn`),
+shared factors take 40 to 43 % off the step's arguments, with trimming 56 to
+60 %, and leave its temporaries as they are. The step's memory falls by 13 to
+17 %, with trimming by 18 to 24 %. As with trimming, that says nothing about
+the speed, which `lab/scripts/performance/kernel_ab.py` measures.
+
+A program needs both signs on its device. With `np0 > 1` a device holds one
+contiguous block of spanwise modes, so it keeps the factors of every mode, as a
+CPU run does.
+
 ## The CPU sweep works in place
 
 The sweep overwrites the right-hand side row by row and reads the solved rows

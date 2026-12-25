@@ -80,7 +80,7 @@ from __future__ import annotations
 import importlib
 import math
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from types import ModuleType
 from typing import NamedTuple
@@ -625,6 +625,74 @@ def _trim_factors(L: Array, U: Array, trim: _BandTrim) -> tuple[Array, ...]:
     )
 
 
+@jax.tree_util.register_static
+@dataclass(frozen=True)
+class _Mirror:
+    r"""How the factors at spanwise ``+k`` serve the modes at ``-k`` too.
+
+    Family ``f`` at ``-k`` has the factors of family ``partners[f]`` at
+    ``+k``: its own where the operator depends on `$k^2$` alone, and those
+    of the other spin where, as in the pipe, it depends on
+    `$(k \pm 1)^2$`.  The map is its own inverse, and static, so
+    that a jitted solve compiles it in.
+
+    A solve adds one row of padding after the spanwise rows ``0, 1, ...,
+    -2, -1``.  Counted from the two ends, equal rows are then ``+k`` and
+    ``-k``, and the padding is the image of ``k = 0``, a row that each
+    family keeps for itself.
+    """
+
+    partners: tuple[int, ...]
+
+    def expand(self, stored: Array) -> Array:
+        """The whole padded plane of ``(F, rows, q, k >= 0, Nkx)`` factors."""
+        behind = jnp.concatenate([stored[f : f + 1] for f in self.partners])
+        return jnp.concatenate([stored, behind[..., ::-1, :]], axis=-2)
+
+
+@jax.jit
+def _mirror_images(
+    one: tuple[Array, Array], other: tuple[Array, Array]
+) -> Array:
+    """Whether *one*'s factors at ``k`` are *other*'s at ``-k``, bit for bit.
+
+    For every ``k`` but 0; both are mode-inner pairs of the whole plane,
+    whose spanwise rows are ``0, 1, ..., -2, -1``.
+    """
+    return jnp.all(
+        jnp.stack(
+            [
+                jnp.all(a[:, :, 1:] == b[:, :, :0:-1])
+                for a, b in zip(one, other, strict=True)
+            ]
+        )
+    )
+
+
+def _find_mirror(factors: list[tuple[Array, Array]]) -> _Mirror | None:
+    """The map by which a group's factors serve both spanwise signs.
+
+    ``None`` where they cannot: a family has no mirror image in the group,
+    a device does not hold both signs (``np0 > 1`` splits the spanwise
+    modes into contiguous blocks), or there are more families than the
+    kernels' map holds.
+    """
+    nkz = factors[0][0].shape[2]
+    if sharding.np0 > 1 or nkz % 2 == 0 or nkz < 3 or len(factors) > 8:
+        return None
+    partners: dict[int, int] = {}
+    for f in range(len(factors)):
+        if f in partners:
+            continue
+        for g in range(f, len(factors)):
+            if g not in partners and _mirror_images(factors[f], factors[g]):
+                partners[f], partners[g] = g, f
+                break
+        else:
+            return None
+    return _Mirror(tuple(partners[f] for f in range(len(factors))))
+
+
 @partial(jax.jit, static_argnums=1)
 def _banded_from_dense(A: Array, p: int) -> Array:
     r"""Extract banded storage from a (banded) dense operator.
@@ -796,12 +864,16 @@ def _lower_rows(L: Array, y: Array, first: int) -> Array:
     return out
 
 
-def _factored_matvec(factors: tuple[Array, ...], x: Array, axis: int) -> Array:
+def _factored_matvec(
+    factors: tuple[Array, ...], x: Array, axis: int, mirror: _Mirror | None
+) -> Array:
     r"""`$b = L(Ux)$` from the kernel's stored factors.
 
     The operator that :func:`_kernel_solve` differentiates; a solve alone
     never evaluates it.  Arguments as in :func:`_sweep`.
     """
+    if mirror is not None:
+        factors = tuple(map(mirror.expand, factors))
     L, U, *ends = factors
     x = jnp.moveaxis(x, axis, 0)
     shape = x.shape
@@ -815,9 +887,21 @@ def _factored_matvec(factors: tuple[Array, ...], x: Array, axis: int) -> Array:
     return jnp.moveaxis(b.reshape(shape), 0, axis)
 
 
-def _kernel_tile() -> tuple[int, int]:
-    """Modes per kernel program along `$k_z$` and `$k_x$`."""
-    return kernel_tile(_kernel())
+#: The `$k_x$` modes of a program on shared factors.  It takes one spanwise
+#: row and its mirror image, and Mosaic fills its 128 lanes with each.
+_MIRROR_TILE_KX: dict[str, int] = {"triton": 32, "mosaic": 128}
+
+
+def _kernel_tile(mirrored: bool = False) -> tuple[int, int]:
+    """Modes per kernel program along `$k_z$` and `$k_x$`.
+
+    *mirrored*: on shared factors, where the two spanwise rows are ``+k``
+    and ``-k``.
+    """
+    kernel = _kernel()
+    if mirrored:
+        return 2, params.solver.tile_kx or _MIRROR_TILE_KX[kernel]
+    return kernel_tile(kernel)
 
 
 def _kernel_module() -> ModuleType:
@@ -830,7 +914,11 @@ def _kernel_module() -> ModuleType:
 
 
 def _sweep(
-    factors: tuple[Array, ...], b: Array, axis: int, transpose: bool
+    factors: tuple[Array, ...],
+    b: Array,
+    axis: int,
+    transpose: bool,
+    mirror: _Mirror | None = None,
 ) -> Array:
     r"""One kernel call: solve `$LUx = b$`, or `$(LU)^T x = b$`.
 
@@ -853,15 +941,21 @@ def _sweep(
         The axis of *b* that ``C`` is.
     transpose:
         Solve with `$(LU)^T$`.
+    mirror:
+        Set, the factors hold the spanwise rows ``k >= 0`` alone, half of
+        *b*'s padded plane.
     """
     kernel = _kernel_module()
-    tile, plane = _kernel_tile(), b.shape[-2:]
-    if any(n % m for n, m in zip(plane, tile, strict=True)):
+    tile, plane = _kernel_tile(mirror is not None), b.shape[-2:]
+    rows = factors[0].shape[-2]
+    fits = plane[0] == 2 * rows if mirror else plane[0] % tile[0] == 0
+    if not fits or plane[1] % tile[1]:
         raise ValueError(f"a {plane} mode plane holds no whole {tile} tiles")
+    partners = None if mirror is None else mirror.partners
 
     @jax.custom_batching.custom_vmap
     def call(factors: tuple[Array, ...], b: Array) -> Array:
-        return kernel.sweep(factors, b, axis, tile, transpose)
+        return kernel.sweep(factors, b, axis, tile, transpose, partners)
 
     @call.def_vmap
     def fold(size, mapped, factors, b):
@@ -882,28 +976,33 @@ def _sweep(
         b = jnp.moveaxis(b, 0, axis)
         shape = b.shape
         b = b.reshape(*shape[:axis], -1, *shape[axis + 2 :])
-        x = _sweep(factors, b, axis, transpose).reshape(shape)
+        x = _sweep(factors, b, axis, transpose, mirror).reshape(shape)
         return jnp.moveaxis(x, axis, 0), True
 
     return call(factors, b)
 
 
-def _kernel_solve(factors: tuple[Array, ...], b: Array, axis: int) -> Array:
+def _kernel_solve(
+    factors: tuple[Array, ...], b: Array, axis: int, mirror: _Mirror | None
+) -> Array:
     """:func:`_sweep`, differentiable (module docstring)."""
     return lax.custom_linear_solve(
-        lambda x: _factored_matvec(factors, x, axis),
+        lambda x: _factored_matvec(factors, x, axis, mirror),
         b,
-        solve=lambda _, r: _sweep(factors, r, axis, False),
-        transpose_solve=lambda _, r: _sweep(factors, r, axis, True),
+        solve=lambda _, r: _sweep(factors, r, axis, False, mirror),
+        transpose_solve=lambda _, r: _sweep(factors, r, axis, True, mirror),
     )
 
 
-def _tiled_solve(factors: tuple[Array, ...], b: Array, axis: int) -> Array:
+def _tiled_solve(
+    factors: tuple[Array, ...], b: Array, axis: int, mirror: _Mirror | None
+) -> Array:
     r"""The kernel's solve at any mode plane: pad, solve, crop.
 
     *b* is at the true mode plane, its two trailing axes; the *factors*
     are stored at that plane rounded up to whole tiles
-    (:meth:`PerModeBandedOperator.from_mode_inner_factors`).
+    (:meth:`PerModeBandedOperator.from_mode_inner_factors`), or, with a
+    *mirror*, at its rows ``k >= 0``, rounded up along `$k_x$` alone.
 
     **Why the plane is padded.**  Where a tile overhangs the mode plane, a
     kernel has to mask its loads.  Triton has been observed to miscompile
@@ -919,9 +1018,10 @@ def _tiled_solve(factors: tuple[Array, ...], b: Array, axis: int) -> Array:
     :func:`_kernel_solve`, and transpose to each other.
     """
     nkz, nkx = b.shape[-2:]
-    full = factors[0].shape[-2:]
-    pad = [(0, 0)] * (b.ndim - 2) + [(0, full[0] - nkz), (0, full[1] - nkx)]
-    x = _kernel_solve(factors, jnp.pad(b, pad), axis)
+    rows, columns = factors[0].shape[-2:]
+    more = (2 * rows if mirror else rows) - nkz
+    pad = [(0, 0)] * (b.ndim - 2) + [(0, more), (0, columns - nkx)]
+    x = _kernel_solve(factors, jnp.pad(b, pad), axis, mirror)
     return x[..., :nkz, :nkx]
 
 
@@ -973,15 +1073,18 @@ def _family_axis() -> int:
 
 
 def _banded_mode_solve(
-    factors: tuple[Array, ...], rhs: Array, axis: int
+    factors: tuple[Array, ...],
+    rhs: Array,
+    axis: int,
+    mirror: _Mirror | None = None,
 ) -> Array:
     r"""Solve over one device's ``(Nkz, Nkx)`` block, through the kernel.
 
     **Local body** of the ``shard_map`` region in
     :meth:`PerModeBandedOperator.solve`: every argument is a
-    device-local block (on one device, local = global).  *factors* are
-    stored as the class docstring's table says, and *rhs* is that
-    method's, with its component axis, if it has one, at *axis*.
+    device-local block (on one device, local = global).  *factors* and
+    *mirror* are the operator's, as the class docstring says, and *rhs* is
+    that method's, with its component axis, if it has one, at *axis*.
 
     The kernel takes no complex array, so a complex right-hand side is
     split into two real columns, solved, and recombined.  The split is
@@ -1003,10 +1106,11 @@ def _banded_mode_solve(
         rhs, axis = rhs[None], 0
     if jnp.iscomplexobj(rhs):
         b = jnp.stack([rhs.real, rhs.imag], axis=-3)
-        x = _tiled_solve(factors, b, axis)
+        x = _tiled_solve(factors, b, axis, mirror)
         x = lax.complex(x[..., 0, :, :], x[..., 1, :, :])
     else:
-        x = _tiled_solve(factors, rhs[..., None, :, :], axis)[..., 0, :, :]
+        x = _tiled_solve(factors, rhs[..., None, :, :], axis, mirror)
+        x = x[..., 0, :, :]
     return x[0] if single else x
 
 
@@ -1014,6 +1118,11 @@ def _banded_mode_solve(
 # whole ones with their structural zeros.  A run stores them whole;
 # ``lab/scripts/performance/kernel_ab.py`` times both.
 _TRIM_KERNEL_FACTORS: bool = False
+
+# Whether the kernel path keeps the factors of the spanwise modes k >= 0
+# alone, where those serve -k too (:class:`_Mirror`).  Off in a run, and
+# timed by the same script.
+_SHARE_KERNEL_FACTORS: bool = False
 
 
 # Tile-padding diagnostics already reported (one entry per distinct
@@ -1070,6 +1179,16 @@ class PerModeBandedOperator:
     ones each sweep reaches, and they go into arrays of their own,
     ``L_end`` and ``U_end``.
 
+    **Shared factors.**  An operator depends on the spanwise wavenumber
+    through `$k^2$`, or, in the pipe's spin pair, through
+    `$(k \pm 1)^2$`, so its factors at ``-k`` repeat those at ``+k`` of
+    the same family or of the other one.  With a *mirror* only the rows
+    ``k >= 0`` are stored, and a program solves both signs with one load
+    of each entry.  It takes a kernel, a device that holds both signs
+    (``np0 = 1``) and factors that are equal bit for bit, which the build
+    measures (:func:`_find_mirror`; Design notes: "One set of factors for
+    both spanwise signs").
+
     Attributes
     ----------
     L:
@@ -1087,6 +1206,9 @@ class PerModeBandedOperator:
         The last ``e`` rows of the lower and the first ``e'`` rows of
         the upper band at the full half-bandwidth; ``None`` where *L*
         and *U* are whole.
+    mirror:
+        Which family's factors serve each family at ``-k``; ``None``
+        where the factors hold both signs.
 
     ``Nkz* x Nkx*`` is the stored mode plane: on the kernel path the
     true plane rounded up to whole tiles **per device shard** at
@@ -1101,6 +1223,7 @@ class PerModeBandedOperator:
     U: Array
     L_end: Array | None = None
     U_end: Array | None = None
+    mirror: _Mirror | None = None
 
     @property
     def half_bandwidth(self) -> int:
@@ -1127,7 +1250,11 @@ class PerModeBandedOperator:
 
     @classmethod
     def from_mode_inner_factors(
-        cls, Li: Array, Ui: Array, trim: _BandTrim | None = None
+        cls,
+        Li: Array,
+        Ui: Array,
+        trim: _BandTrim | None = None,
+        shared: bool = False,
     ) -> PerModeBandedOperator:
         r"""Store mode-inner factors in this backend's form.
 
@@ -1135,6 +1262,8 @@ class PerModeBandedOperator:
         at the true mode plane with a plain ``U`` diagonal, as
         :func:`_banded_factor_mode_inner` returns them.  They are cut to
         *trim*, if one is given, which is all that the CPU sweep takes.
+        *shared* (kernel path) keeps the spanwise rows ``k >= 0`` alone;
+        the caller sets the operator's ``mirror``.
 
         **The layout is shared by both backends; two transforms on top
         of it are done here**, two rows of the class docstring's table.
@@ -1180,7 +1309,7 @@ class PerModeBandedOperator:
         # Report the whole-tile round-up once per distinct geometry
         # (host-side; the pad itself happens per shard and per solve
         # for the RHS, both inside traced regions).
-        tile = _kernel_tile()
+        tile = _kernel_tile(shared)
         plane = Li.shape[2] // sharding.np0, Li.shape[3] // sharding.np1
         full = tuple(n + -n % m for n, m in zip(plane, tile, strict=True))
         if full != plane and (*plane, *tile) not in _tile_pad_reported:
@@ -1190,7 +1319,7 @@ class PerModeBandedOperator:
                 f"padded to ({full[0]} x {full[1]}) for whole "
                 f"({tile[0]} x {tile[1]}) tiles."
             )
-        return cls(*_kernel_storage(factors, tile))
+        return cls(*_kernel_storage(factors, tile, shared))
 
     def solve(self, rhs: Array, component_axis: int = 0) -> Array:
         r"""Batched banded solve across ``(kz, kx)`` modes.
@@ -1235,7 +1364,9 @@ class PerModeBandedOperator:
                 factors = (L_l, U_l)
                 if ends_l[0] is not None:
                     factors += ends_l
-                return _banded_mode_solve(factors, rhs_l, component_axis)
+                return _banded_mode_solve(
+                    factors, rhs_l, component_axis, self.mirror
+                )
             axis = 1 if rhs_l.ndim == 4 and component_axis == 0 else 0
             return _banded_solve_mode_inner(
                 L_l, U_l, rhs_l, *ends_l, axis=axis
@@ -1258,15 +1389,16 @@ class PerModeBandedOperator:
         )(self.L, self.U, ends, rhs)
 
 
-@partial(jax.jit, static_argnums=1)
+@partial(jax.jit, static_argnums=(1, 2))
 def _kernel_storage(
-    factors: tuple[Array, ...], tile: tuple[int, int]
+    factors: tuple[Array, ...], tile: tuple[int, int], shared: bool
 ) -> tuple[Array, ...]:
-    """The kernel path's two storage transforms, as one program.
+    """The kernel path's storage transforms, as one program.
 
     *factors* are one operator's, ``(L, U)`` or trimmed.  Reciprocate the
     ``U`` diagonal slot, then pad each device's local mode plane to whole
-    tiles inside the ``shard_map`` that
+    tiles, or cut it to the spanwise rows ``k >= 0`` if *shared* and pad
+    it along `$k_x$` alone, inside the ``shard_map`` that
     :meth:`PerModeBandedOperator.from_mode_inner_factors`
     explains (the barrier and the per-shard pad).  Jitted so a setup
     build compiles it once instead of operation by operation, as an
@@ -1279,9 +1411,11 @@ def _kernel_storage(
     )
 
     def _pad_local(*blocks: Array) -> tuple[Array, ...]:
-        pad = [(0, 0), (0, 0)]
-        for n, m in zip(blocks[0].shape[2:], tile, strict=True):
-            pad.append((0, -n % m))
+        nkz, nkx = blocks[0].shape[2:]
+        if shared:
+            blocks = tuple(b[:, :, : (nkz + 1) // 2] for b in blocks)
+        more = 0 if shared else -nkz % tile[0]
+        pad = [(0, 0), (0, 0), (0, more), (0, -nkx % tile[1])]
         return tuple(jnp.pad(block, pad) for block in blocks)
 
     specs = (P(None, None, sharding.a0, sharding.a1),) * len(factors)
@@ -1328,24 +1462,28 @@ def _stack_arrays(parts: tuple[Array, ...], axis: int) -> Array:
 
 
 def _pack_banded_factors(
-    factors: Iterable[tuple[Array, Array]], trim: _BandTrim | None
+    factors: Iterable[tuple[Array, Array]],
+    trim: _BandTrim | None,
+    mirror: _Mirror | None = None,
 ) -> PerModeBandedOperator:
     """Assemble factored band pairs into one banded operator.
 
     *factors* are mode-inner pairs, as :func:`_banded_factor_mode_inner`
     returns them, stored whole where *trim* is ``None`` and cut to it
-    otherwise.  One pair becomes a plain operator; several are stacked
+    otherwise, and with a *mirror* at the spanwise rows ``k >= 0``
+    alone.  One pair becomes a plain operator; several are stacked
     along the family axis (:func:`_stack_banded_operators`).  Shared tail
     of the checked :func:`_build_banded_operator` and the unchecked
     :func:`_factor_banded_operator`.
     """
     ops = [
-        PerModeBandedOperator.from_mode_inner_factors(L, U, trim)
+        PerModeBandedOperator.from_mode_inner_factors(
+            L, U, trim, mirror is not None
+        )
         for (L, U) in factors
     ]
-    if len(ops) == 1:
-        return ops[0]
-    return _stack_banded_operators(_released(ops))
+    op = ops[0] if len(ops) == 1 else _stack_banded_operators(_released(ops))
+    return replace(op, mirror=mirror)
 
 
 def _factor_banded_operator(
@@ -1359,7 +1497,8 @@ def _factor_banded_operator(
     verification (no host syncs, no raise) -- so it can run inside
     ``jit``, e.g. the adaptive-``dt`` operator rebuild (the flow
     builders' ``set_dt``).  *like* is the checked operator it replaces,
-    whose storage, trim included, it takes: only shapes are read.
+    whose storage, trim and mirror included, it takes: only shapes and
+    static fields are read.
 
     The adaptive setup runs the checked build on the same band
     structure at ``step.dt_max``, where the Helmholtz diagonal
@@ -1383,7 +1522,7 @@ def _factor_banded_operator(
             upper_rows=like.U_end.shape[rows],
         )
     return _pack_banded_factors(
-        [_banded_factor_mode_inner(A) for A in a_bands], trim
+        [_banded_factor_mode_inner(A) for A in a_bands], trim, like.mirror
     )
 
 
@@ -1547,4 +1686,9 @@ def _build_banded_operator(
         # One trim for the group: the widest reach of any member's rows.
         reach = np.max([_row_reach(L, U) for L, U in factors], axis=0)
         trim = _least_trim(*reach, factors[0][0].shape[1])
-    return _pack_banded_factors(_released(factors), trim)
+    mirror = None
+    if _kernel() and _SHARE_KERNEL_FACTORS:
+        mirror = _find_mirror(factors)
+        said = "stored for k >= 0 alone" if mirror else "not shared"
+        sharding.print(f"[banded] {label}: factors {said}")
+    return _pack_banded_factors(_released(factors), trim, mirror)

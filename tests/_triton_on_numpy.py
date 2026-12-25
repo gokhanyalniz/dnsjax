@@ -11,10 +11,12 @@ active.  ``jax_triton.triton_call`` then either
 - **executes** the kernel (``"run"``): a :func:`jax.pure_callback` that
   runs its programs one after the other on NumPy arrays, inside any jit,
   ``shard_map`` or derivative.  What a GPU would not report is an error:
-  a load or store out of bounds, an element that two programs write, and
-  an offset computed in 32 bits, which overflows in a large array
-  (integers have the widths Triton gives them); an output element read
-  before it is written is a NaN; or
+  a load or store out of bounds; an element that two programs write, or
+  two lanes of one program, whose warps keep no common pace, so that one
+  could overwrite what the other has yet to read back; and an offset
+  computed in 32 bits, which overflows in a large array (integers have the
+  widths Triton gives them).  An output element read before it is written
+  is a NaN; or
 - **marks** it (``"mark"``): a foreign call to :data:`TARGET`, which JAX
   lowers for any platform, so that a machine without Triton can lower the
   whole step for ``cuda`` and count its kernels.
@@ -83,6 +85,7 @@ def _store(pointer: Pointer, value: np.ndarray) -> None:
     assert value.dtype == pointer.array.dtype, (
         f"a {value.dtype} value stored in a {pointer.array.dtype} array"
     )
+    assert np.unique(at).size == at.size, "two lanes write one element"
     writer = pointer.owner.setdefault(
         "writer", np.full(pointer.array.size, -1, np.int64)
     )
@@ -111,7 +114,7 @@ def _language() -> types.ModuleType:
 
 def run_programs(kernel: Callable, grid: tuple, arrays: list, **kw) -> None:
     """Run *kernel* on NumPy *arrays*, one program of *grid* at a time."""
-    scalars = {"N", "plane", "nkx"}
+    scalars = {"N", "plane", "stored", "nkz", "nkx"}
     for name in scalars:  # as ``jax-triton`` types a Python integer
         fits = kw[name] < 2**31
         kw[name] = (np.int32 if fits else np.int64)(kw[name])

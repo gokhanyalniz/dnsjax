@@ -65,7 +65,7 @@ Banded solve and GPU kernel:
   the wall-normal stencil).
 - `test_banded_kernels.py` (`--only`; the kernel's source executed on
   the CPU through `_gpu_kernels.py`: solves, every derivative, batches,
-  cuda lowering, on one device and on `(2, 2)`).
+  cuda lowering, on one device, `(1, 2)` and `(2, 2)`).
 - `test_cuda_lowering.py` (both suites, `--only`): the whole step,
   plain and measured, lowers for cuda per geometry, scheme and mesh.
 

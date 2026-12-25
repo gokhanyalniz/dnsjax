@@ -7,7 +7,8 @@ in this process, which can then do what the command line cannot:
 ``--arm ARM``
     solve with *ARM*, a variant named as in ``kernel_ab.py`` (``triton``,
     ``triton:4x32:w2``, ``mosaic:2x64``, ...): the warps of a program, the
-    trimmed factors and Mosaic's barriers are no options of the solver.
+    trimmed and the shared factors and Mosaic's barriers are no options of
+    the solver.
     On a CPU, where no kernel runs, its source is executed instead, which
     checks a command line and is slow.
 ``--sample-memory [MS]``

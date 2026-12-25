@@ -101,7 +101,8 @@ map to them as follows.
 | Taylor–Couette's wall-torque columns satisfy the steady angular-momentum balance between the two cylinders, in Taylor vortices | `tests/test_torque_balance.py` |
 | Laminar states step at machine precision, every wall-bounded flow | `tests/test_laminar_smoke.py` |
 | Random initial conditions integrate through the full nonlinear path, every distinct stepping machinery | `tests/test_random_smoke.py` |
-| Each GPU kernel of the banded solve, its own source executed on the CPU, agrees with dense solves, per mode and stacked over components, on one device and on a `(2, 2)` mesh | `tests/test_banded_kernels.py` |
+| Each GPU kernel of the banded solve, its own source executed on the CPU, agrees with dense solves, per mode and stacked over components, on one device and on `(1, 2)` and `(2, 2)` meshes | `tests/test_banded_kernels.py` |
+| Factors shared between `+k` and `-k` solve both as dense solves do, and one entry that differs by a rounding stops the sharing | `tests/test_banded_kernels.py` (`images`) |
 | The pure-JAX banded sweep agrees with the dense reference solver, on one device and sharded across a `(2, 2)` mesh | `tests/test_banded_solver.py`, `tests/test_banded_solver_sharded.py` |
 | Reverse-mode gradients of a step match a central difference, and the default corrector still refuses | `tests/test_autodiff.py` |
 | The banded kernel's forward, reverse and second derivatives match dense ones, for the right-hand side and the factors, and a batch matches its members | `tests/test_banded_kernels.py` |
