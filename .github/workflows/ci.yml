@@ -2,10 +2,12 @@ name: CI
 
 on:
   push:
-    # Branches only: a release tag points at its own commit, which has
-    # no lab to test (lab/scripts/release/prepare_release.py);
-    # release.yml checks it instead.
-    branches: ["**"]
+    # main alone: another branch is tested on demand (workflow_dispatch)
+    # or by its pull request.  No tags either: a release tag points at
+    # its own commit, which has no lab to test
+    # (lab/scripts/release/prepare_release.py); release.yml checks it
+    # instead.
+    branches: [main]
   pull_request:
   schedule:
     # Mondays, 05:00 UTC — the full offline suite.
