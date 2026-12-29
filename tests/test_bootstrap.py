@@ -78,6 +78,10 @@ _VARS = (
     "PMIX_RANK",
     "PMI_ID",
     "SLURM_PROCID",
+    "SLURM_STEP_ID",
+    "SLURM_NTASKS",
+    "SLURM_NTASKS_PER_NODE",
+    "SLURM_JOB_NUM_NODES",
     "ALPS_APP_PE",
     "FLUX_TASK_RANK",
     "JSM_NAMESPACE_RANK",
@@ -538,6 +542,35 @@ def case_solo_launch() -> None:
             "an empty environment is a lone process",
             bootstrap._rank_marker(),
         )
+
+    # Slurm gives the batch script itself rank 0 of no step
+    # (``_batch_script_rank``): a process it starts directly is alone
+    # where the job has room for one task, and nowhere else.
+    script = {
+        "SLURM_PROCID": "0",
+        "SLURM_JOB_ID": "774411",
+        "SLURM_JOB_NODELIST": "node001",
+        "SLURM_JOB_NUM_NODES": "1",
+    }
+    for label, extra, alone in (
+        ("one node, tasks not given", {}, True),
+        ("one task", {"SLURM_NTASKS": "1"}, True),
+        ("one task per node", {"SLURM_NTASKS_PER_NODE": "1"}, True),
+        ("four tasks", {"SLURM_NTASKS": "4"}, False),
+        ("four tasks per node", {"SLURM_NTASKS_PER_NODE": "4"}, False),
+        ("two nodes", {"SLURM_JOB_NUM_NODES": "2"}, False),
+        ("rank 1", {"SLURM_PROCID": "1"}, False),
+        ("a step's id", {"SLURM_STEP_ID": "0"}, False),
+        ("a step's nodes", {"SLURM_STEP_NODELIST": "node001"}, False),
+        ("another launcher's rank", {"PMIX_RANK": "0"}, False),
+    ):
+        with _env(**{**script, **extra}):
+            check(
+                bootstrap._solo_launch() == alone,
+                f"a Slurm batch script, {label}: "
+                + ("a lone process" if alone else "one rank of several"),
+                bootstrap._rank_marker(),
+            )
 
     # A *complete* layout is believed over the marker veto: how
     # ``mpirun -np 1`` reaches the solo path at all.

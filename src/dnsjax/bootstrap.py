@@ -828,6 +828,25 @@ def _launcher_ranks() -> _Ranks | None:
     return None
 
 
+def _batch_script_rank() -> bool:
+    """Is ``SLURM_PROCID`` here only what a batch script starts with?
+
+    Slurm sets it to 0 in the environment of the script itself, which
+    belongs to no step: the ``SLURM_STEP_*`` variables are ``srun``'s.
+    A process the script starts directly is then alone, unless it is a
+    rank of a launcher that publishes none of the markers; the job's
+    own size bounds that, so every count it gives must be 1.
+    """
+    if os.environ.get("SLURM_PROCID") != "0":
+        return False
+    if any(
+        os.environ.get(v) for v in ("SLURM_STEP_ID", "SLURM_STEP_NODELIST")
+    ):
+        return False
+    counts = ("SLURM_NTASKS", "SLURM_NTASKS_PER_NODE", "SLURM_JOB_NUM_NODES")
+    return all((os.environ.get(v) or "1") == "1" for v in counts)
+
+
 def _rank_marker() -> str | None:
     r"""A variable saying this process is one rank of several, if any.
 
@@ -841,7 +860,8 @@ def _rank_marker() -> str | None:
     have every rank believe it is alone, run the whole problem, and
     overwrite the others' ``.dat`` files in the shared directory,
     silently.  A stray marker in a login shell, the other direction,
-    costs one error message that names the variable.
+    costs one error message that names the variable.  The one marker
+    set aside is a Slurm batch script's own (:func:`_batch_script_rank`).
     """
     markers = (
         *(family[0] for family in _RANK_VARS),
@@ -853,7 +873,15 @@ def _rank_marker() -> str | None:
         "FLUX_TASK_RANK",
         "JSM_NAMESPACE_RANK",  # LSF jsrun
     )
-    return next((name for name in markers if os.environ.get(name)), None)
+    script = _batch_script_rank()
+    return next(
+        (
+            name
+            for name in markers
+            if os.environ.get(name) and not (script and name == "SLURM_PROCID")
+        ),
+        None,
+    )
 
 
 def _solo_launch() -> bool:

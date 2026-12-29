@@ -118,6 +118,13 @@ call that would is `snapshot._barrier`, gated on `process_count() > 1`.
 a launch under `mpirun -np 1` keeps its devices, and a bare one takes every
 visible device.
 
+A process started directly by a SLURM batch script inherits `SLURM_PROCID=0`,
+which Slurm gives the script itself, and no `SLURM_STEP_*` variable, which only
+`srun` sets. It counts as alone where the job asks for one task on one node. In
+a larger job it is refused as one rank of several: it may be a rank of a
+launcher that publishes no rank of its own, and each such rank would run the
+whole problem into the same files.
+
 ### The coordinator port
 
 The order of `_PORT_VARS` matters. A *scheduler job id* is shared by every

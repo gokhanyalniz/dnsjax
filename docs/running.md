@@ -8,8 +8,9 @@ comes out at the end.
 
 ## Launching
 
-A run that fits in one process is launched directly, with no MPI involved;
-only a multi-process run goes through `mpirun -np N`, invoking the
+A run that fits in one process is launched directly, with no MPI involved,
+also from a SLURM batch script whose job has one task on one node; only a
+multi-process run goes through `mpirun -np N`, invoking the
 environment's `dnsjax` console script itself — `uv run` does not compose
 with `mpirun`, and `python -m dnsjax` is the equivalent module form. Output
 files (`stats.dat`, snapshots, …) are written to the current directory, so
