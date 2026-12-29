@@ -1016,9 +1016,16 @@ def main(
     if args.worker:
         sys.exit(worker(*cases[args.worker]))
 
+    # One BLAS thread per worker.  The reference solves thousands of
+    # systems of order 100, and OpenBLAS (NumPy's on Linux) gives each
+    # process a thread per core: three workers' threads then wait for one
+    # another, and a case of seconds takes many minutes.  NumPy reads the
+    # variable when it loads, so it is set here and not in the worker.
+    env = os.environ | {"OPENBLAS_NUM_THREADS": "1"}
+
     def run(name: str):
-        command = [sys.executable, os.path.abspath(script)]
-        return name, run_live([*command, "--worker", name], timeout=1200)
+        command = [sys.executable, os.path.abspath(script), "--worker", name]
+        return name, run_live(command, timeout=1200, env=env)
 
     passed, failures = 0, []
     with ThreadPoolExecutor(3) as pool:
