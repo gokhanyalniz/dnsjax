@@ -23,7 +23,8 @@ Two layers:
    ``iterative-cn`` /
    ``"rigged-cgl"`` under cnab2, ``"cgl"`` for Cartesian/annular,
    ``None`` for periodic and ``wall_grid`` runs; a user-set value
-   survives layer flips), the one-line refusal of a non-checkpoint
+   survives layer flips), the replacement of a recorded grid
+   (``run_grid_replacement_checks``), the one-line refusal of a non-checkpoint
    ``--init.snapshot`` and of a recorded section nothing registers, and
    an inherited cadence switched off by ``0`` (the docstrings of
    ``run_refusal_message_checks``, ``run_unknown_section_checks`` and
@@ -522,12 +523,96 @@ def run_grid_default_resolution_checks() -> str | None:
         assert got == "cgl", ("pre-wall_grid", got)
         with tempfile.NamedTemporaryFile(suffix=".txt") as fh:
             got = resolve(geo={"wall_grid": fh.name})
-        assert got is None, ("wall_grid", got)
+            assert got is None, ("wall_grid", got)
+
+            # The two choices replace each other from layer to layer, as
+            # any other value does; within one layer they conflict.
+            got = resolve(geo={"grid_type": "tanh"})
+            assert (got, params.geo.wall_grid) == ("tanh", None), (
+                "grid_type over wall_grid",
+                got,
+                params.geo.wall_grid,
+            )
+            got = resolve(geo={"wall_grid": fh.name})
+            assert (got, str(params.geo.wall_grid)) == (None, fh.name), (
+                "wall_grid over grid_type",
+                got,
+                params.geo.wall_grid,
+            )
+            try:
+                resolve(geo={"wall_grid": fh.name, "grid_type": "cgl"})
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("both in one layer accepted")
     except AssertionError as exc:
         print(f"  FAIL  {name}: {exc}")
         return str(exc)
     finally:
         _restore_params(saved_dump, saved_user_set)
+
+    print(f"  PASS  {name}")
+    return None
+
+
+def run_grid_replacement_checks() -> str | None:
+    """Offline unit: a resume replaces the recorded wall-normal grid.
+
+    A named grid by a ``geo.wall_grid`` file and a file by a named grid
+    (:func:`dnsjax.parameters.update_parameters`), the recorded file
+    being gone.  Each is reported as a change of trajectory.  A recorded
+    file that is gone and not replaced is still refused.
+    """
+    from pathlib import Path
+
+    import dnsjax.parameters as P
+    from dnsjax.bootstrap import resolve_parameters
+    from dnsjax.param_surface import recorded_params_dump
+    from dnsjax.parameters import params, trajectory_defining_changes
+
+    name = "recorded grid replaced"
+    saved = params.model_dump()
+    saved_user_set = set(P._user_set_fields)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            nodes, gone = Path(tmp) / "nodes.txt", Path(tmp) / "gone.txt"
+            nodes.touch()
+            P.update_parameters(P.Parameters(phys={"system": "plane-couette"}))
+            base = recorded_params_dump(params)
+
+            def resume(recorded: dict, *flags: str) -> list[str]:
+                _restore_params(saved, saved_user_set)
+                stored = base | {"geo": base["geo"] | recorded}
+                path = Path(tmp) / "state.tar"
+                meta = {"format_version": 6, "system": "plane-couette"}
+                write_meta_tar(path, meta | {"params": stored})
+                resolve_parameters(
+                    ["--init.snapshot", str(path), *flags], toml_path=False
+                )
+                return trajectory_defining_changes(stored)
+
+            by_name = {"grid_type": "cgl", "wall_grid": None}
+            by_file = {"grid_type": None, "wall_grid": str(gone)}
+            both = ["geo.grid_type", "geo.wall_grid"]
+            for recorded, flags, want in (
+                (by_name, ("--geo.wall_grid", str(nodes)), (None, nodes)),
+                (by_file, ("--geo.grid_type", "tanh"), ("tanh", None)),
+            ):
+                changes = resume(recorded, *flags)
+                got = params.geo.grid_type, params.geo.wall_grid
+                assert got == want, (flags, got)
+                assert [c.split(":")[0] for c in changes] == both, changes
+            try:
+                resume(by_file)
+            except FileNotFoundError as exc:
+                assert str(gone) in str(exc), exc
+            else:
+                raise AssertionError("a missing grid file accepted")
+    except (AssertionError, SystemExit) as exc:
+        print(f"  FAIL  {name}: {exc}")
+        return str(exc)
+    finally:
+        _restore_params(saved, saved_user_set)
 
     print(f"  PASS  {name}")
     return None
@@ -1382,6 +1467,7 @@ if __name__ == "__main__":
     results: list[tuple[str, str | None]] = [
         ("snapshot-meta units", run_unit_checks()),
         ("grid_type default resolution", run_grid_default_resolution_checks()),
+        ("recorded grid replaced", run_grid_replacement_checks()),
         ("non-checkpoint refusal", run_refusal_message_checks()),
         ("unknown recorded section", run_unknown_section_checks()),
         ("off cadences", run_off_cadence_checks()),

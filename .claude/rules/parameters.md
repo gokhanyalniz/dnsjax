@@ -50,7 +50,9 @@ paths:
   only for the knobs it names (`geo.m0`, `geo.grid_type`, the moving
   frame and the driving, the `[lowres]` targets); any other field a
   flow's surface lacks is refused by the CLI/TOML parse alone.
-- A layer drops a `None`, so it can never unset a field. An optional
+- A layer drops a `None`, so it can never unset a field (one of the
+  two grid choices replaces the other:
+  `parameters._drop_replaced_grid`). An optional
   output cadence is therefore off when unset **or 0**, and the merges
   turn a `0` back into unset. A new cadence joins
   `parameters.OFF_CADENCES` or its extension's

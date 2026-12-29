@@ -43,6 +43,11 @@ A `0` is recorded as unset, so the next resume inherits "off". Two
 cadences have no off state: `outs.it_error_check` and
 `step.cfl_cadence`.
 
+The wall-normal grid is one choice with two parameters, a named grid
+(`geo.grid_type`) or a file (`geo.wall_grid`): a layer that sets one of
+them replaces the other from the layers below. Setting both in one layer
+is an error.
+
 Not every section is owned by the core parameter model. An
 **extension** registers a whole section of its own — parsed as
 `--<name>.<field>` and `[<name>]`, shown in `--help` and

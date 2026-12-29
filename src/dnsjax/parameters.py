@@ -478,9 +478,11 @@ class Geometry(BaseModel):
        grid they ran and a resume pins it -- the scheme-dependent
        default never silently re-grids an old trajectory.
 
-    Setting both ``wall_grid`` and ``grid_type`` is an error, and each
-    family accepts only its own grid names (the per-flow surface and
-    ``validate_parameters`` enforce it):
+    Setting both ``wall_grid`` and ``grid_type`` in one layer is an
+    error; from one layer to the next, the later choice replaces the
+    earlier (:func:`_drop_replaced_grid`).  Each family accepts only its
+    own grid names (the per-flow surface and ``validate_parameters``
+    enforce it):
 
     - Cartesian / annular: ``"cgl"`` (plain Chebyshev-Gauss-Lobatto)
       or ``"tanh"`` (two-sided tanh-stretched, both walls clustered,
@@ -2196,6 +2198,24 @@ OFF_CADENCES: tuple[tuple[str, str], ...] = (
 )
 
 
+def _drop_replaced_grid(geo: dict) -> None:
+    """Unset the wall-normal grid that a layer's *geo* values replace.
+
+    ``geo.wall_grid`` and ``geo.grid_type`` are two ways to make one
+    choice, and no layer can unset a field, so a layer that gives one of
+    them takes the place of the other from the layers below: a resume
+    can move from the recorded grid to a file's, and back.  A layer that
+    gives both keeps both, which :func:`update_parameters` refuses.
+    """
+    pair = ("wall_grid", "grid_type")
+    given = [key for key in pair if geo.get(key) is not None]
+    if len(given) != 1:
+        return
+    replaced = pair[1 - pair.index(given[0])]
+    _user_set_fields.discard(("geo", replaced))
+    setattr(params.geo, replaced, None)
+
+
 def update_parameters(*layers: Parameters) -> None:
     """Merge *layers* into the global ``params``; re-derive the rest.
 
@@ -2210,7 +2230,8 @@ def update_parameters(*layers: Parameters) -> None:
     unset fields retain their previous values -- a ``None`` is skipped,
     so no layer can unset a field, and an optional cadence is switched
     off with ``0`` instead, turned back into unset here
-    (:data:`OFF_CADENCES`).  The ``(section, key)`` of every
+    (:data:`OFF_CADENCES`); a wall-normal grid is replaced by giving
+    another (:func:`_drop_replaced_grid`).  The ``(section, key)`` of every
     explicitly-set field is recorded (across all layers) in the
     module-level :data:`_user_set_fields`, so a per-flow default (a
     ``FieldSpec.default`` override, e.g. a flow's own axial period
@@ -2224,7 +2245,9 @@ def update_parameters(*layers: Parameters) -> None:
     dispatched via :func:`dnsjax.flows.registry.spec_for`).
     """
     for layer in layers:
-        for section, values in layer.model_dump(exclude_unset=True).items():
+        given = layer.model_dump(exclude_unset=True)
+        _drop_replaced_grid(given.get("geo", {}))
+        for section, values in given.items():
             for key, value in values.items():
                 if value is not None:
                     _user_set_fields.add((section, key))
@@ -2342,18 +2365,9 @@ def update_parameters(*layers: Parameters) -> None:
         derived_params.cos_tilt = cos(tilt_rad)
         derived_params.sin_tilt = sin(tilt_rad)
 
-    if (
-        params.geo.wall_grid is not None
-        and not Path(params.geo.wall_grid).is_file()
-    ):
-        raise FileNotFoundError(
-            f"Wall grid file not found: {params.geo.wall_grid}"
-        )
-
     if params.geo.wall_grid is not None and params.geo.grid_type is not None:
         raise ValueError(
-            "Cannot set both wall_grid and grid_type"
-            " (wall_grid takes precedence; remove one)"
+            "geo.wall_grid and geo.grid_type are set together; give one"
         )
 
 
@@ -2593,6 +2607,16 @@ def validate_parameters() -> None:
             "LU factors -- a reference backend kept for readability "
             "and regression checks; prefer the default 'pallas' "
             "backend for production runs."
+        )
+
+    # Here and not in ``update_parameters``: a resume may replace the
+    # recorded file, which then need not exist any more.
+    if (
+        params.geo.wall_grid is not None
+        and not Path(params.geo.wall_grid).is_file()
+    ):
+        raise FileNotFoundError(
+            f"Wall grid file not found: {params.geo.wall_grid}"
         )
 
 
