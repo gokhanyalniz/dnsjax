@@ -5,7 +5,8 @@ The lab's part of ``tests/test_resume.py`` (the shared fixtures:
 
 1. The trajectory-defining ``force`` section is compared alongside the
    core sections: turning kicks on over a kick-free snapshot is a
-   trajectory change, a stored section matching the live one is not.
+   trajectory change; a stored section matching the live one is not,
+   nor is a seed given to a run that neither forced nor forces.
 2. An inherited ``[probes]`` / ``[force]`` configuration switched off
    by its cadence's ``0`` returns to its defaults (why: the core's
    ``run_off_cadence_checks``), and the recorded dump then leaves both
@@ -53,11 +54,23 @@ def run_force_trajectory() -> str | None:
         )
         changes = trajectory_defining_changes(snap_forced)
         assert changes == [], ("force extension match", changes)
+        # Switched off on both sides, what the section holds beside it
+        # (a seed of 0 passes its check) defines nothing.
+        force_params.modes = force_params.amplitude = None
+        force_params.seed = 0
+        changes = trajectory_defining_changes(snap)
+        assert changes == [], ("a seed without a forcing", changes)
+        changes = trajectory_defining_changes(snap_forced)
+        assert any(c.startswith("force.modes:") for c in changes), (
+            "forcing switched off",
+            changes,
+        )
     except AssertionError as exc:
         return str(exc)
     finally:
         force_params.modes = None
         force_params.amplitude = None
+        force_params.seed = None
     return None
 
 

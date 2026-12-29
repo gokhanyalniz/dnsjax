@@ -2085,7 +2085,8 @@ def trajectory_defining_changes(snapshot_params: dict) -> list[str]:
     representation) against the live global :data:`params`, and the
     stored trajectory-defining extension sections
     (``ParamExtension.trajectory_defining``) against their live
-    singletons, skipping the JAX-setup fields in
+    singletons -- but not one that is configured on neither side, whose
+    values define nothing -- skipping the JAX-setup fields in
     :data:`_SNAPSHOT_SKIP_FIELDS` (of which only
     ``res.double_precision`` lies in these sections).  Returns a
     human-readable ``"section.key: old -> new"`` description per
@@ -2133,6 +2134,11 @@ def trajectory_defining_changes(snapshot_params: dict) -> list[str]:
         if not (ext.trajectory_defining and ext.relevant(params.phys.system)):
             continue
         snap = internal.get(name) or {}
+        if ext.configured is not None and not (
+            ext.configured(ext.values)
+            or ext.configured(ext.model.model_construct(**snap))
+        ):
+            continue
         cur = ext.values.model_dump(mode="json")
         defaults = ext.model().model_dump(mode="json")
         for key in sorted(set(snap) | set(cur)):
