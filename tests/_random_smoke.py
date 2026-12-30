@@ -5,7 +5,8 @@ Each script's table (``tests/test_random_smoke.py``,
 them; :func:`main` runs one.  Per row, beyond :mod:`_smoke`'s criteria:
 the exit code is 0, and on CPU the closing ``Peak host memory`` line
 and, where there is a ``/proc``, the ``Resident host memory`` one count
-every rank (their all-gather is a collective each rank must reach).
+every rank (their all-gather is a collective each rank must reach), and
+``profile.dat``, on at every step, holds finite rows on ascending points.
 
 Row keys this runner reads, beyond ``name``, ``args`` and those of
 :func:`_smoke.launch_command`: ``force_dt`` and ``slack_dt`` (the step
@@ -22,6 +23,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import numpy as np
 from _live import run_live
 from _smoke import (
     ERR_PATTERN,
@@ -44,6 +46,7 @@ def _start(system: dict, args: argparse.Namespace) -> list[str]:
         start = ["--init.random_field", "True"]
     for option in ("amplitude", "smoothness", "seed"):
         start += [f"--init.random_{option}", str(getattr(args, option))]
+    start += ["--outs.it_profile", "1"]
     lowres = system.get("lowres")
     if lowres:
         start += ["--lowres.it_lowres", str(lowres["it_lowres"])]
@@ -139,6 +142,16 @@ def _check_error_max(corrector_dat: Path, summary: str, name: str) -> None:
 # ── test runner ──────────────────────────────────────────────────────
 
 
+def _check_profile(path: Path, name: str) -> None:
+    """The mean velocity profile stream: whole, finite rows."""
+    from dnsjax.analysis import read_profile
+
+    t, y, u = read_profile(path)
+    ok = len(t) > 1 and np.isfinite(u).all() and (np.diff(y) > 0).all()
+    if not ok:
+        raise AssertionError(f"{name}: {path.name}: t = {t}, y = {y}")
+
+
 def run_smoke_test(system: dict, args: argparse.Namespace) -> None:
     """Run a single random-IC smoke test (in a fresh directory).
 
@@ -219,6 +232,7 @@ def run_smoke_test(system: dict, args: argparse.Namespace) -> None:
             raise AssertionError(
                 f"{name}: expected pattern {pattern!r} not found in stdout"
             )
+        _check_profile(Path(workdir) / "profile.dat", name)
         if system.get("check_error_max"):
             _check_error_max(Path(workdir) / "corrector.dat", summary, name)
         if system.get("lowres"):

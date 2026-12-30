@@ -27,6 +27,7 @@ from ...geometries.wall_bounded.cartesian import (
     mean_driving,
     mean_mode_energy,
     pad_base_flow,
+    streamwise_profile,
     tilted_profile_arrays,
 )
 from ...geometries.wall_bounded.cartesian import (
@@ -204,6 +205,12 @@ def _get_stats_jit(
         "Ub'_s": U_bulk_s,
         "Ub'_n": U_bulk_n,
     }
+
+
+def _streamwise_profile(state: Array, flow: PlaneShearFlow) -> Array:
+    """The total mean streamwise velocity: the tilted base's direction."""
+    direction = (derived_params.cos_tilt, 0.0, derived_params.sin_tilt)
+    return streamwise_profile(state, flow.base_flow, direction)
 
 
 @jit

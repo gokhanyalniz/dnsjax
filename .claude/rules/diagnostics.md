@@ -13,8 +13,9 @@ paths:
 
 # Diagnostic streams
 
-- Streams: `stats.dat` (`get_stats`), `steps.dat` (the CFL, through
-  the `rhs.py` `measure_fn` hook) and `corrector.dat`, buffered on
+- Streams: `stats.dat` (`get_stats`), `profile.dat`
+  (`mean_profile.MeanProfile`), `steps.dat` (the CFL, through the
+  `rhs.py` `measure_fn` hook) and `corrector.dat`, buffered on
   device; the lab's `probes.bin` + `probes.json` (`[probes]`,
   `dnsjax_lab.extensions.probes`, read by
   `dnsjax_lab.analysis.response.probes`) and `forcing.bin` +

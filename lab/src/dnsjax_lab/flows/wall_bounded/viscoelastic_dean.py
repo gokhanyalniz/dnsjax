@@ -68,7 +68,11 @@ import numpy as np
 from jax import Array, jit
 from jax import numpy as jnp
 
-from dnsjax.geometries.wall_bounded.annular import DRIVING_KEY_Z
+from dnsjax.geometries.wall_bounded._base import from_pm_basis
+from dnsjax.geometries.wall_bounded.annular import (
+    DRIVING_KEY_Z,
+    streamwise_profile,
+)
 from dnsjax.ic.localized_rolls import generate_annular_rolls
 from dnsjax.ic.random_field import generate_annular, wall_normal_filter
 from dnsjax.parameters import derived_params, params
@@ -213,6 +217,13 @@ def _get_stats_jit(
 def get_stats(state: Array) -> dict[str, Array]:
     """The ``stats.dat`` columns of the physical-basis *state*."""
     return _get_stats_jit(state, _laminar_profile, fourier, flow)
+
+
+def get_streamwise_profile(state: Array) -> Array:
+    r"""The mean `$u_\theta(r)$`, for ``profile.dat``."""
+    return streamwise_profile(
+        state, flow.base_flow, (0.0, 0.0, 1.0), from_pm_basis
+    )
 
 
 @jit

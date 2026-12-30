@@ -18,6 +18,8 @@ Tests cover:
    Lebesgue vs a global fit's blow-up).
 5. ``grid_nodes`` against every geometry builder, and the fine ->
    coarse regrid the reduced-resolution snapshots apply.
+6. ``centre_weights``: the grids that need the centre, exactness and
+   the bounded weights, on every named grid of a channel and a pipe.
 
 Run as a script via ``uv run python tests/test_integration.py``.
 """
@@ -57,6 +59,7 @@ from dnsjax.fd import (  # noqa: E402
     build_diff_matrices,
     build_integration_weights,
     build_interpolation_matrix,
+    centre_weights,
     cgl_axis_gap,
     cgl_parity_interpolation_matrices,
     cgl_radial_quadrature_weights,
@@ -674,6 +677,41 @@ def test_local_interp_radial_convergence():
 
 
 # ── Local grid spacing (CFL diagnostic) ────────────────────────────
+
+
+def test_centre_weights():
+    r"""The value at `$y = 0$` or `$r = 0$` from the nodes around it."""
+    for ny, order in ((18, 8), (32, 6), (96, 8), (33, 5)):
+        for kind in ("cgl", "tanh"):
+            y = grid_nodes("cartesian", ny, kind)
+            w = centre_weights(y, "cartesian", order)
+            if ny % 2:  # the grid has the point
+                assert w is None, (ny, kind)
+                continue
+            assert np.count_nonzero(w) == order + 2
+            for d in range(order + 2):
+                assert abs(w @ y**d - (d == 0)) < 1e-14, (ny, kind, d)
+            assert abs(w @ np.sinh(9 * y)) < 1e-14  # odd
+            assert np.abs(w).sum() < 2
+            if ny == 96:
+                assert abs(w @ np.exp(np.sin(2 * y)) - 1) < 1e-11, kind
+        for kind in ("half-cgl", "rigged-cgl", "half-tanh"):
+            r = grid_nodes("cylindrical", ny, kind)
+            w = centre_weights(r, "cylindrical", order)
+            for d in range(0, 2 * order + 1, 2):
+                assert abs(w @ r**d - (d == 0)) < 1e-14, (ny, kind, d)
+            assert np.abs(w).sum() < 6.5, (ny, kind)
+            if ny == 96:
+                assert abs(w @ np.exp(np.cos(3 * r) - 1) - 1) < 1e-13, kind
+    # An odd order of a skewed grid, and one with no centre at all.
+    y = grid_nodes("cartesian", 20, "cgl")
+    y = np.r_[-1, 0.9 * y[1:-1] + 0.03, 1]
+    w = centre_weights(y, "cartesian", 5)
+    assert np.count_nonzero(w) == 6
+    assert_allclose(
+        [w @ y**d for d in range(6)], [1, 0, 0, 0, 0, 0], atol=1e-14
+    )
+    assert centre_weights(1 + np.arange(9) / 8, "annular", 8) is None
 
 
 def test_local_grid_spacing():

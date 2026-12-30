@@ -65,6 +65,8 @@ _SCRIPTS: list[Row] = [
     ("test_monochromatic.py", ("--mesh",), (), 1800),
     ("test_padding.py", (), (), 1800),
     ("test_param_surface.py", (), (), 1800),
+    # ~10 s: three short one-process launches at once, then two resumes.
+    ("test_profile.py", (), (), 1800),
     ("test_device_grid.py", ("--unit-only",), NO_MPI_ONLY, 1800),
     ("test_driving.py", ("--unit-only",), (), 1800),
     ("test_seeding.py", ("--unit-only",), NO_MPI_ONLY, 1800),

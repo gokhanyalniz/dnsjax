@@ -76,3 +76,20 @@ radial CGL points are Chebyshev-distributed), solved in the Chebyshev basis:
 axis-node reconstruction. The *quadrature* completion keeps the local rule,
 because the fully exact one gives the wall node weight zero at an even $N_r$
 (`_cgl_completion_matrices`).
+
+### Local stencils for a profile's centre
+
+`centre_weights` evaluates a mean velocity profile at the mid-plane of a
+channel or on the axis of the pipe from the nearest nodes, on a Chebyshev grid
+too, where a spectral rule exists (the interpolant through every node; on the
+pipe `_spectral_even_axis_weights`). On exact values of a smooth function the
+spectral rule is the more accurate one, but on a computed profile this does not
+show: either rule passes on the error that the wall-normal differences leave at
+the nodes beside the centre, which is larger than what the interpolation adds
+wherever the grid resolves the flow, and there the two agree. The stencil is
+preferred for where the grid does not. It reads the nodes around the centre
+alone, with weights whose 1-norm is at most about 6 at `fd_order` 8 on every
+named grid, whereas on the pipe's rigged grid the spectral weights have the
+1-norm $2 N_r - 1$ and are as large next to the wall as next to the axis. A
+resume onto another grid interpolates the state spectrally, so the value at the
+centre can step there, within the same error.

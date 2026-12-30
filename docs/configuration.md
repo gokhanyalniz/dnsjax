@@ -35,7 +35,8 @@ optional output cadence is off at `0` as well as unset: that is how a
 resume switches off a cadence it inherited from its snapshot, and how a
 command line overrides one set in `parameters.toml`. The cadences are:
 
-- `outs.it_stats`, `it_steps`, `it_snapshot` and `it_corrector`;
+- `outs.it_stats`, `it_profile`, `it_steps`, `it_snapshot` and
+  `it_corrector`;
 - `lowres.it_lowres`;
 - an extension section's cadences (its `off_cadences`).
 

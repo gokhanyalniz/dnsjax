@@ -26,6 +26,9 @@ the same way, and its static pressure with :func:`read_pressure`.  A
     from dnsjax.analysis import read_dat
     stats = read_dat("stats.dat")       # {"t": ..., "E'": ..., ...}
 
+and the mean profiles of ``outs.it_profile`` as arrays with
+:func:`read_profile`.
+
 See :func:`read_state` and :mod:`dnsjax.analysis.snapshot_ops`.
 """
 
@@ -37,6 +40,7 @@ from ._core import (
     geometry_info,
     read_dat,
     read_meta,
+    read_profile,
     read_stats,
 )
 from .snapshot_export import StateData, read_pressure, read_state
@@ -64,6 +68,7 @@ __all__ = [
     "read_meta",
     "read_stats",
     "read_dat",
+    "read_profile",
     "geometry_info",
     "GeometryInfo",
     "AxialMetric",

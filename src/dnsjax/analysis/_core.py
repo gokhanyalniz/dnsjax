@@ -417,6 +417,22 @@ def read_dat(path: str | Path) -> dict[str, ndarray]:
     }
 
 
+def read_profile(path: str | Path) -> tuple[ndarray, ndarray, ndarray]:
+    """Read a ``profile.dat`` stream into ``(t, y, u)``.
+
+    *u*, shape ``(n_rows, n_points)``, is the mean streamwise velocity
+    at the times *t* and at the wall-normal points *y*, ascending
+    (:mod:`dnsjax.mean_profile`).  Rows and times are
+    :func:`read_dat`'s.  Where a resume changed the grid, *y* holds the
+    points of both, and a row is NaN at those its own grid lacks.
+    """
+    columns = read_dat(path)
+    t = columns.pop("t")
+    names = sorted(columns, key=float)
+    y = np.array([float(name) for name in names])
+    return t, y, np.stack([columns[name] for name in names], axis=1)
+
+
 # ── Raw chunk reading (no transpose, minimal I/O) ────────────
 
 

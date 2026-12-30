@@ -49,6 +49,7 @@ from ._plane_shear import (  # noqa: F401 -- the IC hooks
     _get_driving_jit,
     _get_perturbation_energy_jit,
     _get_stats_jit,
+    _streamwise_profile,
     init_localized_rolls,
     init_random_state,
 )
@@ -123,6 +124,11 @@ def frozen_profile_flow(us: Array) -> PlaneShearFlow:
 def get_stats(state: Array) -> dict[str, Array]:
     """The ``stats.dat`` columns of *state*."""
     return _get_stats_jit(state, fourier, flow)
+
+
+def get_streamwise_profile(state: Array) -> Array:
+    """The total mean streamwise velocity, for ``profile.dat``."""
+    return _streamwise_profile(state, flow)
 
 
 def get_perturbation_energy(state: Array) -> Array:

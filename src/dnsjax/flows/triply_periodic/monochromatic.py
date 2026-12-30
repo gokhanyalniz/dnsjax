@@ -249,21 +249,28 @@ def _perturbation_energy(state: Array, fourier_: Fourier) -> Array:
     return get_norm2(state, fourier_.k_metric) / 2
 
 
-def _mean_mode_energies(state: Array) -> tuple[Array, Array]:
-    r"""The parts of `$E'$` in the `$k_x = k_z = 0$` modes, any `$k_y$`.
+def _mean_modes(state: Array) -> tuple[Array, Array]:
+    r"""The `$k_x = k_z = 0$` modes, any `$k_y$`: ``(N_{k_y},)`` each.
 
-    The energies of the streamwise and the spanwise component of the
-    mean of `$\mathbf{u}'$` over `$x$` and `$z$`, a function of `$y$`.
-    Its `$y$` component vanishes by continuity, so `$E'$` less both is
-    the energy of the fluctuations about that mean.
+    The streamwise and the spanwise component of the mean of
+    `$\mathbf{u}'$` over `$x$` and `$z$`, a function of `$y$`.
     """
     cos, sin = derived_params.cos_tilt, derived_params.sin_tilt
     # Index arrays, as in ``get_input``: a sharded axis refuses a slice
     # of length one, and XLA merges the two gathers' collectives.
     components, ky = jnp.array([[0], [2]]), jnp.arange(state.shape[1])[None]
     mean = state.at[components, ky, 0, 0].get(out_sharding=sharding.no_shard)
-    streamwise = cos * mean[0] + sin * mean[1]
-    spanwise = cos * mean[1] - sin * mean[0]
+    return cos * mean[0] + sin * mean[1], cos * mean[1] - sin * mean[0]
+
+
+def _mean_mode_energies(state: Array) -> tuple[Array, Array]:
+    r"""The parts of `$E'$` in the `$k_x = k_z = 0$` modes, any `$k_y$`.
+
+    The energies of :func:`_mean_modes`.  The mean's `$y$` component
+    vanishes by continuity, so `$E'$` less both is the energy of the
+    fluctuations about it.
+    """
+    streamwise, spanwise = _mean_modes(state)
     return (
         jnp.vdot(streamwise, streamwise).real / 2,
         jnp.vdot(spanwise, spanwise).real / 2,
@@ -296,6 +303,21 @@ def _get_stats_jit(
 def get_stats(state: Array) -> dict[str, Array]:
     """The ``stats.dat`` columns of *state* (:func:`_get_stats_jit`)."""
     return _get_stats_jit(state, fourier, flow)
+
+
+@jit
+def get_streamwise_profile(state: Array) -> Array:
+    r"""The total mean streamwise velocity, for ``profile.dat``.
+
+    At the ``res.ny`` points `$y_j = j L_y / N_y$`, the first of which
+    is `$y = 0$`: the modes of :func:`_mean_modes`, summed, on
+    `$U = \sin(2\pi y/L_y)$`.
+    """
+    ny = params.res.ny
+    modes = jnp.insert(_mean_modes(state)[0], ny // 2, 0.0)  # Nyquist
+    perturbation = jnp.fft.ifft(modes, norm="forward").real
+    phase = 2 * jnp.pi * jnp.arange(ny, dtype=perturbation.dtype) / ny
+    return perturbation + jnp.sin(flow.qf * phase)
 
 
 @jit

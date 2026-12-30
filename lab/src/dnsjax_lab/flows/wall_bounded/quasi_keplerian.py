@@ -110,10 +110,12 @@ from dnsjax.flows.wall_bounded._circular_couette import (  # noqa: F401 -- the I
 from dnsjax.flows.wall_bounded._circular_couette import (
     frozen_profile_flow as _frozen_cc_flow,
 )
+from dnsjax.geometries.wall_bounded._base import from_pm_basis
 from dnsjax.geometries.wall_bounded.annular import (
     build_annular_stepper,
     fourier,
     from_solver_basis,  # noqa: F401 — re-exported (basis boundary)
+    streamwise_profile,
     to_solver_basis,  # noqa: F401 — re-exported (basis boundary)
 )
 
@@ -142,6 +144,13 @@ def frozen_profile_flow(u_theta: Array) -> CircularCouetteFlow:
 def get_stats(state: Array) -> dict[str, Array]:
     """The ``stats.dat`` columns of the physical-basis *state*."""
     return _get_stats_jit(state, fourier, flow)
+
+
+def get_streamwise_profile(state: Array) -> Array:
+    r"""The total mean `$u_\theta(r)$`, for ``profile.dat``."""
+    return streamwise_profile(
+        state, flow.base_flow, (0.0, 0.0, 1.0), from_pm_basis
+    )
 
 
 def get_driving(state: Array) -> dict[str, Array]:

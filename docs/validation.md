@@ -91,12 +91,13 @@ map to them as follows.
 
 | Claim | Pinned by |
 |---|---|
-| The time step under both influence-matrix and both time schemes, its right-hand side, every `stats.dat` column, the CFL numbers and the static pressure solve the stated discrete equations to round-off, in every wall-bounded core flow | `tests/test_dense_step.py` |
+| The time step under both influence-matrix and both time schemes, its right-hand side, every `stats.dat` column, the mean velocity profile, the CFL numbers and the static pressure solve the stated discrete equations to round-off, in every wall-bounded core flow | `tests/test_dense_step.py` |
 | A stepped state's discrete divergence is round-off at any resolution | `tests/test_imm_continuity.py` |
 | The default formulation is second order in time under both schemes in all three wall-bounded geometries, and beats the primitive one in absolute error *and* decay rate | `tests/test_temporal_order.py` |
 | Both schemes stay second order over a sequence of changing time steps (plane Couette; Kolmogorov under `cnab2`) | `tests/test_temporal_order.py` |
 | The default off-centred Crank–Nicolson weight stays second order, as accurate as the trapezoidal rule to within 25 % | `tests/test_temporal_order.py` |
 | $dE/dt = I - D$ closes to truncation order, pressure-gradient work included | `tests/test_energy_budget.py` |
+| `profile.dat` holds the snapshots' mean streamwise velocity to the digits written, with the centre added where the grid lacks it, and is read back across a change of grid | `tests/test_profile.py` |
 | Taylor–Couette's wall-torque columns satisfy the steady angular-momentum balance between the two cylinders, in Taylor vortices | `tests/test_torque_balance.py` |
 | Laminar states step at machine precision, every wall-bounded flow | `tests/test_laminar_smoke.py` |
 | Random initial conditions integrate through the full nonlinear path, every distinct stepping machinery | `tests/test_random_smoke.py` |

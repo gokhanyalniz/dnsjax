@@ -11,9 +11,10 @@ docstrings. The human overview: `README.md` here.
   (`twin.json`'s `parent_it`), not from the absolute `it`, so members
   meet on `t - parent_t` counted in steps.
 - Both states write the per-state solver streams (`stats_twin.dat`,
-  `steps_twin.dat`, `corrector_twin.dat`; byte-identical to the
-  reference's at `twin.e0 = 0`), each with its own state's driving
-  columns; `twin.dat` has none, and `[probes]` is reference-only.
+  `profile_twin.dat`, `steps_twin.dat`, `corrector_twin.dat`;
+  byte-identical to the reference's at `twin.e0 = 0`), each with its own
+  state's driving columns; `twin.dat` has none, and `[probes]` is
+  reference-only.
 - A resume never re-perturbs, and every `_TWIN_MATCH_KEYS` entry must be
   in the recorded `twin.json` and match it: a new key ends the resumes
   of the members recorded before it.

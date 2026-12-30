@@ -24,8 +24,9 @@ its cases and what is particular to its flows, as subclasses of
 - **right-hand side**: the nonlinear and base-flow terms, the plain and
   the measured evaluation, and the linear part that ``cnab2`` treats
   implicitly, against products summed on a finer grid;
-- **diagnostics**: every ``stats.dat`` column, the inferred mean
-  driving and every CFL number against their definitions.
+- **diagnostics**: every ``stats.dat`` column, the mean streamwise
+  velocity of ``profile.dat``, the inferred mean driving and every CFL
+  number against their definitions.
 
 The geometries share one reference.  In the component order
 (streamwise, wall-normal, spanwise) of the Cartesian flows and
@@ -380,6 +381,12 @@ class Reference:
         self.grid(4 * self.n0, 4 * self.n2)
         mean = self.phys(a)[[0, 2]].mean((-1, -2))
         return float(self.weights @ (direction @ mean) ** 2 / self.volume) / 2
+
+    def streamwise(self, a: np.ndarray) -> np.ndarray:
+        """The mean streamwise velocity, the base flow included."""
+        self.grid(4 * self.n0, 4 * self.n2)
+        mean = self.base + self.phys(a[[0, 2]]).mean((-1, -2))
+        return (self.along if self.cartesian or self.pipe else [0, 1]) @ mean
 
     def driving(self, a: np.ndarray) -> dict[str, float]:
         """The uniform forces that balance the mean's wall shear."""
@@ -890,6 +897,9 @@ def _worker(
         )
     state = put(a)
     check_all("statistics", mod.get_stats(state), ref.stats(a))
+    basis = getattr(mod, "to_solver_basis", lambda b: b)
+    profile = np.asarray(mod.get_streamwise_profile(basis(state)))
+    check("mean profile", profile, ref.streamwise(a), SUM_TOL)
     if ref.held:
         check_all("inferred driving", mod.get_driving(state), ref.driving(a))
     check_all("CFL numbers", cfl, ref.cfl(b, padded_res, params.step.dt))
@@ -902,7 +912,6 @@ def _worker(
     previous = 0.3 * ref.field(rng)
     rhs = ref.rhs(b)
     part = ref.implicit_part(b) if ref.cnab2 else None
-    basis = getattr(mod, "to_solver_basis", lambda b: b)
     back = getattr(mod, "from_solver_basis", lambda b: b)
     entering = get(basis(put(a)))
     check("state at entry", ref.from_solver(entering[:n]), b, SUM_TOL)

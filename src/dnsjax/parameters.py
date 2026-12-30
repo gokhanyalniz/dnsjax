@@ -904,7 +904,20 @@ class Outputs(BaseModel):
         default=None,
         ge=0,
         description=(
-            "Steps between stats.dat records; unset or 0 disables the stream."
+            "Steps between stats.dat records (kinetic energies, the mean "
+            "flow's parts of them included, energy input, dissipation, "
+            "wall shears, bulk velocities); unset or 0 disables the stream."
+        ),
+    )
+    # What a row holds: :mod:`dnsjax.mean_profile`.
+    it_profile: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Steps between mean streamwise velocity profiles in "
+            "profile.dat (the total velocity, one column per wall-normal "
+            "point and one at the centre, y = 0 or r = 0, interpolated "
+            "where the grid lacks it); unset or 0 disables the stream."
         ),
     )
     # Measured from the current state at the step's first
@@ -959,7 +972,8 @@ class Outputs(BaseModel):
         default=100,
         description=(
             "Rows buffered on device before each diagnostics flush "
-            "(stats/steps/corrector and extension streams) to disk."
+            "(stats/profile/steps/corrector and extension streams) to "
+            "disk."
         ),
     )
     stats_precision: int = Field(
@@ -2191,6 +2205,7 @@ _derive_written: set[tuple[str, str]] = set()
 #: (``outs.it_error_check``, ``step.cfl_cadence``) have no off state.
 OFF_CADENCES: tuple[tuple[str, str], ...] = (
     ("outs", "it_stats"),
+    ("outs", "it_profile"),
     ("outs", "it_steps"),
     ("outs", "it_snapshot"),
     ("outs", "it_corrector"),

@@ -537,7 +537,13 @@ def _twin_member_toml(mem: dict, args: argparse.Namespace, shape: dict) -> str:
     # (module docstring).
     outs = [
         (name, getattr(args, name))
-        for name in ("it_snapshot", "it_stats", "it_steps", "it_corrector")
+        for name in (
+            "it_snapshot",
+            "it_stats",
+            "it_profile",
+            "it_steps",
+            "it_corrector",
+        )
     ]
     if any(v is not None for _, v in outs):
         lines.append("[outs]")
@@ -702,6 +708,7 @@ def build_twin(args: argparse.Namespace) -> int:
                 "horizon": args.horizon,
                 "it_energy": args.it_energy,
                 "it_stats": args.it_stats,
+                "it_profile": args.it_profile,
                 "it_steps": args.it_steps,
                 "it_corrector": args.it_corrector,
                 "bins": bool(args.bins or args.it_budget),
@@ -954,6 +961,13 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="per-state statistics cadence (outs.it_stats): "
         "stats.dat for the reference, stats_twin.dat for the partner",
+    )
+    pt.add_argument(
+        "--it-profile",
+        type=int,
+        default=None,
+        help="per-state mean velocity profile cadence "
+        "(outs.it_profile): profile.dat + profile_twin.dat",
     )
     pt.add_argument(
         "--it-steps",

@@ -20,14 +20,14 @@ scope, in temporary member directories:
    member's ``parent_it``, from which ``probes.bin``'s cadence counts.
 2. Off-phase parent: a member harvested from a snapshot whose ``it``
    is not a multiple of the sample cadence still records on its own
-   uniform relative grid: four streams, from one launch.  The same
+   uniform relative grid: six streams, from one launch.  The same
    launch samples the reference spectra on another cadence, which
    leaves ``nan`` rows in the merged read, and its closing ``err =``
    covers every step since the previous host sync, for both states.
 3. ``twin.e0 = 0``: the partner is an exact copy stepped by the same
    jitted steppers, plain and measuring, so every ``E_d`` row, every
    difference cube, ``Delta u`` and ``Delta p`` is exactly zero and,
-   with the three per-state streams on, each ``*_twin.dat`` is
+   with the four per-state streams on, each ``*_twin.dat`` is
    byte-identical to its reference counterpart -- the determinism
    guard for the whole lockstep loop.
 4. Paired restart: run to ``T1``, resume from the final pair to
@@ -455,6 +455,8 @@ def test_offphase_parent_grid() -> None:
                 *args,
                 "--outs.it_stats",
                 str(cadence),
+                "--outs.it_profile",
+                str(cadence),
                 "--twin.it_energy",
                 str(cadence),
                 "--twin.it_yspectra",
@@ -485,6 +487,8 @@ def test_offphase_parent_grid() -> None:
             "twin.dat": read_dat(Path(tmp) / "twin.dat")["t"],
             "stats.dat": read_dat(Path(tmp) / "stats.dat")["t"],
             "stats_twin.dat": read_dat(Path(tmp) / "stats_twin.dat")["t"],
+            "profile.dat": read_dat(Path(tmp) / "profile.dat")["t"],
+            "profile_twin.dat": read_dat(Path(tmp) / "profile_twin.dat")["t"],
             "twin_yspectra.bin": read_twin_yspectra(tmp).t,
         }
         for name, got in streams.items():
@@ -544,7 +548,7 @@ def test_zero_perturbation_bit_identity() -> None:
     from dnsjax.analysis import read_pressure, read_state
 
     streams = "--outs.it_stats 1 --outs.it_steps 2 --outs.it_corrector 1"
-    streams += " --outs.it_error_check 1"
+    streams += " --outs.it_error_check 1 --outs.it_profile 1"
     with tempfile.TemporaryDirectory() as tmp:
         member = Path(tmp)
         args = [*_twin_args(1.05, e0=0.0), *streams.split(), *_CUBES.split()]
@@ -556,7 +560,7 @@ def test_zero_perturbation_bit_identity() -> None:
                 f"{name} nonzero: twin stepping is not bit-identical"
             )
         assert (cols["E_ref"] > 0).all()
-        for name in ("stats", "steps", "corrector"):
+        for name in ("stats", "profile", "steps", "corrector"):
             ref = member / f"{name}.dat"
             twin = member / f"{name}_twin.dat"
             assert ref.exists() and twin.exists(), name
@@ -592,6 +596,7 @@ def test_members_match_solver() -> None:
     # Every second step runs the measuring stepper, the others the plain.
     common = "--step.scheme cnab2 --outs.it_stats 2 --outs.it_steps 2"
     common += " --outs.it_corrector 1 --outs.it_error_check 1"
+    common += " --outs.it_profile 2"
     common = [*common.split(), "--stop.max_sim_time", repr((n - 0.5) * DT)]
     reference = "--probes.modes 0,1;1,2 --probes.it_probes 2"
     reference += " --lowres.it_lowres 4 --lowres.pressure True"
@@ -611,7 +616,7 @@ def test_members_match_solver() -> None:
             args += ["--outs.snapshot_save_initial", "False"]
             args += [] if suffix else reference
             _run_twin(alone, args, module="dnsjax")
-            for name in ("stats", "steps", "corrector"):
+            for name in ("stats", "profile", "steps", "corrector"):
                 want = (alone / f"{name}.dat").read_text()
                 assert "nan" not in want and want.count("\n") > n // 2
                 got = (twin / f"{name}{suffix}.dat").read_text()

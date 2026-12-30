@@ -291,6 +291,7 @@ to CUDA. The suite's layout: [`tests/README.md`](tests/README.md).
 | **A memory–throughput dial** | `solver.rhs_transform_chunks` splits the batched inverse transform $k$ ways, cutting its working set $k$-fold and changing results only at round-off |
 | **Snapshots and resume** | tar + zarr3, written by every device in parallel; resume across any device count, re-gridding every changed axis — [docs/snapshots.md](docs/snapshots.md) |
 | **Reduced-resolution snapshots** | on a cadence of their own: Fourier axes truncated, the wall-normal axis interpolated, every field computed at full resolution first, optionally with the static pressure on the plane channels — [docs/running.md](docs/running.md#reduced-resolution-snapshots) |
+| **Mean velocity profiles** | on a cadence of their own: the mean streamwise velocity at every wall-normal point, and interpolated at the centre of the channel or the pipe — [docs/running.md](docs/running.md#the-diagnostic-streams) |
 | **External-data import** | pack a field produced elsewhere into a valid snapshot — [docs/snapshots.md](docs/snapshots.md#importing-a-field-from-elsewhere) |
 | **Initial conditions** | divergence-free random fields and deterministic localized spots, reproducible independent of device count |
 | **Adaptive CFL stepping** | re-selects $\Delta t$ and rebuilds the implicit operators on device with no recompilation |

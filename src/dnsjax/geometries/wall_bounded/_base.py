@@ -13,10 +13,11 @@ Measurements and rejected alternatives: ``docs/design/wall-bounded.md``.
 import copy
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import partial
 
 import jax
 import numpy as np
-from jax import Array, lax, shard_map
+from jax import Array, jit, lax, shard_map
 from jax import numpy as jnp
 from jax.sharding import PartitionSpec as P
 
@@ -801,6 +802,35 @@ def extract_mean_mode(state: Array) -> Array:
         Shape ``(C, N_y)``, replicated across devices.
     """
     return extract_mean_modes(state)[0]
+
+
+@partial(jit, static_argnames=("direction", "to_physical"))
+def streamwise_profile(
+    state: Array,
+    base_flow: Array,
+    direction: tuple[float, float, float],
+    to_physical: Callable[[Array], Array] | None = None,
+) -> Array:
+    r"""The mean streamwise velocity of the total field, ``(N_y,)``.
+
+    The `$k_x = k_z = 0$` mode of `$\mathbf{d}\cdot(\mathbf{U} +
+    \mathbf{u})$` on the wall-normal grid, real: what the flow modules'
+    ``get_streamwise_profile`` returns.  *state* is in the **solver**
+    basis, its leading three slots the velocity, and *to_physical*
+    (:func:`from_pm_basis` in the curvilinear geometries) takes those
+    three to physical components after the extraction, on one column
+    and not on the field.  *base_flow* is the flow's ``(3, N_y, 1, 1)``
+    `$\mathbf{U}$`, zero where the total field is integrated;
+    *direction* is the streamwise unit vector `$\mathbf{d}$` in physical
+    components.
+    """
+    # Every slot, then the three: a slice of the field ahead of the
+    # extraction would be a copy of it (``extract_mean_modes``).
+    mean = extract_mean_mode(state)[:3]
+    if to_physical is not None:
+        mean = to_physical(mean)
+    total = mean.real + base_flow[:, :, 0, 0]
+    return jnp.asarray(direction, dtype=total.dtype) @ total
 
 
 # ── The factors' vanishing pivot ────────────────────────────────

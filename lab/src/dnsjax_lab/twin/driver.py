@@ -130,16 +130,17 @@ be averaged on the relative clock `$t - t_\mathrm{parent}$`
 (``twin.json``'s ``parent_t``) its readers use
 (:func:`dnsjax_lab.analysis.twin.ensemble.aggregate_members`).
 
-The three *per-state* solver streams are written for **both** states
-at their usual cadences (``outs.it_stats`` / ``it_steps`` /
-``it_corrector``): the reference into ``stats.dat`` / ``steps.dat`` /
-``corrector.dat`` under the standard names, the partner into
-``stats_twin.dat`` / ``steps_twin.dat`` / ``corrector_twin.dat`` --
-the ``_twin`` suffix the snapshot pair already uses
-(:func:`_partner_path`).  Each pair shares one column set, since the
-two states are the same flow: ``get_stats``, the measurement hook and
-``get_driving`` return the same keys.  A partner stream costs almost
-nothing -- ``c``/``error`` already come back from its own step, and
+The *per-state* solver streams are written for **both** states at
+their usual cadences (``outs.it_stats`` / ``it_profile`` /
+``it_steps`` / ``it_corrector``): the reference into ``stats.dat`` /
+``profile.dat`` / ``steps.dat`` / ``corrector.dat`` under the standard
+names, the partner into ``stats_twin.dat`` / ``profile_twin.dat`` /
+``steps_twin.dat`` / ``corrector_twin.dat`` -- the ``_twin`` suffix the
+snapshot pair already uses (:func:`_partner_path`).  Each pair shares
+one column set, since the two states are the same flow: ``get_stats``,
+the measurement hook and ``get_driving`` return the same keys.  A
+partner stream costs almost nothing -- ``c``/``error`` already come back
+from its own step, a profile is one extracted column, and
 its ``get_stats`` is the one the partner snapshot embeds, computed
 once and shared.  Recording ``steps.dat`` for both is what makes the
 loop run the *identical* jitted program on the two states in every
@@ -706,6 +707,8 @@ _STREAM_FILES: tuple[str, ...] = (
     "twin_budget.dat",
     "stats.dat",
     "stats_twin.dat",
+    "profile.dat",
+    "profile_twin.dat",
     "steps.dat",
     "steps_twin.dat",
     "corrector.dat",
@@ -1224,6 +1227,26 @@ def run(
             stats2_stream.push(stats_row(stats2, last_drive2), t)
         )
 
+    # The mean velocity profile of each state (``outs.it_profile``).
+    mean_profile = profile_stream = profile2_stream = None
+    if params.outs.it_profile is not None:
+        from dnsjax.mean_profile import MeanProfile
+
+        mean_profile = MeanProfile()
+        profile_stream = DatStream("profile.dat", mean_profile.names)
+        profile2_stream = DatStream("profile_twin.dat", mean_profile.names)
+
+    def _record_profiles(state1, state2, t):
+        """Buffer both states' profiles; the push verdicts."""
+        if mean_profile is None:
+            return []
+        return [
+            profile_stream.push(mean_profile.row(state1), t),
+            profile2_stream.push(mean_profile.row(state2), t),
+        ]
+
+    t0_verdicts += _record_profiles(state1, state2, t)
+
     twin_stream = DatStream("twin.dat", tvals.keys())
     t0_verdicts.append(twin_stream.push(jnp.stack(list(tvals.values())), t))
 
@@ -1544,6 +1567,8 @@ def run(
         (
             stats_stream,
             stats2_stream,
+            profile_stream,
+            profile2_stream,
             twin_stream,
             budget_stream,
             steps_stream,
@@ -1590,6 +1615,13 @@ def run(
                 (stats2_stream, stats2, last_drive2),
             ):
                 control.abort_on(stream.push(stats_row(s, drive), t))
+        if (
+            mean_profile is not None
+            and (it - sample_it0) % params.outs.it_profile == 0
+            and it > it0
+        ):
+            for bad in _record_profiles(state1, state2, t):
+                control.abort_on(bad)
         if do_twin:
             tvals = twin_energies(state1, state2, bins=twin_params.bins)
             control.abort_on(
@@ -1723,6 +1755,8 @@ def run(
             # verdict covers every row buffered since the last flush,
             # not only this one, so it is acted on here as in the loop.
             control.abort_on(stream.push(row, t))
+        for bad in _record_profiles(state1, state2, t):
+            control.abort_on(bad)
 
     if (
         measure_probes

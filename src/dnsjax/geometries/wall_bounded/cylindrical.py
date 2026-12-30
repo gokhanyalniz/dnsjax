@@ -153,6 +153,7 @@ from ._base import (
     quadrature_weights,
     rebuild_dt_leaves,
     spec_to_phys,  # noqa: F401 — re-exported
+    streamwise_profile,  # noqa: F401 — re-exported
     wall_unit_column,
     wavenumber_axes,
 )

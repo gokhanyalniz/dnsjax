@@ -133,6 +133,7 @@ Snapshots, resume, analysis:
 
 Streams: `test_driving.py`; `test_torque_balance.py` (Taylor-Couette's
 torque columns against the steady angular-momentum balance);
+`test_profile.py` (`profile.dat` against the snapshots);
 `test_run_hooks.py` (an extension section's `RunHooks`: call order,
 inert default, modify after every save and at second order under
 `cnab2`, abort on a report; and one `dat_stream.DatStream`); the lab's

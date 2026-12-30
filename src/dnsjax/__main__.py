@@ -55,6 +55,10 @@ the step that *produced* that state; the ``t = t0`` row has no such
 step and carries the flow's wall-shear inference of the same quantity
 instead (its ``get_driving``), the one inferred entry in the column.
 
+``profile.dat`` takes the mean streamwise velocity profile every
+``it_profile`` steps, at the points of the loop where ``stats.dat``
+takes its row (:mod:`dnsjax.mean_profile`).
+
 ``steps.dat`` records the CFL diagnostic every ``it_steps``
 steps with the same buffering and file format.  Each row is
 measured from the pre-step state `$u^n$` inside the step's
@@ -620,13 +624,19 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
     # --- Diagnostic streams --------------------------------------------------
     # A non-finite message from a record of the initial state (possible
     # here only at ``nbuffer == 1``) waits for ``control.start``.
-    stats_stream = steps_stream = corr_stream = None
+    stats_stream = profile_stream = steps_stream = corr_stream = None
     t0_verdicts: list[str | None] = []
     if params.outs.it_stats is not None:
         stats_stream = DatStream(
             "stats.dat", list(stats) + driving_names, positive
         )
         t0_verdicts.append(stats_stream.push(stats_row(stats, driving), t))
+    if params.outs.it_profile is not None:
+        from .mean_profile import MeanProfile
+
+        mean_profile = MeanProfile()
+        profile_stream = DatStream("profile.dat", mean_profile.names)
+        t0_verdicts.append(profile_stream.push(mean_profile.row(state), t))
 
     # --- CN/AB2 scheme: seed the Adams-Bashforth history ---------------
     # ``step.scheme == "cnab2"`` carries a nonlinear-RHS history across
@@ -741,7 +751,8 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
         run_hooks.append(hooks)
 
     control.start(
-        (stats_stream, steps_stream, corr_stream, *run_hooks), t0_verdicts
+        (stats_stream, profile_stream, steps_stream, corr_stream, *run_hooks),
+        t0_verdicts,
     )
 
     # --- Main time-stepping loop ---------------------------------------------
@@ -752,13 +763,18 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
 
         # Physical view of u^n, built at most once per iteration and
         # shared by every full-field consumer below (the component-basis
-        # boundary; an extension stream converts its own extracted
-        # columns instead, far smaller than the field).  ``None`` on an
-        # ordinary step, and the identity on the geometries whose solver
-        # basis *is* the physical one.
+        # boundary; the profile and an extension stream convert their
+        # own extracted columns instead, far smaller than the field).
+        # ``None`` on an ordinary step, and the identity on the
+        # geometries whose solver basis *is* the physical one.
         do_stats = (
             params.outs.it_stats is not None
             and it % params.outs.it_stats == 0
+            and it > params.init.it0
+        )
+        do_profile = (
+            profile_stream is not None
+            and it % params.outs.it_profile == 0
             and it > params.init.it0
         )
         do_snapshot = (
@@ -786,6 +802,8 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             control.abort_on(
                 stats_stream.push(stats_row(stats, last_driving), t)
             )
+        if do_profile:
+            control.abort_on(profile_stream.push(mean_profile.row(state), t))
 
         # Extension samples of the pre-step state (the same state the
         # stats row above and a periodic snapshot below record).
@@ -955,6 +973,8 @@ def run(wall_time_start: int, status: RunStatus) -> Outcome:
             )
         elif (warning := positive.warning(stats, t)) is not None:
             sharding.print(warning)
+        if profile_stream is not None:
+            control.abort_on(profile_stream.push(mean_profile.row(state), t))
 
     # Extension records of the final state: the loop samples *before*
     # each step, so the post-step final state is never sampled there.

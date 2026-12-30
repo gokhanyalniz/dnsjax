@@ -1130,6 +1130,8 @@ def test_build_twin() -> None:
             # it or validate_parameters refuses the member.
             "--it-stats",
             "2",
+            "--it-profile",
+            "4",
             "--it-corrector",
             "3",
             # Pinned: an unset --seed-base is drawn from the OS entropy
@@ -1206,6 +1208,7 @@ def test_build_twin() -> None:
             assert toml["twin"]["re_tau"] == 511.5
             assert toml["twin"]["it_budget"] == 5
             assert toml["outs"]["it_stats"] == 2
+            assert toml["outs"]["it_profile"] == 4
             assert toml["outs"]["it_corrector"] == 3
             assert toml["outs"]["it_error_check"] == 3
             assert "it_steps" not in toml["outs"], toml["outs"]

@@ -16,7 +16,8 @@ composite :func:`build_integration_weights`,
 grids (:func:`local_grid_spacing`, :func:`tanh_two_sided_grid`,
 :func:`tanh_one_sided_grid`, :func:`grid_nodes`) and their detection
 (:func:`is_cgl_grid`, :func:`cgl_axis_gap`); the value at the axis
-(:func:`axis_extrapolation_weights`); interpolation
+(:func:`axis_extrapolation_weights`) and at the mid-plane
+(:func:`centre_weights`, for either); interpolation
 (:func:`build_interpolation_matrix`, dispatching by
 :func:`interpolation_route` to :func:`chebyshev_interpolation_matrix`,
 :func:`cgl_parity_interpolation_matrices` or the fallback
@@ -1258,3 +1259,32 @@ def build_interpolation_matrix(
             len(y_old), len(y_new), cgl_axis_gap(y_old), cgl_axis_gap(y_new)
         )
     return local_interpolation_matrix(y_old, y_new, order)
+
+
+def centre_weights(y: ndarray, geometry: str, order: int) -> ndarray | None:
+    r"""Weights to evaluate a mean profile at `$y = 0$` or `$r = 0$`.
+
+    The point is a channel's mid-plane or the pipe's axis.  Returns
+    ``w`` of shape ``(len(y),)`` with `$f(0) \approx \sum_j w_j f(y_j)$`,
+    or ``None`` where there is nothing to interpolate: the grid *y* has
+    the point (a node within ``1e-12`` of it), or lies on one side of
+    it (an annulus).
+
+    A local stencil on every grid, a Chebyshev one too (Design notes:
+    "Local stencils for a profile's centre"):
+
+    - ``"cartesian"``: :func:`local_interpolation_matrix` with the
+      smallest even number of nodes above *order*, so that it takes as
+      many from either side of the mid-plane: exact to degree *order*
+      at least, and zero on a profile odd about the centre of a
+      symmetric grid.
+    - ``"cylindrical"``: the innermost ``order + 1`` nodes, for an even
+      function of `$r$` as the `$m = 0$` mode of `$u_z$` is
+      (:func:`_local_even_axis_weights`, exact to degree 2 *order*).
+    """
+    y = np.asarray(y, dtype=np.float64)
+    if geometry == "annular" or np.min(np.abs(y)) <= 1e-12:
+        return None
+    if geometry == "cylindrical":
+        return _local_even_axis_weights(y, order)
+    return local_interpolation_matrix(y, np.zeros(1), order | 1)[0]

@@ -20,6 +20,9 @@ evaluation on a random divergence-free band-limited state:
   Hermitian real-FFT weight (2 for `$k_x > 0$`) in ``get_enstrophy``:
   dropping it under-counts a generic field's dissipation by ~2x.
 
+The mean streamwise velocity of ``profile.dat`` is pinned on the same
+state against its Fourier sum, the base flow added in physical space.
+
 All references sum the *stored* modes with the ``k_metric`` weight,
 which makes them equal both the full-spectrum Parseval sum and the
 physical-space `$\langle|\nabla u|^2\rangle$`.  The laminar limit
@@ -101,6 +104,7 @@ configure_jax_platform(platform_from_argv(), double_precision=True)
 from dnsjax.flows.triply_periodic.monochromatic import (  # noqa: E402
     flow,
     get_stats,
+    get_streamwise_profile,
     predict_and_fully_correct,
     set_dt,
 )
@@ -225,6 +229,15 @@ def main() -> None:
             f"rel {rel:.2e}"
         )
         failed += 0 if ok else 1
+
+    y = np.arange(NY) * (LY / NY)
+    waves = np.exp(2j * np.pi / LY * np.outer(y, _harmonics(NY)))
+    want = (waves @ (DIRECTION @ u[:, :, 0, 0])).real
+    want += np.sin(2 * np.pi * y / LY)
+    err = np.max(np.abs(np.asarray(get_streamwise_profile(state)) - want))
+    ok = err < 1e-14
+    print(f"  {'PASS' if ok else 'FAIL'}  random-state profile: {err:.2e}")
+    failed += 0 if ok else 1
 
     # Laminar limit: E = E_lam, I = D = I_lam, E' = 0.
     import jax.numpy as jnp

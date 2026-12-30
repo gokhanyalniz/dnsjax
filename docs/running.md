@@ -27,7 +27,7 @@ launch from a scratch directory:
   --init.localized_rolls True \
   --init.localized_rolls_amplitude 0.2 --init.localized_rolls_width 2.0 \
   --stop.max_sim_time 500 \
-  --outs.it_stats 100 --outs.it_snapshot 5000 \
+  --outs.it_stats 100 --outs.it_profile 1000 --outs.it_snapshot 5000 \
   --dist.platform cpu
 ```
 
@@ -114,6 +114,7 @@ scheme = "iterative-cn"
 
 [outs]
 it_stats = 100
+it_profile = 1000
 it_snapshot = 5000
 
 [stop]
@@ -165,7 +166,8 @@ The code's git revision, the final working parameters and the
 physical-space resolution are printed at startup; the first step takes
 noticeably longer than the rest (JIT compilation); and a timing summary
 is printed at the end. Statistics stream to `stats.dat` (with
-`steps.dat` and `corrector.dat` for the CFL and corrector diagnostics),
+`steps.dat` and `corrector.dat` for the CFL and corrector diagnostics
+and `profile.dat` for the mean velocity profile),
 each at its `outs.it_*` cadence and off until that is set, and
 snapshots appear as `state00000.tar` (the initial condition),
 `state00001.tar`, and so on. A run ends gracefully, writing a final
@@ -267,8 +269,20 @@ primed because every flow here evolves a perturbation (a total-field
 flow's are unprimed). A run holding a bulk velocity or a mean spanwise
 velocity fixed appends one further column per constrained direction
 (`-dPds'` / `-dPdn'` / `-dPdz'`): the mean-mode **forcing** the
-corrector applied over that step, positive when accelerating. Further
-streams come from extension sections, a package's own
+corrector applied over that step, positive when accelerating.
+
+`profile.dat`, written every `outs.it_profile` steps, holds the mean
+streamwise velocity as a function of the wall-normal coordinate: the
+total velocity, laminar flow included, averaged over the two periodic
+directions. Each column is one wall-normal point (in Kolmogorov flow, one
+grid point in $y$) and carries its coordinate as its name. The centre,
+$y = 0$ or $r = 0$, always has a column (`0`), interpolated from the
+profile where the grid has no point there: in a channel with an even
+`res.ny`, and in the pipe. The annulus has no centre.
+`dnsjax.analysis.read_profile` returns the times, the coordinates and the
+profiles as arrays.
+
+Further streams come from extension sections, a package's own
 ([`extending.md`](extending.md#parameter-sections)).
 
 ### Reduced-resolution snapshots

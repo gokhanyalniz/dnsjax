@@ -59,10 +59,12 @@ Measurements and rejected alternatives: ``lab/docs/design/curved-pipe.md``.
 """
 
 from dataclasses import dataclass
+from functools import cache
 
 import numpy as np
-from jax import Array, jit
+from jax import Array, jit, lax, shard_map
 from jax import numpy as jnp
+from jax.sharding import PartitionSpec as P
 
 from dnsjax.geometries.wall_bounded._base import (
     extract_mean_mode,
@@ -80,6 +82,7 @@ from dnsjax.geometries.wall_bounded.cylindrical import (
     Fourier,
     fourier,
 )
+from dnsjax.harmonics import complex_harmonics
 from dnsjax.ic.localized_rolls import peak_velocity, pipe_rolls
 from dnsjax.ic.random_field import generate_cylindrical
 from dnsjax.operators import phys_to_spec_2d, spec_to_phys_2d
@@ -92,6 +95,7 @@ from dnsjax_lab.geometries.wall_bounded.cylindrical_curved import (
     CurvedCylindricalFlow,
     build_curved_cylindrical_stepper,
 )
+from dnsjax_lab.harmonics import inverse_metric_harmonics
 
 
 @register_dataclass_pytree
@@ -429,6 +433,63 @@ def _get_stats_jit(
 def get_stats(state: Array) -> dict[str, Array]:
     """The ``stats.dat`` columns of the physical-basis *state*."""
     return _get_stats_jit(state, fourier, flow)
+
+
+@cache
+def _mean_mode_weights() -> Array:
+    r"""What the `$m = 0$` mode of `$u_s$` takes of each mode of `$h u_s$`.
+
+    ``(N_r, N_m)``, sharded like the modes.  On the stored modes
+    `$|m| \le M$`, `$w = h u$` is the tridiagonal system `$w_m = u_m +
+    \tfrac{\kappa r}{2}(u_{m-1} + u_{m+1})$`
+    (:meth:`~dnsjax_lab.geometries.wall_bounded.cylindrical_curved.CurvedCylindricalFlow.metric_solve`
+    solves all of it), of which one row of the inverse is
+
+    .. math::
+        u_0 = \sum_{|m| \le M} \frac{(-q)^{|m|}}{\sqrt{1 - \kappa^2 r^2}}
+        \, \frac{1 - q^{2(M + 1 - |m|)}}{1 + q^{2(M + 1)}} \, w_m ,
+        \qquad q = \frac{\kappa r}{1 + \sqrt{1 - \kappa^2 r^2}} .
+
+    The first factor is the harmonic of `$1/h$`
+    (:func:`.inverse_metric_harmonics`), the second the truncation's.
+    """
+    rs, top = np.asarray(flow.rs), params.res.nz // 2 - 1
+    m = np.abs(complex_harmonics(params.res.nz))
+    root = np.sqrt(1.0 - (KAPPA * rs) ** 2)
+    q = (KAPPA * rs / (1.0 + root))[:, None]
+    row = inverse_metric_harmonics(KAPPA, rs, m)
+    row *= (1.0 - q ** (2 * (top + 1 - m))) / (1.0 + q ** (2 * (top + 1)))
+    row = np.pad(row, ((0, 0), (0, sharding.nz_spec_pad)))
+    return sharding.distribute(row.astype(sharding.float_type), P(None, "np0"))
+
+
+@jit
+def _streamwise_profile_jit(state: Array, weights: Array) -> Array:
+    """Slot 0's `$k_s = 0$` plane, summed over `$m$` with *weights*.
+
+    Sliced on each device: a masked sum of the field would allocate one.
+    """
+
+    def _local(shard: Array, row: Array) -> Array:
+        mean = jnp.sum(row * shard[0, :, :, 0].real, axis=1)
+        holds_plane = lax.axis_index("np1") == 0
+        return lax.psum(jnp.where(holds_plane, mean, 0.0), ("np0", "np1"))
+
+    return shard_map(
+        _local,
+        mesh=sharding.mesh,
+        in_specs=(sharding.spec_vector_shard, P(None, "np0")),
+        out_specs=P(None),
+    )(state, weights)
+
+
+def get_streamwise_profile(state: Array) -> Array:
+    r"""The mean `$u_s(r)$` over `$\theta$` and `$s$`, for ``profile.dat``.
+
+    Of the velocity, not of the `$h\,u_s$` that the solver-basis *state*
+    carries, and with no metric weight in the mean over `$\theta$`.
+    """
+    return _streamwise_profile_jit(state, _mean_mode_weights())
 
 
 @jit

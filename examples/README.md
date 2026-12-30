@@ -45,9 +45,11 @@ turbulent is the **dissipation `D`**, measured against its laminar value —
 not the perturbation energy `E'` on its own, which also carries the mean
 profile's deviation from laminar and can move for reasons that have
 nothing to do with fluctuations: it can fall smoothly while the flow is
-still fully turbulent. Kolmogorov flow is the exception, where `E'` is
-the reliable indicator and `D` runs the other way; its README explains
-why. Each README says what to expect.
+still fully turbulent. Two columns hold the mean flow's part of `E'`
+(`E'_s,00` and `E'_n,00`; `E'_z,00` and `E'_th,00` in the pipe), and
+subtracting both leaves the energy of the fluctuations. Kolmogorov flow
+is the exception, where `E'` is the reliable indicator and `D` runs the
+other way; its README explains why. Each README says what to expect.
 
 **Two of them hold the flow rate.** The pipe and plane-Poiseuille examples set
 `phys.driving` to `constant_bulk_velocity`: the flow rate is held fixed and the

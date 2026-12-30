@@ -84,6 +84,17 @@ docstring).
   the axial length `lz` like their Newtonian counterparts; the annular one
   adds `delta`, the inner radius (the gap is fixed at 2), where the pipe
   needs no radius parameter — its radius is 1.
+- **Mean-flow energies and profiles.** The curved pipe's `E'` is the energy
+  of the streamwise-varying modes, not of a deviation from a laminar
+  profile, so it holds none of the mean flow, which here is the average over
+  $s$ alone. The mean flow's streamwise part has a column of its own,
+  `E_s,0`: $E - E' - E_{s,0}$ is the energy of the mean secondary flow, and
+  $E - E_{s,0}$ that of all but the mean streamwise flow. The other flows
+  have the solver's two columns `E'_z,00` and `E'_th,00`
+  ([The diagnostic streams](../../docs/running.md#the-diagnostic-streams)),
+  about the laminar velocity that `E'` is measured from. `profile.dat` holds
+  the total velocity in every flow: azimuthal in the annular ones, and in
+  the curved pipe $u_s$ averaged over $s$ and $\theta$.
 - **Memory.** In the solver's memory model
   ([Memory footprint](../../docs/scaling.md#memory-footprint)),
   $(n_c, m, v) = (5, 3, 3)$ for the curved pipe, $(3, 3, 2)$ for

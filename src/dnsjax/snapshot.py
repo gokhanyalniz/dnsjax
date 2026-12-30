@@ -642,12 +642,28 @@ def _sharpened(held, ny, grid_type, grid_stretch, custom) -> np.ndarray:
     return held
 
 
+def run_wall_grid() -> np.ndarray:
+    """This run's wall-normal grid (``derived_params``), in float64.
+
+    A standard grid is rebuilt from its formula (:func:`_sharpened`),
+    so that a single-precision run's CGL grid is recognized as one; a
+    custom ``geo.wall_grid`` is what the run holds.
+    """
+    return _sharpened(
+        derived_params.wall_normal_grid,
+        params.res.ny,
+        params.geo.grid_type,
+        params.geo.grid_stretch,
+        params.geo.wall_grid,
+    )
+
+
 def resume_wall_grids(meta: dict) -> tuple[np.ndarray, np.ndarray]:
     r"""The two grids of a resume from the snapshot *meta* describes.
 
     ``(y_old, y_new)`` in float64: the wall-normal grid the stored
     state lives on (``wall_normal_grid`` of the metadata) and the one
-    this run holds (``derived_params.wall_normal_grid``), for
+    this run holds (:func:`run_wall_grid`), for
     :func:`wall_regrid_matrix` and :func:`same_wall_grid`.  Each goes
     through :func:`_sharpened` with its own ``res.ny`` /
     ``geo.grid_type`` / ``geo.grid_stretch`` / ``geo.wall_grid`` (the
@@ -666,14 +682,7 @@ def resume_wall_grids(meta: dict) -> tuple[np.ndarray, np.ndarray]:
         stored_value(stored, system, "geo", "grid_stretch"),
         stored_value(stored, system, "geo", "wall_grid"),
     )
-    y_new = _sharpened(
-        derived_params.wall_normal_grid,
-        params.res.ny,
-        params.geo.grid_type,
-        params.geo.grid_stretch,
-        params.geo.wall_grid,
-    )
-    return y_old, y_new
+    return y_old, run_wall_grid()
 
 
 def same_wall_grid(meta: dict) -> bool:

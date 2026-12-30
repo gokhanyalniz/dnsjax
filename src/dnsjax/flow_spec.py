@@ -166,7 +166,11 @@ class FlowSpec:
 
     - the stepping surface: ``flow`` (the flow instance the steppers
       are bound to), ``init_state`` (the ``start_from_laminar`` state),
-      ``get_stats``, ``predict_and_fully_correct(_measured)``,
+      ``get_stats``, ``get_streamwise_profile`` (the total field's mean
+      streamwise velocity on the wall-normal grid, for
+      :mod:`dnsjax.mean_profile`; unlike ``get_stats`` it takes the
+      **solver-basis** state, and converts the column it reads),
+      ``predict_and_fully_correct(_measured)``,
       ``step_cnab2(_measured)`` (a ``_measured`` variant also returns
       the CFL measurements of ``steps.dat``), ``set_dt`` /
       ``reset_ab2_kappa`` (the adaptive-dt hooks) and

@@ -295,6 +295,8 @@ def check_dat(report: Report, member: Member, last: int) -> dict:
         "twin.dat": member.meta.get("it_energy"),
         "stats.dat": outs.get("it_stats"),
         "stats_twin.dat": outs.get("it_stats"),
+        "profile.dat": outs.get("it_profile"),
+        "profile_twin.dat": outs.get("it_profile"),
         "steps.dat": outs.get("it_steps"),
         "steps_twin.dat": outs.get("it_steps"),
         "corrector.dat": outs.get("it_corrector"),

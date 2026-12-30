@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from jax import Array, jit
 from jax import numpy as jnp
 
-from ...geometries.wall_bounded._base import to_pm_basis
+from ...geometries.wall_bounded._base import from_pm_basis, to_pm_basis
 from ...geometries.wall_bounded.cylindrical import (
     CARRIED_FIELDS,  # noqa: F401 — re-exported (snapshot carry/ member)
     CylindricalFlow,
@@ -51,6 +51,7 @@ from ...geometries.wall_bounded.cylindrical import (
     mean_driving,
     mean_mode_energy,
     pad_base_flow,
+    streamwise_profile,
     with_carried,
 )
 from ...geometries.wall_bounded.cylindrical import (
@@ -309,6 +310,13 @@ def _get_stats_jit(
 def get_stats(state: Array) -> dict[str, Array]:
     """The ``stats.dat`` columns of the physical-basis *state*."""
     return _get_stats_jit(state, fourier, flow)
+
+
+def get_streamwise_profile(state: Array) -> Array:
+    r"""The total mean `$u_z(r)$`, for ``profile.dat``."""
+    return streamwise_profile(
+        state, flow.base_flow, (1.0, 0.0, 0.0), from_pm_basis
+    )
 
 
 @jit

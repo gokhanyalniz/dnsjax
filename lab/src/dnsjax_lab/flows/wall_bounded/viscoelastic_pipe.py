@@ -90,7 +90,9 @@ from jax import numpy as jnp
 
 from dnsjax.geometries.wall_bounded._base import (
     extract_mean_mode,
+    from_pm_basis,
     mean_mode_energy,
+    streamwise_profile,
 )
 from dnsjax.geometries.wall_bounded.cylindrical import (
     CARRIED_FIELDS,  # noqa: F401 — re-exported (snapshot carry/ member)
@@ -338,6 +340,13 @@ def _get_stats_jit(
 def get_stats(state: Array) -> dict[str, Array]:
     """The ``stats.dat`` columns of the physical-basis *state*."""
     return _get_stats_jit(state, _laminar_profile, fourier, flow)
+
+
+def get_streamwise_profile(state: Array) -> Array:
+    r"""The mean `$u_z(r)$`, for ``profile.dat``."""
+    return streamwise_profile(
+        state, flow.base_flow, (1.0, 0.0, 0.0), from_pm_basis
+    )
 
 
 @jit

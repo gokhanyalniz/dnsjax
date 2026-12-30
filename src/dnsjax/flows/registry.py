@@ -131,6 +131,7 @@ GLOBAL_FIELDS: tuple[tuple[str, str], ...] = (
     ("init", "localized_rolls_width"),
     ("init", "localized_rolls_wavelength"),
     ("outs", "it_stats"),
+    ("outs", "it_profile"),
     ("outs", "it_steps"),
     ("outs", "it_snapshot"),
     ("outs", "it_corrector"),
