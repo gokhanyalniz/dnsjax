@@ -375,6 +375,12 @@ class Reference:
         bulk = [self.weights @ mean[0], self.weights_odd @ mean[1]]
         return shear, np.array(bulk) / self.volume
 
+    def mean_energy(self, a: np.ndarray, *direction: float) -> float:
+        """Energy of the wall-parallel mean of `$d_0 u_0 + d_2 u_2$`."""
+        self.grid(4 * self.n0, 4 * self.n2)
+        mean = self.phys(a)[[0, 2]].mean((-1, -2))
+        return float(self.weights @ (direction @ mean) ** 2 / self.volume) / 2
+
     def driving(self, a: np.ndarray) -> dict[str, float]:
         """The uniform forces that balance the mean's wall shear."""
         out = {}
@@ -509,6 +515,7 @@ class Plane(Reference):
             out[f"tau'_{name},b"] = nu * (d @ shear)[0]
             out[f"tau'_{name},t"] = nu * (d @ shear)[-1]
             out[f"Ub'_{name}"] = d @ bulk
+            out[f"E'_{name},00"] = self.mean_energy(a, *d)
         return out
 
     def pressure(self, velocity, source):
@@ -585,7 +592,12 @@ class CircularCouette(Reference):
         for name, s in (("z", shear[0]), ("th", shear[1])):
             out[f"tau'_{name},i"] = nu * s[0]
             out[f"tau'_{name},o"] = nu * s[-1]
-        return out | {"Ub'_z": bulk[0], "Ub'_th": bulk[1]}
+        return out | {
+            "Ub'_z": bulk[0],
+            "Ub'_th": bulk[1],
+            "E'_z,00": self.mean_energy(a, 1, 0),
+            "E'_th,00": self.mean_energy(a, 0, 1),
+        }
 
 
 class _Mode:

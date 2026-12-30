@@ -56,6 +56,8 @@ class Pipe(Reference):
             "tau'_th": nu * shear[1, -1],
             "Ub'_z": bulk[0],
             "Ub'_th": bulk[1],
+            "E'_z,00": self.mean_energy(a, 1, 0),
+            "E'_th,00": self.mean_energy(a, 0, 1),
         }
 
 

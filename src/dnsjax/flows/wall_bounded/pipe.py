@@ -49,6 +49,7 @@ from ...geometries.wall_bounded.cylindrical import (
     get_pert_enstrophy_cyl,
     integrate_scalar,
     mean_driving,
+    mean_mode_energy,
     pad_base_flow,
     with_carried,
 )
@@ -216,6 +217,10 @@ def _get_stats_jit(
 
     - `$E'$`: perturbation kinetic energy (cylindrical norm
       with radial Jacobian `$r$`).
+    - `$E'_{z,00}$`, `$E'_{\theta,00}$`: the parts of `$E'$` in the
+      axial and the azimuthal component of the `$m = k_z = 0$` mode;
+      `$E'$` less both is the energy of the fluctuations about the
+      mean over `$\theta$` and `$z$` (:func:`mean_mode_energy`).
     - `$I$`: energy input rate.
     - `$D$`: energy dissipation rate.  For
       `$-\nabla^2 U = 4$` (constant), the cross-enstrophy
@@ -289,6 +294,8 @@ def _get_stats_jit(
 
     return {
         "E'": perturbation_energy,
+        "E'_z,00": mean_mode_energy(mean_uz, flow_.y_weights),
+        "E'_th,00": mean_mode_energy(mean_utheta, flow_.y_weights),
         "I": energy_input,
         "D": dissipation,
         "E": total_energy,

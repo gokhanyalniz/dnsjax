@@ -32,6 +32,17 @@ Consequences for the diagnostics:
   among them), needs no reference profile, and is exactly the
   transition indicator here, so
   ``stop.check_laminarization`` reads "relaminarized to 2D".
+- `$E'$` is already the energy of the fluctuations about the mean flow,
+  which here is the average over `$s$` alone: `$\theta$` is not a
+  homogeneous direction.  The other wall-bounded flows get theirs by
+  subtracting the energies of the `$(0, 0)$` mode
+  (:func:`~dnsjax.geometries.wall_bounded._base.mean_mode_energy`), of
+  which this flow has no columns: the `$h$` of the volume element
+  couples `$m$` with `$m \pm 1$`, so that mode holds no separate part of
+  the energy.  The mean flow's energy does split by component:
+  ``E_s,0`` is the streamwise part, `$E - E' - E_{s,0}$` that of the
+  mean secondary flow, and `$E - E_{s,0}$` the energy of all but the
+  mean streamwise flow.
 
 The module exports the flow-module surface of
 :class:`~dnsjax.flow_spec.FlowSpec`, with the optional ``get_driving``,
@@ -346,8 +357,11 @@ def _get_stats_jit(
     (:func:`_metric_norm2`).
 
     - `$E'$`: kinetic energy of the `$k_s \neq 0$` modes -- the
-      transition indicator (:func:`_energy_3d`).
+      transition indicator (:func:`_energy_3d`), and the energy of the
+      fluctuations about the streamwise mean.
     - `$E$`: total kinetic energy.
+    - `$E_{s,0}$`: the part of `$E$` in the streamwise mean of `$u_s$`,
+      its `$k_s = 0$` modes at every `$m$`.
     - `$D$`: dissipation in the **enstrophy** form
       `$\nu\langle|\boldsymbol{\omega}|^2\rangle$`, which the no-slip
       wall and streamwise periodicity make equal to
@@ -383,6 +397,17 @@ def _get_stats_jit(
         ]
     )
 
+    # The carried variable is h u_s, so this product is the weighted one.
+    mean_energy_s = (
+        get_inprod(
+            state[:1],
+            carried[:1],
+            fourier_.k_metric * flow_.kz0_mask,
+            flow_.y_weights,
+        )
+        / 2
+    )
+
     bulk_s = flow_.bulk_deficit(carried[0]) + BULK_TARGET
     force = _applied_driving(carried, fourier_, flow_)
     wall_shear = jnp.einsum("j, jmz -> mz", flow_.D1_wall.ravel(), state[0])
@@ -393,6 +418,7 @@ def _get_stats_jit(
     return {
         "E'": _energy_3d(state, fourier_, flow_),
         "E": _metric_norm2(state, fourier_, flow_) / 2,
+        "E_s,0": mean_energy_s,
         "D": nu * _metric_norm2(omega, fourier_, flow_),
         "I": force * bulk_s,
         "Ub_s": bulk_s,

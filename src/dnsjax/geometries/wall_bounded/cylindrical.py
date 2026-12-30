@@ -146,6 +146,7 @@ from ._base import (
     influence_reciprocal,
     integrate_scalar,  # noqa: F401 — re-exported
     mean_force_response,
+    mean_mode_energy,  # noqa: F401 — re-exported
     no_force_response,
     pad_base_flow,  # noqa: F401 — re-exported
     phys_to_spec,  # noqa: F401 — re-exported

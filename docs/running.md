@@ -247,20 +247,28 @@ columns (`t` first) — so `np.loadtxt` reads one directly, and
 appended to across resumes. A resume writes its starting state again, so
 the row at that time appears twice; one that records other columns than
 the rows before it starts with a header row of its own, which `read_dat`
-follows. `stats.dat` carries the
-flow's physical diagnostics: the perturbation and total kinetic
-energies `E'` and `E`, and the energy input rate `I` against the
-dissipation `D`, which satisfy $dE/dt = I - D$ to truncation order —
-a closure the test suite pins. The wall-bounded flows add per-wall
-shear stresses and bulk velocities under the names natural to the
-geometry (`tau'_s,b`/`tau'_s,t` and `Ub'_s`/`Ub'_n` in the channels,
+follows.
+
+`stats.dat` carries the flow's physical diagnostics: the perturbation
+and total kinetic energies `E'` and `E`, and the energy input rate `I`
+against the dissipation `D`, which satisfy $dE/dt = I - D$ to truncation
+order — a closure the test suite pins. `E'` includes the change of the
+mean flow. The parts of it held by the streamwise and the spanwise mean
+(averaged over the two periodic directions; in Kolmogorov flow, over $x$
+and $z$) have columns of their own: `E'_s,00` and `E'_n,00`, or
+`E'_z,00` and `E'_th,00` in the pipe and the annulus. Subtracting both
+from `E'` (not from `E`, which also holds the laminar flow's energy and
+its product with the perturbation) leaves the energy of the fluctuations
+about the mean flow. The wall-bounded flows add per-wall shear stresses
+and bulk velocities under the names natural to the geometry
+(`tau'_s,b`/`tau'_s,t` and `Ub'_s`/`Ub'_n` in the channels,
 `tau'_z`/`tau'_th` in the pipe, inner/outer pairs in the annulus),
 primed because every flow here evolves a perturbation (a total-field
-flow's are unprimed). A run holding a bulk velocity or a mean
-spanwise velocity fixed appends one further column per constrained
-direction (`-dPds'` / `-dPdn'` / `-dPdz'`): the mean-mode **forcing**
-the corrector applied over that step, positive when accelerating.
-Further streams come from extension sections, a package's own
+flow's are unprimed). A run holding a bulk velocity or a mean spanwise
+velocity fixed appends one further column per constrained direction
+(`-dPds'` / `-dPdn'` / `-dPdz'`): the mean-mode **forcing** the
+corrector applied over that step, positive when accelerating. Further
+streams come from extension sections, a package's own
 ([`extending.md`](extending.md#parameter-sections)).
 
 ### Reduced-resolution snapshots

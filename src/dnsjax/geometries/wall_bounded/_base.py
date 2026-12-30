@@ -930,6 +930,23 @@ def get_norm(
     return jnp.sqrt(get_norm2(vector_spec, k_metric, y_weights))
 
 
+def mean_mode_energy(profile: Array, y_weights: Array) -> Array:
+    r"""Energy `$\langle \bar u^2 \rangle / 2$` of a mean profile.
+
+    *profile* ``(N,)`` is one component of a field's
+    `$k_x = k_z = 0$` mode, real (:func:`extract_mean_mode`), and the
+    result is that component's share of the mode in the field's
+    ``get_norm2 / 2``.  The wall-normal component of the mode vanishes
+    by continuity, so the field's energy less the streamwise and the
+    spanwise share is that of the fluctuations about the mean over the
+    two periodic directions.  *y_weights* are the norm's: on the pipe
+    those of an even integrand, which a square is for either component.
+    """
+    return integrate_scalar(profile**2, y_weights) / (
+        2 * derived_params.volume_fac
+    )
+
+
 def get_pert_enstrophy(
     state: Array,
     D1: YMatrix,

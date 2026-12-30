@@ -87,7 +87,7 @@ Stepping:
 - `test_cnab2.py` and `test_adaptive.py` (both suites),
   `test_temporal_order.py`, `test_imm_continuity.py`,
   `test_energy_budget.py`, `test_autodiff.py` (`--only`),
-  `test_monochromatic.py` (Kolmogorov).
+  `test_monochromatic.py` (Kolmogorov; `--mesh`).
 - `test_wall_normal_matvec.py` (both suites, `--only`): one step under
   the GEMM and the stencil (`solver.wall_normal_matvec`) must agree,
   per geometry and legacy pass.

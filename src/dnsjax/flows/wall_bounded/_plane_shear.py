@@ -25,6 +25,7 @@ from ...geometries.wall_bounded.cartesian import (
     get_pert_enstrophy,
     integrate_scalar,
     mean_driving,
+    mean_mode_energy,
     pad_base_flow,
     tilted_profile_arrays,
 )
@@ -121,6 +122,10 @@ def _get_stats_jit(
     r"""Compute diagnostic statistics.
 
     - `$E'$`: perturbation kinetic energy `$\|\mathbf{u}'\|^2 / 2$`.
+    - `$E'_{s,00}$`, `$E'_{n,00}$`: the parts of `$E'$` in the
+      streamwise and the spanwise component of the `$k_x = k_z = 0$`
+      mode; `$E'$` less both is the energy of the fluctuations about
+      the wall-parallel mean (:func:`mean_mode_energy`).
     - `$I$`: energy input rate, the laminar one plus the change
       :meth:`PlaneShearFlow.energy_rates` gives.
     - `$D$`: energy dissipation rate
@@ -187,6 +192,8 @@ def _get_stats_jit(
 
     return {
         "E'": perturbation_energy,
+        "E'_s,00": mean_mode_energy(mean_us, flow_.y_weights),
+        "E'_n,00": mean_mode_energy(mean_un, flow_.y_weights),
         "I": energy_input,
         "D": dissipation,
         "E": total_energy,

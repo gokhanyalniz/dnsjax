@@ -62,6 +62,7 @@ _SCRIPTS: list[Row] = [
     # Four in-process (forced CPU device) subprocesses, no mpirun.
     ("test_mean_mode.py", (), (), 1800),
     ("test_monochromatic.py", (), (), 1800),
+    ("test_monochromatic.py", ("--mesh",), (), 1800),
     ("test_padding.py", (), (), 1800),
     ("test_param_surface.py", (), (), 1800),
     ("test_device_grid.py", ("--unit-only",), NO_MPI_ONLY, 1800),

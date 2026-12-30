@@ -9,7 +9,11 @@ import numpy as np
 from jax import Array
 from jax import numpy as jnp
 
-from dnsjax.geometries.wall_bounded._base import extract_mean_mode, get_norm2
+from dnsjax.geometries.wall_bounded._base import (
+    extract_mean_mode,
+    get_norm2,
+    mean_mode_energy,
+)
 from dnsjax.geometries.wall_bounded.annular import (
     AnnularFlow,
     Fourier,
@@ -84,6 +88,12 @@ def annular_columns(
 
     - `$E$`: total kinetic energy (norm with the radial Jacobian
       `$r$`); `$E'$`: :func:`deviation_energy`.
+    - `$E'_{\theta,00}$`, `$E'_{z,00}$`: the parts of `$E'$` in the
+      azimuthal (streamwise) and the axial component of the
+      `$m = k_z = 0$` mode, of the deviation from *profile* like `$E'$`
+      itself; `$E'$` less both is the energy of the fluctuations about
+      the mean over `$\theta$` and `$z$` (:func:`.mean_mode_energy`),
+      whatever *profile* is, a steady state or not.
     - `$I = -\langle u_\theta\,\Pi_\theta\rangle$`: the body force's
       input, from the mean mode alone as `$\Pi_\theta$` is uniform along
       `$\theta$` and `$z$`.
@@ -116,6 +126,10 @@ def annular_columns(
             fourier.mean_mask,
             fourier.k_metric,
             flow.y_weights,
+        ),
+        "E'_z,00": mean_mode_energy(mean_uz - profile[0].real, flow.y_weights),
+        "E'_th,00": mean_mode_energy(
+            mean_utheta - profile[2].real, flow.y_weights
         ),
         "I": integrate_scalar(mean_utheta * flow.force_theta, flow.y_weights)
         / volfac,

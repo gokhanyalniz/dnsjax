@@ -297,7 +297,7 @@ with the `_twin` suffix.
 
 | stream | cadence | contents |
 |---|---|---|
-| `stats.dat` / `stats_twin.dat` | `outs.it_stats` | the flow's `get_stats` — $E'$, $I$, $D$, $E$, the wall shears, the bulk velocities — plus the applied mean-mode driving as the last column(s) under an active driving constraint |
+| `stats.dat` / `stats_twin.dat` | `outs.it_stats` | the flow's `get_stats` — $E'$ and the mean flow's parts of it, $I$, $D$, $E$, the wall shears, the bulk velocities — plus the applied mean-mode driving as the last column(s) under an active driving constraint |
 | `steps.dat` / `steps_twin.dat` | `outs.it_steps` | the CFL diagnostic and `dt` |
 | `corrector.dat` / `corrector_twin.dat` | `outs.it_corrector` | the corrector iteration count `c` and its final error |
 

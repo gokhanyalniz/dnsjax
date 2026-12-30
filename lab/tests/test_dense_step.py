@@ -83,6 +83,8 @@ class ForcedAnnulus(Reference):
         off = a[:3].copy()
         off[2, :, 0, 0] -= self.laminar()
         out["E'"] = self.energies(off)["E"]
+        out["E'_z,00"] = self.mean_energy(off, 1, 0)
+        out["E'_th,00"] = self.mean_energy(off, 0, 1)
         out[dissipation] = out.pop("D")
         work = self.force[2] * a[2, :, 0, 0].real
         out["I"] = self.weights @ work / self.volume
@@ -111,6 +113,8 @@ class ForcedPipe(Reference):
         off = a[:3].copy()
         off[0, :, 0, 0] -= 1 - self.y**2
         out["E'"] = self.energies(off)["E"]
+        out["E'_z,00"] = self.mean_energy(off, 1, 0)
+        out["E'_th,00"] = self.mean_energy(off, 0, 1)
         out[dissipation] = out.pop("D")
         return out | {
             "I": 4 / self.params.phys.re * bulk[0],
@@ -452,7 +456,8 @@ class Toroidal(Reference):
         rot[1:] /= h
         omega = self.phys(self.spec(rot))  # on the stored modes
         u = self.phys(a)
-        varying = u - u.mean(-1, keepdims=True)
+        mean = u.mean(-1, keepdims=True)
+        varying = u - mean
         bulk = np.sum(self.flux * w[0, :, :, 0]).real
         force = 4 * self.nu
         if self.bulk_held:
@@ -461,6 +466,7 @@ class Toroidal(Reference):
         return {
             "E": self.average((u**2).sum(0) * h) / 2,
             "E'": self.average((varying**2).sum(0) * h) / 2,
+            "E_s,0": self.average(mean[0] ** 2 * h) / 2,
             "D": self.nu * self.average((omega**2).sum(0) * h),
             "I": force * bulk,
             "Ub_s": bulk,

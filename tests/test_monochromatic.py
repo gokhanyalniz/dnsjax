@@ -6,6 +6,9 @@ evaluation on a random divergence-free band-limited state:
 
 - ``E'``: Parseval `$\sum_k \|\hat{u}'_k\|^2 / 2$` over the full
   (Hermitian-completed) mode set;
+- ``E'_s,00``, ``E'_n,00``: the same sum over the `$k_x = k_z = 0$`
+  modes alone, of the velocity along `$\hat{\mathbf{e}}$` (below) and
+  across it;
 - ``E``: the same sum for `$\mathbf{u}' + \mathbf{U}$` with the
   Kolmogorov base flow added spectrally;
 - ``I``: `$\langle \mathbf{F}\cdot\mathbf{u}\rangle$` with the forcing
@@ -21,7 +24,7 @@ All references sum the *stored* modes with the ``k_metric`` weight,
 which makes them equal both the full-spectrum Parseval sum and the
 physical-space `$\langle|\nabla u|^2\rangle$`.  The laminar limit
 (zero perturbation) is pinned too: `$E = E_{\mathrm{lam}}$`,
-`$I = D = I_{\mathrm{lam}}$`, `$E' = 0$`.
+`$I = D = I_{\mathrm{lam}}$`, `$E' = 0$` and its parts too.
 
 One converged ``iterative-cn`` step is pinned as well, at the launch
 ``dt`` and at another set by ``set_dt``, against the same
@@ -32,27 +35,36 @@ projection.  It runs at an implicitness away from 1/2 (``IMPLICITNESS``),
 since at 1/2 the weights of the two time levels are equal and
 exchanging them would change nothing.
 
-Offline, single CPU device, in-process singletons (configured once at
-module top via ``update_parameters`` -- the tilt factors and the flow
+Offline, in-process, on one CPU device or, under ``--mesh``, on four
+forced ones in a `$(2, 2)$` mesh.  The singletons are configured once at
+module top (via ``update_parameters`` -- the tilt factors and the flow
 derive hook only run there, and ``unit_force`` reads
 ``derived_params.cos_tilt``).
 
 Run as a script::
 
-    uv run python tests/test_monochromatic.py
+    uv run python tests/test_monochromatic.py [--mesh]
 """
 
+import os
 import sys
 
 import numpy as np
 
 sys.stdout.reconfigure(line_buffering=True)
 
+NP = 2 if "--mesh" in sys.argv else 1  # devices along each mesh axis
+if NP > 1:  # before JAX starts
+    os.environ["XLA_FLAGS"] = (
+        f"--xla_force_host_platform_device_count={NP * NP}"
+    )
+
 from dnsjax.bootstrap import (  # noqa: E402
     configure_jax_platform,
     platform_from_argv,
 )
 from dnsjax.parameters import (  # noqa: E402
+    Distribution,
     Geometry,
     Parameters,
     Physics,
@@ -70,6 +82,7 @@ TILT = 30.0  # degrees
 IMPLICITNESS, DT = 0.7, 0.01
 update_parameters(
     Parameters(
+        dist=Distribution(np0=NP, np1=NP),
         phys=Physics(system="kolmogorov", re=RE),
         geo=Geometry(lx=4.0, lz=4.0, tilt_degree=TILT),
         res=Resolution(nx=NX, ny=NY, nz=NZ, double_precision=True),
@@ -104,7 +117,7 @@ def _harmonics(n: int) -> np.ndarray:
 
 
 def _reference_stats(u: np.ndarray) -> dict[str, float]:
-    """Full-spectrum reference E', E, I, D for a stored-layout state."""
+    """Full-spectrum reference of every column, for a stored layout."""
     ky = _harmonics(NY)[:, None, None] * (2 * np.pi / LY)
     kz = _harmonics(NZ)[None, :, None] * (2 * np.pi / params.geo.lz)
     kx = np.arange(NX // 2)[None, None, :] * (2 * np.pi / params.geo.lx)
@@ -127,7 +140,16 @@ def _reference_stats(u: np.ndarray) -> dict[str, float]:
     e_tot = _parseval(u_total, k_metric) / 2
     energy_input = float(np.sum(k_metric * np.conj(f_hat) * u_total).real)
     dissipation = _parseval(u_total, k_metric * k2) / RE
-    return {"E'": e_pert, "E": e_tot, "I": energy_input, "D": dissipation}
+    mean = u[:, :, 0, 0]
+    across = np.array([-DIRECTION[2], 0.0, DIRECTION[0]])
+    return {
+        "E'": e_pert,
+        "E'_s,00": float(np.sum(np.abs(DIRECTION @ mean) ** 2)) / 2,
+        "E'_n,00": float(np.sum(np.abs(across @ mean) ** 2)) / 2,
+        "E": e_tot,
+        "I": energy_input,
+        "D": dissipation,
+    }
 
 
 def _reference_step(u: np.ndarray, dt: float) -> np.ndarray:
@@ -180,18 +202,21 @@ def _reference_step(u: np.ndarray, dt: float) -> np.ndarray:
 def main() -> None:
     failed = 0
 
-    # Random divergence-free band-limited state (single device: the
-    # stored plane carries no mesh padding at this resolution).
+    # Random divergence-free band-limited state, its mesh padding (the
+    # spanwise axis has any under ``--mesh``) cut off for the reference.
     # (kolmogorov defers ``init.random_mean_flow``: the periodic mean
     # mode is a passive Galilean shift the solver re-zeroes anyway, so
     # the generator drops it unconditionally.)
     state = generate_random_state(1.0, 0.4, 0.4, 0.14, seed=7)
-    u = np.asarray(state)
+    assert len(state.sharding.device_set) == NP * NP
+    stored = np.s_[:, :, : NZ - 1, : NX // 2]
+    u = np.asarray(state)[stored]
     assert u.shape == (3, NY - 1, NZ - 1, NX // 2), u.shape
 
     stats = {k: float(v) for k, v in get_stats(state).items()}
     ref = _reference_stats(u)
-    for name in ("E'", "E", "I", "D"):
+    assert stats.keys() == ref.keys(), sorted(stats.keys() ^ ref.keys())
+    for name in ref:
         rel = abs(stats[name] - ref[name]) / max(abs(ref[name]), 1e-300)
         ok = rel < 1e-12
         print(
@@ -212,6 +237,8 @@ def main() -> None:
         "I": (lam["I"], i_lam),
         "D": (lam["D"], i_lam),
         "E'": (lam["E'"], 0.0),
+        "E'_s,00": (lam["E'_s,00"], 0.0),
+        "E'_n,00": (lam["E'_n,00"], 0.0),
     }
     for name, (got, want) in checks.items():
         ok = abs(got - want) < 1e-14
@@ -227,7 +254,8 @@ def main() -> None:
         if dt != DT:
             set_dt(dt)
         want = _reference_step(u, dt)
-        got = np.asarray(predict_and_fully_correct(jnp.copy(state))[0])
+        got = predict_and_fully_correct(jnp.copy(state))[0]
+        got = np.asarray(got)[stored]
         rel = np.max(np.abs(got - want)) / np.max(np.abs(want - u))
         ok = rel < 1e-11
         print(f"  {'PASS' if ok else 'FAIL'}  step of {dt}: rel {rel:.2e}")

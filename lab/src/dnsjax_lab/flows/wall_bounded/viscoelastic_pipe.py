@@ -90,6 +90,7 @@ from jax import numpy as jnp
 
 from dnsjax.geometries.wall_bounded._base import (
     extract_mean_mode,
+    mean_mode_energy,
 )
 from dnsjax.geometries.wall_bounded.cylindrical import (
     CARRIED_FIELDS,  # noqa: F401 — re-exported (snapshot carry/ member)
@@ -248,6 +249,12 @@ def _get_stats_jit(
 
     - `$E$`: total kinetic energy; `$E'$`: velocity-only deviation from
       the laminar profile (laminarization quantity).
+    - `$E'_{z,00}$`, `$E'_{\theta,00}$`: the parts of `$E'$` in the
+      axial and the azimuthal component of the `$m = k_z = 0$` mode, of
+      the same deviation; `$E'$` less both is the energy of the
+      fluctuations about the mean over `$\theta$` and `$z$`
+      (:func:`.mean_mode_energy`), whether or not the laminar profile
+      is a steady state.
     - `$I = -\langle u_z \Pi_z \rangle$`: body-force input.
     - `$D_s = \nu\langle|\nabla u|^2\rangle$`: solvent dissipation
       (`$\nu = \beta/\mathrm{Re}$`).
@@ -313,6 +320,12 @@ def _get_stats_jit(
     return {
         "E": total_energy,
         "E'": perturbation_energy,
+        "E'_z,00": mean_mode_energy(
+            mean_uz - laminar_profile[0].real, flow_.y_weights
+        ),
+        "E'_th,00": mean_mode_energy(
+            mean_utheta - laminar_profile[2].real, flow_.y_weights
+        ),
         "I": energy_input,
         "D_s": dissipation,
         "tau_z": nu * tau_z,

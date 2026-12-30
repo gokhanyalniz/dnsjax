@@ -249,28 +249,52 @@ def _perturbation_energy(state: Array, fourier_: Fourier) -> Array:
     return get_norm2(state, fourier_.k_metric) / 2
 
 
+def _mean_mode_energies(state: Array) -> tuple[Array, Array]:
+    r"""The parts of `$E'$` in the `$k_x = k_z = 0$` modes, any `$k_y$`.
+
+    The energies of the streamwise and the spanwise component of the
+    mean of `$\mathbf{u}'$` over `$x$` and `$z$`, a function of `$y$`.
+    Its `$y$` component vanishes by continuity, so `$E'$` less both is
+    the energy of the fluctuations about that mean.
+    """
+    cos, sin = derived_params.cos_tilt, derived_params.sin_tilt
+    # Index arrays, as in ``get_input``: a sharded axis refuses a slice
+    # of length one, and XLA merges the two gathers' collectives.
+    components, ky = jnp.array([[0], [2]]), jnp.arange(state.shape[1])[None]
+    mean = state.at[components, ky, 0, 0].get(out_sharding=sharding.no_shard)
+    streamwise = cos * mean[0] + sin * mean[1]
+    spanwise = cos * mean[1] - sin * mean[0]
+    return (
+        jnp.vdot(streamwise, streamwise).real / 2,
+        jnp.vdot(spanwise, spanwise).real / 2,
+    )
+
+
 @jit
 def _get_stats_jit(
     state: Array, fourier_: Fourier, flow_: MonochromaticFlow
 ) -> dict[str, Array]:
-    """Compute diagnostic statistics: E, I, D, E'."""
+    """Compute diagnostic statistics: E, I, D, E', E'_s,00, E'_n,00."""
     perturbation_energy = _perturbation_energy(state, fourier_)
     input = get_input(state, fourier_, flow_)
     dissipation = get_dissipation(state, input, fourier_, flow_)
     energy = get_energy(perturbation_energy, input, fourier_, flow_)
+    mean_energy_s, mean_energy_n = _mean_mode_energies(state)
 
     stats = {
         "E": energy,
         "I": input,
         "D": dissipation,
         "E'": perturbation_energy,
+        "E'_s,00": mean_energy_s,
+        "E'_n,00": mean_energy_n,
     }
 
     return stats
 
 
 def get_stats(state: Array) -> dict[str, Array]:
-    """The ``stats.dat`` columns of *state*: E, I, D and E'."""
+    """The ``stats.dat`` columns of *state* (:func:`_get_stats_jit`)."""
     return _get_stats_jit(state, fourier, flow)
 
 
